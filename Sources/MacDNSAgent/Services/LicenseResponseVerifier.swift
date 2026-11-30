@@ -394,14 +394,6 @@ struct LicenseResponseVerifier: Sendable {
         return formatter.date(from: value)
     }
 
-    static func httpDateString(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter.string(from: date)
-    }
-
     /// Parses `key="value"` pairs out of a draft HTTP signature header.
     static func parseSignatureHeader(_ raw: String) -> [String: String]? {
         var parameters: [String: String] = [:]

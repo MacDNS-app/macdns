@@ -10,7 +10,7 @@ import XCTest
 /// choices: they are rejected, never adjusted.
 final class QueryHistorySettingsTests: XCTestCase {
     func testMissingKeysTakeTheDefaults() throws {
-        let settings = try QueryHistorySettings(config: [:])
+        let settings = try QueryHistorySettings(persisted: [:])
 
         XCTAssertEqual(settings, .default)
         XCTAssertEqual(
@@ -23,7 +23,7 @@ final class QueryHistorySettingsTests: XCTestCase {
         for retention in [7, 14, 30, 90] {
             for count in [0, 100, 250, 500, 1000, 2000] {
                 for days in [1, 7, 14, 30] where days <= retention {
-                    let settings = try QueryHistorySettings(config: [
+                    let settings = try QueryHistorySettings(persisted: [
                         "queryHistoryEnabled": false,
                         "queryHistoryRetentionDays": retention,
                         "popularPrefetchCount": count,
@@ -53,7 +53,7 @@ final class QueryHistorySettingsTests: XCTestCase {
             ("popularPrefetchDays", 3, .popularDays(3)),
         ]
         for (key, value, expected) in cases {
-            XCTAssertThrowsError(try QueryHistorySettings(config: [key: value]), "\(key)=\(value)") {
+            XCTAssertThrowsError(try QueryHistorySettings(persisted: [key: value]), "\(key)=\(value)") {
                 XCTAssertEqual($0 as? QueryHistorySettings.ValidationError, expected)
             }
         }
@@ -61,7 +61,7 @@ final class QueryHistorySettingsTests: XCTestCase {
 
     func testLookBackLongerThanRetentionIsRejected() {
         XCTAssertThrowsError(
-            try QueryHistorySettings(config: [
+            try QueryHistorySettings(persisted: [
                 "queryHistoryRetentionDays": 7,
                 "popularPrefetchDays": 14,
             ])
@@ -86,7 +86,7 @@ final class QueryHistorySettingsTests: XCTestCase {
             ("popularPrefetchDays", [7]),
         ]
         for (key, value) in cases {
-            XCTAssertThrowsError(try QueryHistorySettings(config: [key: value]), "\(key)=\(value)") {
+            XCTAssertThrowsError(try QueryHistorySettings(persisted: [key: value]), "\(key)=\(value)") {
                 XCTAssertEqual($0 as? QueryHistorySettings.ValidationError, .wrongType(key: key))
             }
         }
@@ -100,7 +100,7 @@ final class QueryHistorySettingsTests: XCTestCase {
         let config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 
         XCTAssertEqual(
-            try QueryHistorySettings(config: config),
+            try QueryHistorySettings(persisted: config),
             QueryHistorySettings(enabled: true, retentionDays: 14, popularCount: 250, popularDays: 1)
         )
     }

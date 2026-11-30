@@ -416,7 +416,7 @@ final class DNSPolicyStructuralGate5Tests: XCTestCase {
             try assertKeepsTheNumbers(validated, placement)
 
             let stopped = expectation(description: "stopped \(placement)")
-            agent.stopResolver { ok in
+            agent.stopResolverForce(force: false) { ok in
                 XCTAssertTrue(ok)
                 stopped.fulfill()
             }

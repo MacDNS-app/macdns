@@ -10,25 +10,6 @@ struct ContentFilterActivationPolicy: Equatable {
     let dnsProxyEnabled: Bool
     let captiveMode: CaptivePortalCompatibilityMode
     let licenseValid: Bool
-    let filterEnabled: Bool
-
-    init(
-        blockDohDotEnabled: Bool,
-        isEnabled: Bool,
-        servicesRunning: Bool,
-        dnsProxyEnabled: Bool,
-        captiveMode: CaptivePortalCompatibilityMode,
-        licenseValid: Bool,
-        filterEnabled: Bool = false
-    ) {
-        self.blockDohDotEnabled = blockDohDotEnabled
-        self.isEnabled = isEnabled
-        self.servicesRunning = servicesRunning
-        self.dnsProxyEnabled = dnsProxyEnabled
-        self.captiveMode = captiveMode
-        self.licenseValid = licenseValid
-        self.filterEnabled = filterEnabled
-    }
 
     /// Scoped captive forwarding still routes every query through the DNS
     /// Proxy, so DoH/DoT must stay blocked. Only an explicitly approved full
@@ -40,14 +21,6 @@ struct ContentFilterActivationPolicy: Equatable {
             && dnsProxyEnabled
             && captiveMode != .approvedFullBypass
             && licenseValid
-    }
-
-    var shouldDisableEnabledFilter: Bool {
-        filterEnabled && !shouldKeepEnabled
-    }
-
-    var shouldEnableDisabledFilter: Bool {
-        !filterEnabled && shouldKeepEnabled
     }
 }
 

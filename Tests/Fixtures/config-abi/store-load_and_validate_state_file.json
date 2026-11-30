@@ -1,6 +1,6 @@
 {
   "comment": [
-    "App fallback read. Swift: AppViewModel.persistedStateFileLoadOutcome over StateFileLock.load, then configWithoutSettings and BlocklistSettingsTransactionPolicy.persisted.",
+    "App fallback read (AppViewModel.readStateFileFallback). Baseline Swift (028bb11f): AppViewModel.persistedStateFileLoadOutcome over StateFileLock.load, then configWithoutSettings and BlocklistSettingsTransactionPolicy.persisted.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "load_and_validate_state_file",

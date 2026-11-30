@@ -759,11 +759,11 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         if let timeline {
             timeline.record("first-stop-start")
             DispatchQueue.global(qos: .userInitiated).async {
-                _ = agent.shutdownServices(terminationBudget: SigtermTimeline.firstStopBudget)
+                _ = MacDNSAgent.shutdownServices(of: { agent }, terminationBudget: SigtermTimeline.firstStopBudget)
             }
         } else {
             DispatchQueue.global(qos: .userInitiated).async {
-                agent.stopResolver { _ in }
+                agent.stopResolverForce(force: false) { _ in }
             }
         }
 
@@ -847,11 +847,13 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         let notifier = RecordingAgentReadinessNotifier()
         let proxyStub = StubAgentProxyControlClient()
         let licenseStub = StubAgentLicenseController(allowed: true)
+        let networkReadyGate = IsolatedNetworkReadyGate(initiallyOpen: false)
         let env = AgentTestEnvironment.isolated(
             stateRoot: tempDir,
             resolverPort: port,
             licenseAdmission: licenseStub,
             proxyControlClient: proxyStub,
+            networkReadyGate: networkReadyGate.workGate,
             readinessNotifier: notifier
         )
         let agent = MacDNSAgent(environment: env)
@@ -922,7 +924,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
 
         let gateOpened = DispatchSemaphore(value: 0)
         Task {
-            await env.isolatedNetworkReadyGate?.open()
+            await networkReadyGate.open()
             gateOpened.signal()
         }
         XCTAssertEqual(
@@ -967,7 +969,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
 
         // Stop cleanly.
         let stopped = expectation(description: "agent stopped")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok, "hermetic Stop must confirm Stopped")
             stopped.fulfill()
         }
@@ -1053,7 +1055,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(ResolverModule.shared.currentSessionGeneration(), sessionGen)
 
         let finalStop = expectation(description: "final stop")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             finalStop.fulfill()
         }
@@ -1092,7 +1094,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         let stop1Done = DispatchSemaphore(value: 0)
         var stop1Succeeded = false
         DispatchQueue.global(qos: .userInitiated).async {
-            agent.stopResolver { ok in
+            agent.stopResolverForce(force: false) { ok in
                 stop1Succeeded = ok
                 stop1Done.signal()
             }
@@ -1107,7 +1109,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         let stop2Done = DispatchSemaphore(value: 0)
         var stop2Result: Bool?
         DispatchQueue.global(qos: .userInitiated).async {
-            agent.stopResolver { ok in
+            agent.stopResolverForce(force: false) { ok in
                 stop2Result = ok
                 stop2Done.signal()
             }
@@ -1146,7 +1148,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         XCTAssertEqual(ResolverModule.shared.boundPort(), port)
 
         let finalStop = expectation(description: "final stop G+1")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             finalStop.fulfill()
         }
@@ -1194,7 +1196,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         wait(for: [started], timeout: 10)
 
         let startedAt = Date()
-        let drained = agent.shutdownServices(terminationBudget: 0.4)
+        let drained = MacDNSAgent.shutdownServices(of: { agent }, terminationBudget: 0.4)
         let elapsed = Date().timeIntervalSince(startedAt)
 
         XCTAssertFalse(
@@ -1322,7 +1324,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
 
         // 4. Stop cleanly to Stopped (0); a legitimate edit while fully Stopped MUST succeed and persist.
         let stopG1 = expectation(description: "stop G+1")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             stopG1.fulfill()
         }
@@ -1377,7 +1379,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         let oldSession = ResolverModule.shared.currentSessionGeneration()
 
         let stop1 = expectation(description: "stop 1")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             stop1.fulfill()
         }
@@ -1405,7 +1407,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         XCTAssertEqual(env.blocklistManager.getSettings().lastUpdated, freshDate)
 
         let stop2 = expectation(description: "stop 2")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             stop2.fulfill()
         }
@@ -1499,11 +1501,12 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         XCTAssertEqual(ResolverModule.shared.currentSessionGeneration(), serving)
         XCTAssertEqual(ResolverModule.shared.lifecycleState(), .serving)
 
-        // 2. rollback(to:) admitted while G+1 served.
+        // 2. A rollback admitted while G+1 served.
         let rollbackDone = expectation(description: "rollback across restart")
         var rollbackResult = true
+        let current = manager.getSettings()
         try restartWhileHoldingStateLock {
-            rollbackResult = manager.rollback(to: disabled)
+            rollbackResult = manager.rollback(from: current, to: disabled)
             rollbackDone.fulfill()
         }
         wait(for: [rollbackDone], timeout: 10)
@@ -2006,7 +2009,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
             _ = releaseFirstStop.wait(timeout: .now() + 10)
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            _ = agent.shutdownServices(terminationBudget: 0.3)
+            _ = MacDNSAgent.shutdownServices(of: { agent }, terminationBudget: 0.3)
         }
         XCTAssertEqual(firstStopHeld.wait(timeout: .now() + 5), .success, "stop 1 must reach teardown")
         XCTAssertEqual(ResolverModule.shared.lifecycleState(), .draining)
@@ -2020,7 +2023,7 @@ final class Fatia0LifecycleAcceptanceTests: XCTestCase {
         for _ in 0..<2 {
             joinedDone.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                agent.stopResolver { ok in
+                agent.stopResolverForce(force: false) { ok in
                     resultsLock.withLock { joinedResults.append(ok) }
                     joinedDone.leave()
                 }
@@ -2229,9 +2232,6 @@ private final class StopBetweenAdmissionReadsBackend: BlocklistResolverBackend, 
 
     func currentSessionGeneration() -> UInt64 { base.currentSessionGeneration() }
     func isRunning() -> Bool { base.isRunning() }
-    func configureBlocklist(settingsPath: String) -> Bool { base.configureBlocklist(settingsPath: settingsPath) }
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult { base.forceBlocklistUpdateResult() }
-    func reloadBlocklist() -> Bool { base.reloadBlocklist() }
 
     func configureBlocklist(
         stateFile: String,
@@ -2308,7 +2308,6 @@ private final class StopEntryCountingLicenseController: AgentLicenseControlling,
         await base.activateLicense(key: key)
     }
 
-    func deactivateLicense() async -> Bool { await base.deactivateLicense() }
 
     func validateLicense() async -> LicenseInfo { await base.validateLicense() }
 }

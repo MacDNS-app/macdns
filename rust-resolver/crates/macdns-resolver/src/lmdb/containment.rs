@@ -117,11 +117,6 @@ impl VerifiedDirChain {
         self.last().id
     }
 
-    #[cfg(test)]
-    pub(crate) fn root_id(&self) -> FileId {
-        self.steps[0].id
-    }
-
     /// Identities from `blocklists/` to the innermost directory.
     pub(crate) fn ancestry(&self) -> Vec<FileId> {
         self.steps.iter().map(|step| step.id).collect()
@@ -482,6 +477,51 @@ pub(crate) mod test_support {
     pub(crate) fn is_containment<T>(result: &crate::lmdb::Result<T>) -> bool {
         matches!(result, Err(crate::lmdb::BlocklistError::Containment(_)))
     }
+
+    /// Creates the LMDB env at `path` the way the scheduler does, through
+    /// `BlocklistDb::open_for_write_in` with the parent of `path` as the
+    /// trusted root. The parent is created when missing.
+    pub(crate) fn create_env(
+        path: impl AsRef<Path>,
+    ) -> crate::lmdb::Result<crate::lmdb::BlocklistDb> {
+        let path = path.as_ref();
+        let parent = path.parent().expect("an env path has a parent");
+        std::fs::create_dir_all(parent)?;
+        let root = super::open_trusted_blocklists_root(parent, false)?;
+        let name = path.file_name().expect("an env path has a name");
+        crate::lmdb::BlocklistDb::open_for_write_in(&root, name).map(|(db, _)| db)
+    }
+
+    /// The trusted root and base name for a test that names a base by path:
+    /// the parent of `base_path` opened as the `blocklists/` root, created
+    /// when missing.
+    pub(crate) fn base_parent(base_path: &Path) -> (super::VerifiedDirChain, std::ffi::OsString) {
+        let parent = base_path.parent().expect("a base path has a parent");
+        let root = super::open_trusted_blocklists_root(parent, true).unwrap();
+        let name = base_path.file_name().expect("a base path has a name");
+        (root, name.to_os_string())
+    }
+
+    /// `name.<digest>.db` beside the base `name.db`.
+    pub(crate) fn versioned_db_path(base_path: &Path, digest: &str) -> std::path::PathBuf {
+        let name = base_path.file_name().expect("a base path has a name");
+        base_path.with_file_name(crate::lmdb::paths::versioned_db_name(name, digest))
+    }
+
+    /// A valid env for `digest` beside `base_path`, named by the base's
+    /// `.current`, as a finished refresh leaves them.
+    pub(crate) fn publish_env(base_path: &Path, digest: &str) -> std::path::PathBuf {
+        let versioned = versioned_db_path(base_path, digest);
+        drop(create_env(&versioned).unwrap());
+        let (root, base_name) = base_parent(base_path);
+        crate::lmdb::paths::publish_current_db_path_in(
+            &root,
+            &base_name,
+            versioned.file_name().unwrap(),
+        )
+        .unwrap();
+        versioned
+    }
 }
 
 /// Fault injection for the containment tests: a closure armed for a named
@@ -521,45 +561,6 @@ pub(crate) fn stat_at_nofollow(dir_fd: BorrowedFd<'_>, name: &OsStr) -> Result<O
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io_context(error, "stat entry")),
     }
-}
-
-/// The target text of the symlink `name` inside `dir_fd`, read with
-/// `readlinkat` and never followed. `None` when the entry is missing. A
-/// non-symlink is `Containment`. Only the repair helper in `paths` reads a
-/// symlink, and only in tests: live selection refuses every symlink.
-#[cfg(test)]
-pub(crate) fn read_link_at(dir_fd: BorrowedFd<'_>, name: &OsStr) -> Result<Option<OsString>> {
-    let cname = entry_name(name)?;
-    let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: `buf` outlives the call and its length is passed as the bound.
-    let len = unsafe {
-        libc::readlinkat(
-            dir_fd.as_raw_fd(),
-            cname.as_ptr(),
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-        )
-    };
-    if len < 0 {
-        let error = std::io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            Some(libc::EINVAL) => Err(BlocklistError::Containment(format!(
-                "{} is not a symlink",
-                name.to_string_lossy()
-            ))),
-            _ => Err(io_context(error, "read symlink")),
-        };
-    }
-    let len = len as usize;
-    if len >= buf.len() {
-        return Err(BlocklistError::Containment(format!(
-            "symlink {} target exceeds PATH_MAX",
-            name.to_string_lossy()
-        )));
-    }
-    buf.truncate(len);
-    Ok(Some(OsString::from_vec(buf)))
 }
 
 /// Reads `.info` inside `dir_fd`, at most [`INFO_MAX_BYTES`]. `None` when it
@@ -1021,8 +1022,8 @@ mod tests {
         let (dir, chain) = trusted_root(&temp);
 
         assert!(dir.is_dir());
-        assert_eq!(chain.root_id(), file_id(&dir));
-        assert_eq!(chain.dir_id(), chain.root_id());
+        assert_eq!(chain.ancestry(), vec![file_id(&dir)]);
+        assert_eq!(chain.dir_id(), file_id(&dir));
         assert_eq!(chain.path(), dir);
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);
@@ -1552,8 +1553,8 @@ mod tests {
 
         assert_containment(read_pointer_bounded_nonblocking(root.dir_fd()));
         assert_eq!(
-            read_link_at(root.dir_fd(), OsStr::new(".current")).unwrap(),
-            Some(temp.path().join("missing").into_os_string())
+            std::fs::read_link(dir.join(".current")).unwrap(),
+            temp.path().join("missing")
         );
     }
 
@@ -1609,19 +1610,6 @@ mod tests {
             read_pointer_bounded_nonblocking(root.dir_fd()),
             Err(BlocklistError::InvalidPointerName(_))
         ));
-    }
-
-    #[test]
-    fn read_link_at_refuses_regular_file() {
-        let temp = TempDir::new().unwrap();
-        let (dir, root) = trusted_root(&temp);
-        std::fs::write(dir.join(".current"), b"x").unwrap();
-
-        assert_containment(read_link_at(root.dir_fd(), OsStr::new(".current")));
-        assert_eq!(
-            read_link_at(root.dir_fd(), OsStr::new("missing")).unwrap(),
-            None
-        );
     }
 
     // Identity helpers

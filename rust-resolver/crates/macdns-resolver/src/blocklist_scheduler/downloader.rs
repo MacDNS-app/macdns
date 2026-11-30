@@ -1038,7 +1038,8 @@ fn suspicious_domain_count_change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lmdb::paths::{current_db_matches, open_base_parent, versioned_db_path};
+    use crate::lmdb::containment::test_support::{base_parent, versioned_db_path};
+    use crate::lmdb::paths::current_db_matches_in;
     use crate::lmdb::DomainName;
     use tempfile::TempDir;
 
@@ -1046,7 +1047,26 @@ mod tests {
     // stable path is the trusted root, as in production.
 
     fn base_dir(db_path: &Path) -> (VerifiedDirChain, OsString) {
-        open_base_parent(db_path, true).unwrap()
+        base_parent(db_path)
+    }
+
+    fn current_db_matches(db_path: &Path, digest: &str) -> bool {
+        let (dir, base_name) = base_dir(db_path);
+        current_db_matches_in(&dir, &base_name, digest)
+    }
+
+    fn load_metadata(downloader: &HttpDownloader, db_path: &Path) -> Option<FileMetadata> {
+        let (dir, base_name) = base_dir(db_path);
+        downloader.load_metadata_in(&dir, &base_name)
+    }
+
+    fn save_metadata(
+        downloader: &HttpDownloader,
+        db_path: &Path,
+        metadata: &FileMetadata,
+    ) -> Result<()> {
+        let (dir, base_name) = base_dir(db_path);
+        downloader.save_metadata_in(&dir, &base_name, metadata)
     }
 
     fn save_metadata_reporting(
@@ -1111,15 +1131,16 @@ mod tests {
         });
         assert!(reported, "metadata persistence failure must be observable");
         let versioned = versioned_db_path(&base, &"a".repeat(64));
-        drop(BlocklistDb::open_for_write(&versioned).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&versioned).unwrap());
         let generation = Generation::for_test();
         assert!(matches!(
             commit_publication(&generation, &downloader, &base, None, &versioned, &metadata)
                 .unwrap(),
             CommitOutcome::Committed
         ));
+        let (dir, base_name) = base_dir(&base);
         assert_eq!(
-            crate::lmdb::paths::resolve_current_db_path(&base).unwrap(),
+            crate::lmdb::paths::resolve_current_db_path_strict(&dir, &base_name).unwrap(),
             versioned
         );
         assert!(matches!(
@@ -1213,9 +1234,11 @@ mod tests {
         assert_eq!(domain_count, 2);
 
         let db = BlocklistDb::open(&versioned).unwrap();
-        assert!(db
-            .contains(&DomainName::new("example.com").unwrap())
-            .unwrap());
+        assert_eq!(
+            db.check_with_parents(&DomainName::new("example.com").unwrap())
+                .unwrap(),
+            Some("example.com".to_string())
+        );
     }
 
     #[test]
@@ -1295,7 +1318,7 @@ mod tests {
             pending_sha256: None,
             pending_domain_count: None,
         };
-        downloader.save_metadata(&base, &accepted_metadata).unwrap();
+        save_metadata(&downloader, &base, &accepted_metadata).unwrap();
 
         let candidate_source = base.with_extension("txt.tmp");
         write_rpz_file(&candidate_source, 30);
@@ -1315,7 +1338,7 @@ mod tests {
 
         assert!(first.is_err(), "first suspicious candidate must be held");
         assert!(current_db_matches(&base, old_digest));
-        let after_first = downloader.load_metadata(&base).unwrap().unwrap();
+        let after_first = load_metadata(&downloader, &base).unwrap();
         assert_eq!(after_first.etag.as_deref(), Some("accepted-etag"));
         assert_eq!(after_first.sha256.as_deref(), Some(old_digest));
         assert_eq!(after_first.domain_count, Some(accepted_count));
@@ -1338,7 +1361,7 @@ mod tests {
             "identical second candidate must publish: {second:?}"
         );
         assert!(current_db_matches(&base, new_digest));
-        let after_second = downloader.load_metadata(&base).unwrap().unwrap();
+        let after_second = load_metadata(&downloader, &base).unwrap();
         assert_eq!(after_second.etag.as_deref(), Some("candidate-etag"));
         assert_eq!(after_second.sha256.as_deref(), Some(new_digest));
         assert_eq!(after_second.domain_count, Some(30));
@@ -1431,7 +1454,7 @@ mod tests {
             "a stale generation must not move the published pointer"
         );
         assert!(!versioned_db_path(&base, stale_digest).exists());
-        let metadata = downloader.load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&downloader, &base).unwrap();
         assert_eq!(metadata.sha256.as_deref(), Some(live_digest));
         assert_eq!(metadata.etag.as_deref(), Some("live-etag"));
         assert_eq!(metadata.domain_count, Some(6));
@@ -1476,7 +1499,7 @@ mod tests {
             current_db_matches(&base, live_digest),
             "a stale generation must not repoint an existing version"
         );
-        let metadata = downloader.load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&downloader, &base).unwrap();
         assert_eq!(metadata.sha256.as_deref(), Some(live_digest));
     }
 
@@ -1612,17 +1635,17 @@ mod tests {
         std::fs::write(&source, body).unwrap();
         let digest = sha256_hex(body);
         let domain_count = build_and_publish(&source, base, &digest, "multi", None);
-        test_downloader()
-            .save_metadata(
-                base,
-                &FileMetadata {
-                    etag: Some(etag.into()),
-                    sha256: Some(digest.clone()),
-                    domain_count: Some(domain_count),
-                    ..FileMetadata::default()
-                },
-            )
-            .unwrap();
+        save_metadata(
+            &test_downloader(),
+            base,
+            &FileMetadata {
+                etag: Some(etag.into()),
+                sha256: Some(digest.clone()),
+                domain_count: Some(domain_count),
+                ..FileMetadata::default()
+            },
+        )
+        .unwrap();
         digest
     }
 
@@ -1654,17 +1677,17 @@ mod tests {
     async fn refresh_downloads_gzip_body_unconditionally_when_local_db_missing() {
         let temp = TempDir::new().unwrap();
         let base = temp.path().join("ads_tracking_multi.db");
-        test_downloader()
-            .save_metadata(
-                &base,
-                &FileMetadata {
-                    etag: Some("W/\"stale\"".into()),
-                    sha256: Some(sha256_hex(b"gone")),
-                    domain_count: Some(2),
-                    ..FileMetadata::default()
-                },
-            )
-            .unwrap();
+        save_metadata(
+            &test_downloader(),
+            &base,
+            &FileMetadata {
+                etag: Some("W/\"stale\"".into()),
+                sha256: Some(sha256_hex(b"gone")),
+                domain_count: Some(2),
+                ..FileMetadata::default()
+            },
+        )
+        .unwrap();
         let body = rpz_body(2);
 
         let (report, head) = refresh_against(&base, gzip_response(&body, "W/\"v2\"")).await;
@@ -1678,7 +1701,7 @@ mod tests {
         assert_eq!(report.error, None);
         assert!(report.changed);
         assert!(current_db_matches(&base, &sha256_hex(&body)));
-        let metadata = test_downloader().load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&test_downloader(), &base).unwrap();
         assert_eq!(metadata.etag.as_deref(), Some("W/\"v2\""));
         assert_eq!(metadata.domain_count, Some(2));
     }
@@ -1699,7 +1722,7 @@ mod tests {
         assert_eq!(report.error, None);
         assert!(!report.changed);
         assert!(current_db_matches(&base, &digest));
-        let metadata = test_downloader().load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&test_downloader(), &base).unwrap();
         assert_eq!(metadata.etag.as_deref(), Some("W/\"gzip\""));
         assert_eq!(metadata.domain_count, Some(2));
     }
@@ -1721,13 +1744,13 @@ mod tests {
 
         let (held, _) = refresh_against(&base, gzip_response(&candidate, "W/\"b\"")).await;
         assert!(held.error.as_deref().unwrap().contains("suspicious"));
-        let metadata = test_downloader().load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&test_downloader(), &base).unwrap();
         assert_eq!(metadata.pending_sha256, Some(sha256_hex(&candidate)));
 
         let (reverted, head) = refresh_against(&base, not_modified_response("W/\"a\"")).await;
         assert_eq!(if_none_match(&head), Some("w/\"a\""), "{head}");
         assert_eq!(reverted.error, None);
-        let metadata = test_downloader().load_metadata(&base).unwrap().unwrap();
+        let metadata = load_metadata(&test_downloader(), &base).unwrap();
         assert_eq!(metadata.pending_sha256, None);
         assert_eq!(metadata.pending_domain_count, None);
         assert_eq!(metadata.etag.as_deref(), Some("W/\"a\""));
@@ -1922,7 +1945,7 @@ mod tests {
         write_rpz_file(&previous, 3);
         build_and_publish(&previous, &base, DIGEST_A, "test", None);
         let external = temp.path().join("external.db");
-        drop(BlocklistDb::open_for_write(&external).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&external).unwrap());
         let external_identity = env_identity(&external);
         symlink(&external, versioned_db_path(&base, DIGEST_B)).unwrap();
         let candidate = dir.join("candidate.txt");
@@ -2104,9 +2127,7 @@ mod tests {
         mkfifo(&base.join(".info"));
         let fifo_base = base.clone();
         assert!(
-            within_two_seconds(move || test_downloader().load_metadata(&fifo_base))
-                .unwrap()
-                .is_none()
+            within_two_seconds(move || load_metadata(&test_downloader(), &fifo_base)).is_none()
         );
 
         std::fs::remove_file(base.join(".info")).unwrap();
@@ -2114,11 +2135,9 @@ mod tests {
         std::fs::write(&victim, br#"{"etag":"victim"}"#).unwrap();
         symlink(&victim, base.join(".info")).unwrap();
         symlink(&victim, base.join(".info.tmp")).unwrap();
-        assert!(test_downloader().load_metadata(&base).unwrap().is_none());
+        assert!(load_metadata(&test_downloader(), &base).is_none());
 
-        test_downloader()
-            .save_metadata(&base, &FileMetadata::default())
-            .unwrap();
+        save_metadata(&test_downloader(), &base, &FileMetadata::default()).unwrap();
         assert_eq!(std::fs::read(&victim).unwrap(), br#"{"etag":"victim"}"#);
         assert!(std::fs::symlink_metadata(base.join(".info"))
             .unwrap()

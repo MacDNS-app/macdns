@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DomainValidator.reservedTLDs, sorted. Must equal RESERVED_TLDS in domain_name.rs and DNSPolicySemanticPolicy.reservedTLDs.",
+    "No production Swift caller (characterization tests only). Must equal RESERVED_TLDS in domain_name.rs.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "ui_reserved_tlds",

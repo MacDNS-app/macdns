@@ -34,18 +34,6 @@ final class FullConfigSaveResponseTests: XCTestCase {
         XCTAssertEqual(decoded.rejectionReason, .runtimeApplyFailure)
     }
 
-    func testCommittedAndIdempotentCountAsPersisted() {
-        XCTAssertTrue(FullConfigSaveResponse(status: .committed).isPersisted)
-        XCTAssertTrue(
-            FullConfigSaveResponse(status: .alreadyCommitted).isPersisted
-        )
-        XCTAssertFalse(
-            FullConfigSaveResponse(status: .lifecycleBusy).isPersisted
-        )
-        XCTAssertFalse(FullConfigSaveResponse(status: .conflict).isPersisted)
-        XCTAssertFalse(FullConfigSaveResponse(status: .rejected).isPersisted)
-    }
-
     func testDecodingGarbageReturnsNil() {
         XCTAssertNil(FullConfigSaveResponse.decoded(from: Data("nope".utf8)))
         XCTAssertNil(FullConfigSaveResponse.decoded(from: nil))

@@ -2888,7 +2888,7 @@ pub extern "C" fn dns_disable_forwarding() -> c_int {
 
 /// The user-facing flush. It resets everything one session holds: its cached
 /// answers, the cache dump, and, while that session serves, its provider
-/// connections, forward/stub zone resolvers and forwarding resolver, the same
+/// connections, forward zone resolvers and forwarding resolver, the same
 /// rebuild `dns_notify_network_change` does.
 ///
 /// A flush made while a restart is in progress waits for `LIFECYCLE_LOCK` and
@@ -3375,66 +3375,6 @@ pub extern "C" fn dns_config_lock_release(token: i64) -> c_int {
     })
 }
 
-/// Classifies a `state.json` save (`macdns_config::store_revision::classify`):
-/// a save sent on revision `expected` against a file at `current`, whose
-/// canonical payloads are `incoming` and `persisted`. Returns `1` accept, `2`
-/// idempotent retry, `3` conflict, or `-1` for a negative revision, a NULL
-/// pointer with a non-zero length, a payload above 96 MiB, or a panic. The
-/// payloads are compared in place, never copied.
-///
-/// # Safety
-/// Each non-NULL pointer must be valid for reads of its length for the call
-/// duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_config_classify_revision_bytes(
-    expected: i64,
-    current: i64,
-    in_ptr: *const u8,
-    in_len: usize,
-    per_ptr: *const u8,
-    per_len: usize,
-) -> c_int {
-    use macdns_config::abi::{AbiPart, Part};
-    use macdns_config::store_revision::{classify, Classification};
-    catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(test)]
-        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
-            panic!("dns_config_classify_revision_bytes: injected test panic");
-        }
-        if expected < 0 || current < 0 {
-            log::error!("dns_config_classify_revision_bytes: negative revision");
-            return -1;
-        }
-        // SAFETY: forwarded caller contract.
-        let (incoming, persisted) = unsafe {
-            (
-                config_abi_part(in_ptr, in_len, Part::Doc1),
-                config_abi_part(per_ptr, per_len, Part::Doc2),
-            )
-        };
-        fn bytes(part: AbiPart<'_>) -> Option<&[u8]> {
-            match part {
-                AbiPart::Absent => Some(&[]),
-                AbiPart::Bytes(bytes) => Some(bytes),
-                AbiPart::NullWithLength | AbiPart::Oversized => None,
-            }
-        }
-        let (Some(incoming), Some(persisted)) = (bytes(incoming), bytes(persisted)) else {
-            log::error!("dns_config_classify_revision_bytes: NULL or oversized payload");
-            return -1;
-        };
-        match classify(expected, current, incoming, persisted) {
-            Classification::Accept { .. } => 1,
-            Classification::Idempotent => 2,
-            Classification::Conflict => 3,
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_config_classify_revision_bytes: panic");
-        -1
-    })
-}
-
 // ---- end of configuration store ABI -----------------------------------------
 
 /// Deletes every stored lookup: pending events, the database file and its
@@ -3741,7 +3681,7 @@ fn snapshot_count_to_c_int(n: usize) -> c_int {
 
 /// Flushes infrastructure state across caches and upstream connections. After
 /// a network transition the upstream state negotiated on the previous network
-/// (H2 connections, RTT estimates, EDNS probe results, forward/stub UDP
+/// (H2 connections, RTT estimates, EDNS probe results, forward-zone UDP
 /// sockets) is stale, and keeping it makes the first query after a roam pay the
 /// full failure and rebuild path. This call:
 ///   1. Drops every cached answer so validation re-runs on the new network
@@ -3749,7 +3689,7 @@ fn snapshot_count_to_c_int(n: usize) -> c_int {
 ///      rewrites DNS).
 ///   2. Rebuilds every `ProviderPool` connection so DoH H2 streams
 ///      re-handshake with fresh RTT/EDNS state.
-///   3. Rebuilds every forward/stub-zone resolver so their UDP sockets bind to
+///   3. Rebuilds every forward-zone resolver so their UDP sockets bind to
 ///      the new default route.
 ///   4. Rebuilds the global forwarding resolver, when forwarding is on, for
 ///      the same reason.
@@ -3810,7 +3750,7 @@ pub extern "C" fn dns_notify_network_change() {
 }
 
 /// Rebuilds the upstreams of one captured session: every provider connection,
-/// every forward/stub zone resolver and the forwarding resolver. The caller
+/// every forward zone resolver and the forwarding resolver. The caller
 /// captured `session_generation`, `active_gen`, `s` and `scope` together under
 /// `LIFECYCLE_LOCK`. Each step first checks that this session still serves and
 /// returns once it does not, so the rebuild never reaches a later session.
@@ -4514,10 +4454,20 @@ mod ffi_tests {
         }
     }
 
+    /// Commits every recorded lookup, waiting up to 2 s for the writer.
+    /// Without a writer there is nothing to commit.
+    fn flush_history() -> bool {
+        match crate::history::begin_flush_wait(Duration::from_secs(2)) {
+            crate::history::FlushWaitOutcome::Completed { ok } => ok,
+            crate::history::FlushWaitOutcome::WriterGone => true,
+            crate::history::FlushWaitOutcome::Pending(_) => false,
+        }
+    }
+
     impl Drop for HistoryGuard {
         fn drop(&mut self) {
             dns_configure_history(0, 30, 0, 7);
-            let _ = crate::history::flush();
+            let _ = flush_history();
         }
     }
 
@@ -4532,7 +4482,7 @@ mod ffi_tests {
 
         let wire = query_listener(port, "history-ffi.localhost", 1).expect("response");
         assert_eq!(response_code(&wire), 0, "test setup must answer locally");
-        assert!(crate::history::flush());
+        assert!(flush_history());
 
         assert_eq!(history_log_names(), ["history-ffi.localhost"]);
         let status = history_query(r#"{"kind":"status"}"#);
@@ -4570,7 +4520,7 @@ mod ffi_tests {
             block_rule: String::new(),
             block_category: String::new(),
         });
-        assert!(crate::history::flush());
+        assert!(flush_history());
         assert_eq!(history_log_names(), ["history-ffi-stopped.example"]);
         assert!(stored("history-ffi-stopped.example"));
 
@@ -4579,7 +4529,7 @@ mod ffi_tests {
         assert!(history_log_names().is_empty());
 
         assert_eq!(dns_configure_history(0, 30, 0, 7), 1);
-        assert!(crate::history::flush());
+        assert!(flush_history());
         assert!(path.exists(), "turning history off keeps the database");
         assert_eq!(history_query(r#"{"kind":"status"}"#)["status"], "disabled");
 
@@ -7483,7 +7433,7 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 0);
         let _ = qthread.join();
 
-        // No extra history::flush() call: shutdown emitted flush strictly after
+        // No extra history flush: shutdown emitted flush strictly after
         // session.tracker + drop(session_rt), so this lookup is already in SQLite.
         assert!(
             history_log_names().contains(&"history-ffi-inflight.macdns-test.com".to_string()),
@@ -7498,20 +7448,20 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         let history_guard = HistoryGuard::enable();
-        assert!(history::flush());
+        assert!(flush_history());
 
         let port = pick_test_port();
         assert_eq!(dns_init(port), 1);
         query_listener(port, "history-ffi-delayed.localhost", 1).expect("response");
 
-        // Delay > shutdown_deadline (200ms) AND strictly > FLUSH_TIMEOUT (2000ms).
+        // Delay > shutdown_deadline (200ms) AND strictly > the old 2s flush wait.
         history::set_flush_delay_ms(2_500);
         let started = Instant::now();
         assert_eq!(dns_shutdown_with_timeout(1, 200), 0);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(dns_lifecycle_state(), 2);
 
-        // Sleep past the old 2s FLUSH_TIMEOUT and explicitly prove shutdown is
+        // Sleep past the old 2s flush wait and explicitly prove shutdown is
         // STILL Draining (did not falsely complete at 2s).
         let past_flush_timeout = Duration::from_millis(2_150);
         if let Some(rem) = past_flush_timeout.checked_sub(started.elapsed()) {
@@ -7521,7 +7471,7 @@ mod ffi_tests {
         assert_eq!(
             dns_lifecycle_state(),
             2,
-            "shutdown must stay Draining strictly past the 2s FLUSH_TIMEOUT until writer acks"
+            "shutdown must stay Draining strictly past 2s until the writer acks"
         );
         assert_eq!(dns_wait_until_stopped(50), 0);
 
@@ -7589,13 +7539,10 @@ mod ffi_tests {
 
         let temp = tempfile::TempDir::new().unwrap();
         let dir = temp.path();
-        let versioned = crate::lmdb::paths::versioned_db_path(
+        let versioned = crate::lmdb::containment::test_support::publish_env(
             &dir.join("ads_tracking_multi.db"),
             "0123456789abcdef0123456789abcdef",
         );
-        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned).unwrap());
-        crate::lmdb::paths::publish_current_db_path(&dir.join("ads_tracking_multi.db"), &versioned)
-            .unwrap();
         let state_path = dir.join("state.json");
         std::fs::write(
             &state_path,
@@ -7646,13 +7593,10 @@ mod ffi_tests {
 
         let temp = tempfile::TempDir::new().unwrap();
         let dir = temp.path();
-        let versioned = crate::lmdb::paths::versioned_db_path(
+        let versioned = crate::lmdb::containment::test_support::publish_env(
             &dir.join("ads_tracking_multi.db"),
             "0123456789abcdef0123456789abcdef",
         );
-        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned).unwrap());
-        crate::lmdb::paths::publish_current_db_path(&dir.join("ads_tracking_multi.db"), &versioned)
-            .unwrap();
         let state_path = dir.join("state.json");
         std::fs::write(
             &state_path,

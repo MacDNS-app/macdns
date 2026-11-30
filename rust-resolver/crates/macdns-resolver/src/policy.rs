@@ -62,10 +62,6 @@ pub struct PolicySnapshotDto {
 /// configuration writers run before committing. Only RDATA presentation
 /// parsing is the resolver's own: hickory builds each record here, and a value
 /// it refuses rejects the whole candidate.
-pub fn build_snapshot(dto: &PolicySnapshotDto) -> Result<RuntimePolicySnapshot, String> {
-    build_snapshot_with_scope(dto, None)
-}
-
 pub fn build_snapshot_with_scope(
     dto: &PolicySnapshotDto,
     scope: Option<Arc<SessionScope>>,
@@ -118,10 +114,6 @@ pub struct EphemeralRouteRecord {
 /// with a log line instead of failing the batch. One hostile entry must not
 /// stop the router's legitimate private namespaces from resolving. The table
 /// is still built whole and published in a single swap.
-pub fn build_ephemeral_routes(records: &[EphemeralRouteRecord]) -> ForwardZones {
-    build_ephemeral_routes_with_scope(records, None)
-}
-
 pub fn build_ephemeral_routes_with_scope(
     records: &[EphemeralRouteRecord],
     scope: Option<Arc<SessionScope>>,
@@ -221,7 +213,7 @@ mod tests {
         ];
 
         for (json, offender) in cases {
-            let error = build_snapshot(&dto(json))
+            let error = build_snapshot_with_scope(&dto(json), None)
                 .err()
                 .unwrap_or_else(|| panic!("{json} must be rejected"));
             assert!(
@@ -233,28 +225,31 @@ mod tests {
 
     #[test]
     fn ephemeral_routes_keep_private_suffixes_and_drop_everything_else() {
-        let zones = build_ephemeral_routes(&[
-            EphemeralRouteRecord {
-                domain: "lan".into(),
-                forward_ip: "192.0.2.53".into(),
-            },
-            EphemeralRouteRecord {
-                domain: "office.corp".into(),
-                forward_ip: "192.0.2.53".into(),
-            },
-            EphemeralRouteRecord {
-                domain: "example.com".into(),
-                forward_ip: "192.0.2.53".into(),
-            },
-            EphemeralRouteRecord {
-                domain: "onion".into(),
-                forward_ip: "192.0.2.53".into(),
-            },
-            EphemeralRouteRecord {
-                domain: "broken.lan".into(),
-                forward_ip: "0.0.0.0".into(),
-            },
-        ]);
+        let zones = build_ephemeral_routes_with_scope(
+            &[
+                EphemeralRouteRecord {
+                    domain: "lan".into(),
+                    forward_ip: "192.0.2.53".into(),
+                },
+                EphemeralRouteRecord {
+                    domain: "office.corp".into(),
+                    forward_ip: "192.0.2.53".into(),
+                },
+                EphemeralRouteRecord {
+                    domain: "example.com".into(),
+                    forward_ip: "192.0.2.53".into(),
+                },
+                EphemeralRouteRecord {
+                    domain: "onion".into(),
+                    forward_ip: "192.0.2.53".into(),
+                },
+                EphemeralRouteRecord {
+                    domain: "broken.lan".into(),
+                    forward_ip: "0.0.0.0".into(),
+                },
+            ],
+            None,
+        );
 
         assert!(zones.entry_for("nas.lan").is_some());
         assert!(zones.entry_for("printer.office.corp").is_some());
@@ -278,10 +273,13 @@ mod tests {
 
     #[test]
     fn builds_complete_policy() {
-        let snapshot = build_snapshot(&dto(r#"{
+        let snapshot = build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [{"domain":"a.example","qtype":"A","value":"10.0.0.1"}],
                 "forwardZones": [{"domain":"corp.local","forwardIP":"10.0.0.53"}]
-            }"#))
+            }"#),
+            None,
+        )
         .unwrap();
 
         assert!(snapshot
@@ -302,14 +300,17 @@ mod tests {
             ("PTR", "target.example."),
             ("NS", "ns.example."),
         ] {
-            let snapshot = build_snapshot(&PolicySnapshotDto {
-                overrides: vec![OverrideRecord {
-                    domain: "record.example".into(),
-                    qtype: qtype.into(),
-                    value: value.into(),
-                }],
-                forward_zones: vec![],
-            })
+            let snapshot = build_snapshot_with_scope(
+                &PolicySnapshotDto {
+                    overrides: vec![OverrideRecord {
+                        domain: "record.example".into(),
+                        qtype: qtype.into(),
+                        value: value.into(),
+                    }],
+                    forward_zones: vec![],
+                },
+                None,
+            )
             .unwrap_or_else(|error| panic!("{qtype} override rejected: {error}"));
 
             let record_type = RecordType::from_str(qtype).unwrap();
@@ -322,14 +323,17 @@ mod tests {
 
     #[test]
     fn bare_mx_hostname_uses_default_preference() {
-        let snapshot = build_snapshot(&PolicySnapshotDto {
-            overrides: vec![OverrideRecord {
-                domain: "record.example".into(),
-                qtype: "MX".into(),
-                value: "mail.example.".into(),
-            }],
-            forward_zones: vec![],
-        })
+        let snapshot = build_snapshot_with_scope(
+            &PolicySnapshotDto {
+                overrides: vec![OverrideRecord {
+                    domain: "record.example".into(),
+                    qtype: "MX".into(),
+                    value: "mail.example.".into(),
+                }],
+                forward_zones: vec![],
+            },
+            None,
+        )
         .unwrap();
 
         let records = snapshot
@@ -354,14 +358,17 @@ mod tests {
             ("+65535 mail.example.", 65535),
             ("-0\u{3000}mail.example.", 0),
         ] {
-            let snapshot = build_snapshot(&PolicySnapshotDto {
-                overrides: vec![OverrideRecord {
-                    domain: "record.example".into(),
-                    qtype: "MX".into(),
-                    value: value.into(),
-                }],
-                forward_zones: vec![],
-            })
+            let snapshot = build_snapshot_with_scope(
+                &PolicySnapshotDto {
+                    overrides: vec![OverrideRecord {
+                        domain: "record.example".into(),
+                        qtype: "MX".into(),
+                        value: value.into(),
+                    }],
+                    forward_zones: vec![],
+                },
+                None,
+            )
             .unwrap_or_else(|error| panic!("{value:?} rejected: {error}"));
             let records = snapshot
                 .overrides
@@ -377,14 +384,17 @@ mod tests {
             "65536 mail.example.",
             "+-0 mail.example.",
         ] {
-            let error = build_snapshot(&PolicySnapshotDto {
-                overrides: vec![OverrideRecord {
-                    domain: "record.example".into(),
-                    qtype: "MX".into(),
-                    value: value.into(),
-                }],
-                forward_zones: vec![],
-            })
+            let error = build_snapshot_with_scope(
+                &PolicySnapshotDto {
+                    overrides: vec![OverrideRecord {
+                        domain: "record.example".into(),
+                        qtype: "MX".into(),
+                        value: value.into(),
+                    }],
+                    forward_zones: vec![],
+                },
+                None,
+            )
             .err()
             .unwrap_or_else(|| panic!("{value:?} accepted"));
             assert!(
@@ -396,13 +406,16 @@ mod tests {
 
     #[test]
     fn invalid_override_value_rejects_whole_snapshot() {
-        let err = build_snapshot(&dto(r#"{
+        let err = build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [
                     {"domain":"good.example","qtype":"A","value":"10.0.0.1"},
                     {"domain":"bad.example","qtype":"A","value":"not-an-ip"}
                 ],
                 "forwardZones": []
-            }"#))
+            }"#),
+            None,
+        )
         .err()
         .expect("invalid value must reject the snapshot");
 
@@ -411,60 +424,78 @@ mod tests {
 
     #[test]
     fn single_label_host_is_accepted_only_as_an_exact_override_owner() {
-        let snapshot = build_snapshot(&dto(r#"{
+        let snapshot = build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [{"domain":"Server","qtype":"A","value":"10.0.0.1"}],
                 "forwardZones": []
-            }"#))
+            }"#),
+            None,
+        )
         .expect("an exact single-label override owner is a host name");
         assert!(snapshot
             .overrides
             .get_exact("server", RecordType::A)
             .is_some());
 
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [{"domain":"*.server","qtype":"A","value":"10.0.0.1"}],
                 "forwardZones": []
-            }"#))
+            }"#),
+            None
+        )
         .is_err());
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [],
                 "forwardZones": [{"domain":"server","forwardIP":"10.0.0.53"}]
-            }"#))
+            }"#),
+            None
+        )
         .is_err());
     }
 
     #[test]
     fn invalid_forward_ip_rejects_whole_snapshot() {
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [],
                 "forwardZones": [{"domain":"corp.local","forwardIP":"nope"}]
-            }"#,))
+            }"#,),
+            None
+        )
         .err()
         .is_some());
     }
 
     #[test]
     fn duplicate_override_key_is_rejected() {
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [
                     {"domain":"a.example","qtype":"A","value":"10.0.0.1"},
                     {"domain":"A.EXAMPLE","qtype":"A","value":"10.0.0.2"}
                 ],
                 "forwardZones": []
-            }"#,))
+            }"#,),
+            None
+        )
         .err()
         .is_some());
     }
 
     #[test]
     fn duplicate_forward_zone_is_rejected() {
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [],
                 "forwardZones": [
                     {"domain":"corp.local","forwardIP":"10.0.0.53"},
                     {"domain":"CORP.LOCAL","forwardIP":"10.0.0.54"}
                 ]
-            }"#,))
+            }"#,),
+            None
+        )
         .err()
         .is_some());
     }
@@ -501,20 +532,26 @@ mod tests {
                 ]
             }"#,
         ] {
-            assert!(build_snapshot(&dto(json)).is_err(), "accepted {json}");
+            assert!(
+                build_snapshot_with_scope(&dto(json), None).is_err(),
+                "accepted {json}"
+            );
         }
     }
 
     #[test]
     fn valid_ascii_ldh_names_are_not_rejected_by_idna_rules() {
-        let snapshot = build_snapshot(&dto(r#"{
+        let snapshot = build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [
                     {"domain":"cs--poligon.example","qtype":"A","value":"10.0.0.1"}
                 ],
                 "forwardZones": [
                     {"domain":"tx--gateway.example","forwardIP":"10.0.0.53"}
                 ]
-            }"#))
+            }"#),
+            None,
+        )
         .unwrap();
 
         assert!(snapshot
@@ -529,14 +566,17 @@ mod tests {
 
     #[test]
     fn txt_override_rejects_payload_over_255_utf8_bytes() {
-        let result = build_snapshot(&PolicySnapshotDto {
-            overrides: vec![OverrideRecord {
-                domain: "txt.example".into(),
-                qtype: "TXT".into(),
-                value: "😀".repeat(64),
-            }],
-            forward_zones: vec![],
-        });
+        let result = build_snapshot_with_scope(
+            &PolicySnapshotDto {
+                overrides: vec![OverrideRecord {
+                    domain: "txt.example".into(),
+                    qtype: "TXT".into(),
+                    value: "😀".repeat(64),
+                }],
+                forward_zones: vec![],
+            },
+            None,
+        );
 
         assert!(result.is_err());
     }
@@ -554,16 +594,19 @@ mod tests {
             ]"#,
         ] {
             let json = format!(r#"{{"overrides":{overrides},"forwardZones":[]}}"#);
-            assert!(build_snapshot(&dto(&json)).is_err());
+            assert!(build_snapshot_with_scope(&dto(&json), None).is_err());
         }
     }
 
     #[test]
     fn unsupported_qtype_is_rejected() {
-        assert!(build_snapshot(&dto(r#"{
+        assert!(build_snapshot_with_scope(
+            &dto(r#"{
                 "overrides": [{"domain":"a.example","qtype":"NOTAREALTYPE","value":"value"}],
                 "forwardZones": []
-            }"#,))
+            }"#,),
+            None
+        )
         .err()
         .is_some());
     }

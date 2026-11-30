@@ -60,7 +60,7 @@ final class BlocklistLateReplyTests: XCTestCase {
     }
 }
 
-private final class DelayedFailingBlocklistResolver: BlocklistResolverBackend {
+private final class DelayedFailingBlocklistResolver: SessionlessBlocklistBackend {
     let release = DispatchSemaphore(value: 0)
     private let started: XCTestExpectation
 
@@ -70,7 +70,7 @@ private final class DelayedFailingBlocklistResolver: BlocklistResolverBackend {
 
     func configureBlocklist(settingsPath: String) -> Bool { true }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         started.fulfill()
         _ = release.wait(timeout: .now() + 5)
         return .failed

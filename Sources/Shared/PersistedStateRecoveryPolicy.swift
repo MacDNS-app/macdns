@@ -58,21 +58,6 @@ public enum ConfigSchemaPolicy {
             return .unavailable(reason: error.localizedDescription)
         }
     }
-
-    /// The document stamped with the current version, or `nil` for a document
-    /// this build must not rewrite.
-    public static func writable(_ config: [String: Any]) -> [String: Any]? {
-        guard compatibility(of: config) == .current else {
-            return nil
-        }
-        return stamped(config)
-    }
-
-    public static func stamped(_ config: [String: Any]) -> [String: Any] {
-        var stamped = config
-        stamped[versionKey] = currentVersion
-        return stamped
-    }
 }
 
 public enum PersistedStateRecovery: Equatable {
@@ -91,7 +76,6 @@ public enum PersistedStateRecovery: Equatable {
 ///
 /// The Agent's launch runs `bootstrap`, the core's `bootstrap_state`, which
 /// reads the file, decides and acts under one hold of `state.json.lock`.
-/// `decision(for:)` judges a document that is already loaded.
 public enum PersistedStateRecoveryPolicy {
     /// Runs `bootstrap_state` on `stateFile`: a missing file gets the
     /// defaults stamped with `timestamp`, an unusable one is moved aside
@@ -113,7 +97,7 @@ public enum PersistedStateRecoveryPolicy {
     }
 
     /// The `{decision, quarantine_name, version, reason}` answer of
-    /// `recovery_decision` and `bootstrap_state`, refusing any other shape.
+    /// `bootstrap_state`, refusing any other shape.
     static func recovery(from data: [String: Any], op: String) -> Result<PersistedStateRecovery, ConfigOpError> {
         let malformed = Result<PersistedStateRecovery, ConfigOpError>.failure(.malformedExchange(op: op))
         guard data.count == 4,
@@ -137,103 +121,5 @@ public enum PersistedStateRecoveryPolicy {
         default:
             return malformed
         }
-    }
-
-    /// `dylib` answers the policy validation (`dns_config_validate_json`).
-    /// The schema and revision ops always run on the shared core, like every
-    /// other `dns_config_store_json` caller.
-    public static func decision(
-        for load: StateFileLoadResult,
-        existingNames: Set<String> = [],
-        stateFileName: String = "state.json",
-        dylib: CoreDylib = .shared
-    ) -> PersistedStateRecovery {
-        switch load {
-        case .missing:
-            return .createDefaults
-        case .ioFailure(let reason):
-            return .refuseUnreadable(reason: reason)
-        case .invalid(let reason):
-            return quarantine(
-                revision: 0,
-                reason: reason,
-                existingNames: existingNames,
-                stateFileName: stateFileName
-            )
-        case .valid(let config):
-            return decision(
-                forParsed: config,
-                existingNames: existingNames,
-                stateFileName: stateFileName,
-                dylib: dylib
-            )
-        }
-    }
-
-    private static func quarantineName(
-        revision: ConfigRevision,
-        existingNames: Set<String>,
-        stateFileName: String = "state.json"
-    ) -> String {
-        let base = "\(stateFileName).quarantine-\(revision)"
-        guard existingNames.contains(base) else {
-            return base
-        }
-        var attempt = 2
-        while existingNames.contains("\(base)-\(attempt)") {
-            attempt += 1
-        }
-        return "\(base)-\(attempt)"
-    }
-
-    private static func decision(
-        forParsed config: [String: Any],
-        existingNames: Set<String>,
-        stateFileName: String,
-        dylib: CoreDylib
-    ) -> PersistedStateRecovery {
-        switch ConfigSchemaPolicy.compatibility(of: config) {
-        case .incompatible(let version):
-            return .refuseIncompatible(version: version)
-        case .unavailable(let reason):
-            return .refuseUnreadable(reason: "schema version not judged: \(reason)")
-        case .malformed:
-            return quarantine(
-                revision: ConfigRevisionPolicy.revision(from: config),
-                reason: "unreadable \(ConfigSchemaPolicy.versionKey)",
-                existingNames: existingNames,
-                stateFileName: stateFileName
-            )
-        case .current:
-            switch DNSPolicyStructuralPolicy.validate(config, dylib: dylib) {
-            case .success:
-                return .useExisting
-            case .failure(.rejected):
-                return quarantine(
-                    revision: ConfigRevisionPolicy.revision(from: config),
-                    reason: "malformed customZones or dnsOverrides",
-                    existingNames: existingNames,
-                    stateFileName: stateFileName
-                )
-            case .failure(.unavailable(let reason)):
-                return .refuseUnreadable(reason: "DNS policy not validated: \(reason)")
-            }
-        }
-    }
-
-    private static func quarantine(
-        revision: ConfigRevision,
-        reason: String,
-        existingNames: Set<String>,
-        stateFileName: String
-    ) -> PersistedStateRecovery {
-        .quarantineThenCreateDefaults(
-            quarantineName: quarantineName(
-                revision: revision,
-                existingNames: existingNames,
-                stateFileName: stateFileName
-            ),
-            reason: reason
-        )
     }
 }

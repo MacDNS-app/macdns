@@ -195,7 +195,6 @@ final class LicenseManager: Sendable {
     private enum Constants {
         static let trialDuration: TimeInterval = 7 * 24 * 60 * 60
         static let validationInterval: TimeInterval = 2 * 60 * 60
-        static let gracePeriod: TimeInterval = 72 * 60 * 60
         static let validationWaitTimeout = LicenseRequestBudget.operation
     }
 
@@ -1110,37 +1109,6 @@ final class LicenseManager: Sendable {
         AgentLogger.shared.warning("Installed license key was rejected: \(status.rawValue)")
         await updateStatusAndNotify(status, evidence: evidence, clearingAdmissionJournal: true)
         return true
-    }
-
-    func deactivateLicense() async -> Bool {
-        await initialize()
-        return await stateActor.runValidationTransaction { [self] in
-            await performDeactivation()
-        } ?? false
-    }
-
-    private func performDeactivation() async -> Bool {
-        let currentState = await stateActor.getState()
-        guard currentState.licenseKey != nil,
-            currentState.machineId != nil
-        else {
-            return false
-        }
-
-        var pendingState = currentState
-        pendingState.status = .invalid
-        pendingState.deactivationPending = true
-        pendingState.validationReceipt = nil
-        await stateActor.setState(pendingState)
-        guard await saveState() else {
-            await handlePersistenceFailure(restoring: currentState)
-            return false
-        }
-
-        await stateActor.setAdmissionDecision(nil)
-        stopValidationTimer()
-        await notifyStatusChange()
-        return await completePendingDeactivation(pendingState)
     }
 
     private func completePendingDeactivation(

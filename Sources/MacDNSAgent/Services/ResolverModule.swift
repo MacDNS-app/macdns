@@ -157,10 +157,6 @@ enum PolicySnapshotApplyResult: Equatable {
     case applied
     case rejected(String)
 
-    var isApplied: Bool {
-        self == .applied
-    }
-
     var rejection: String? {
         guard case .rejected(let reason) = self else { return nil }
         return reason
@@ -176,15 +172,13 @@ final class ResolverModule {
         /// The `state.json` the blocklist selection is read from.
         let stateFile: URL
         let blocklistsDir: URL
-        let allowlistDB: URL
 
         static var live: Paths {
             Paths(
                 resolverCacheFile: PathResolver.resolverCacheFile,
                 queryHistoryDB: PathResolver.queryHistoryDB,
                 stateFile: PathResolver.stateFile,
-                blocklistsDir: PathResolver.blocklistsDir,
-                allowlistDB: PathResolver.allowlistDB
+                blocklistsDir: PathResolver.blocklistsDir
             )
         }
     }
@@ -943,7 +937,6 @@ final class ResolverModule {
         case failed
 
         var isApplied: Bool { self == .applied }
-        var isSessionRetired: Bool { self == .sessionRetired }
     }
 
     static func sessionBlocklistApplyResult(_ raw: Int32) -> SessionBlocklistApplyResult {
@@ -995,15 +988,6 @@ final class ResolverModule {
         return blocklistFromState(fn, stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession)
     }
 
-    /// `settingsPath` is the `state.json` the selection is read from.
-    func configureBlocklist(settingsPath: String) -> Bool {
-        configureBlocklist(
-            stateFile: settingsPath,
-            blocklistsDir: nil,
-            expectedSession: currentSessionGeneration()
-        ).isApplied
-    }
-
     private func blocklistFromState(
         _ fn: DnsBlocklistFromStateFn,
         stateFile: String?,
@@ -1020,32 +1004,19 @@ final class ResolverModule {
         }
     }
 
-    /// Outcome of a forced refresh for the lists the user selected. A failure
-    /// in a list nobody selected never shows up here.
-    enum BlocklistUpdateResult: Equatable {
+    /// Outcome of `dns_force_blocklist_update_for_session` for the lists the
+    /// user selected. A failure in a list nobody selected never shows up here.
+    enum SessionBlocklistUpdateResult: Equatable {
         case changed
         case unchanged
         /// Every selected list is loaded, but at least one could not be
         /// refreshed and keeps filtering with the database it already had.
         case loadedStale
+        case sessionRetired
         /// A selected list is not loaded, or the refresh could not run.
         case failed
 
         /// What a settings save needs: the selection is what filters.
-        var selectionLoaded: Bool { self != .failed }
-        /// What "Update Now" reports: every selected list is fresh.
-        var refreshed: Bool { self == .changed || self == .unchanged }
-        var changedFiles: Bool { self == .changed }
-    }
-
-    /// Session-aware outcome of `dns_force_blocklist_update_for_session`.
-    enum SessionBlocklistUpdateResult: Equatable {
-        case changed
-        case unchanged
-        case loadedStale
-        case sessionRetired
-        case failed
-
         var selectionLoaded: Bool {
             switch self {
             case .changed, .unchanged, .loadedStale: return true
@@ -1053,29 +1024,9 @@ final class ResolverModule {
             }
         }
 
+        /// What "Update Now" reports: every selected list is fresh.
         var refreshed: Bool { self == .changed || self == .unchanged }
-        var changedFiles: Bool { self == .changed }
         var isSessionRetired: Bool { self == .sessionRetired }
-
-        var legacyResult: BlocklistUpdateResult {
-            switch self {
-            case .changed: return .changed
-            case .unchanged: return .unchanged
-            case .loadedStale: return .loadedStale
-            case .sessionRetired, .failed: return .failed
-            }
-        }
-    }
-
-    /// Maps legacy forced-refresh return codes. Unknown codes (including `3`)
-    /// stay `.failed` for frozen caller contracts.
-    static func blocklistUpdateResult(_ raw: Int32) -> BlocklistUpdateResult {
-        switch raw {
-        case 1: return .changed
-        case 0: return .unchanged
-        case 2: return .loadedStale
-        default: return .failed
-        }
     }
 
     /// Maps `dns_force_blocklist_update_for_session`'s return code, handling
@@ -1103,10 +1054,6 @@ final class ResolverModule {
         return Self.sessionBlocklistUpdateResult(fn(expectedSession))
     }
 
-    func forceBlocklistUpdateResult() -> BlocklistUpdateResult {
-        forceBlocklistUpdateResult(expectedSession: currentSessionGeneration()).legacyResult
-    }
-
     /// Spawns the in-process blocklist refresh task for `expectedSession`.
     func startBlocklistScheduler(expectedSession: UInt64) -> Bool {
         guard load(), let fn = fnStartBlocklistSchedulerForSession else {
@@ -1116,10 +1063,6 @@ final class ResolverModule {
             return false
         }
         return fn(expectedSession) == 1
-    }
-
-    func startBlocklistScheduler() -> Bool {
-        startBlocklistScheduler(expectedSession: currentSessionGeneration())
     }
 
     // MARK: - Allowlist

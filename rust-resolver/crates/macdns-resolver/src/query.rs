@@ -295,7 +295,7 @@ enum PrePublicRoute {
 /// Resolution precedence before the public path (cache + DoH hedge), highest
 /// first:
 ///
-/// 1. Explicit user forward/stub zone (`state.json`).
+/// 1. Explicit user forward zone (`state.json`).
 /// 2. Captive-protected built-ins: `.onion` and the RFC 1918 reverses, names a
 ///    hotspot resolver can never answer legitimately.
 /// 3. Ephemeral route published from the attached network's DHCP search
@@ -704,12 +704,12 @@ fn matched_override_apex(zone_match: &crate::overrides::ZoneMatch) -> Option<&st
 }
 
 /// Label count of a canonicalized apex, the specificity score used when an
-/// override zone and a forward/stub zone both claim the queried name.
+/// override zone and a forward zone both claim the queried name.
 fn apex_specificity(apex: &str) -> usize {
     apex.split('.').filter(|label| !label.is_empty()).count()
 }
 
-/// True when a forward/stub zone claims a strictly longer suffix of the
+/// True when a forward zone claims a strictly longer suffix of the
 /// queried name than the matched override zone. Longest suffix wins, so an
 /// `example.com` static override does not NXDOMAIN `db.corp.example.com`
 /// while a `corp.example.com` forward zone owns that subtree. On equal
@@ -1007,11 +1007,7 @@ async fn handle_wire_inner(
     .await
     {
         PrePublicRoute::ForwardZone(entry) => {
-            let tag = if entry.is_stub {
-                "stub-zone"
-            } else {
-                "forward-zone"
-            };
+            let tag = "forward-zone";
             return (
                 upstream_lookup(
                     tx_id,
@@ -1124,7 +1120,7 @@ async fn resolve_public_path(
 ) -> (Message, ReplyOrigin) {
     // The cache is consulted only after user-directed routes and built-in
     // special-use zones, so a cached public answer cannot shadow a newly
-    // configured forward/stub/captive route or the RFC 6761 localhost and
+    // configured forward/captive route or the RFC 6761 localhost and
     // RFC 6303 reverse-space defaults.
     //
     // A hit keeps the provider that won the hedge (or the one
@@ -3418,7 +3414,7 @@ async fn upstream_lookup(
                 let domain = name.to_string();
                 let domain_trim = domain.trim_end_matches('.');
                 log::error!(
-                    "upstream_lookup: empty-Ok from forward/stub resolver for {} {:?} (rcode={:?} route={})",
+                    "upstream_lookup: empty-Ok from forward-zone resolver for {} {:?} (rcode={:?} route={})",
                     domain_trim,
                     qtype,
                     lookup.message().metadata.response_code,
@@ -4407,7 +4403,7 @@ mod tests {
             .policy
             .load()
             .zones
-            .upsert("private.local", "127.0.0.1")
+            .upsert_with_scope("private.local", "127.0.0.1", None)
             .unwrap();
         state.forward.store(Arc::new(Some(Arc::new(
             ForwardResolver::new(&["127.0.0.1".into()]).unwrap(),
@@ -4449,7 +4445,7 @@ mod tests {
             );
             policy
                 .zones
-                .upsert("corp.example.com", "127.0.0.1")
+                .upsert_with_scope("corp.example.com", "127.0.0.1", None)
                 .unwrap();
         }
         let qname = Name::from_str("db.corp.example.com.").unwrap();
@@ -4500,7 +4496,7 @@ mod tests {
             );
             policy
                 .zones
-                .upsert("corp.example.com", "127.0.0.1")
+                .upsert_with_scope("corp.example.com", "127.0.0.1", None)
                 .unwrap();
         }
         let policy = state.policy.load_full();
@@ -4608,7 +4604,7 @@ mod tests {
             .policy
             .load()
             .zones
-            .upsert("private.local", "127.0.0.1")
+            .upsert_with_scope("private.local", "127.0.0.1", None)
             .unwrap();
         let qname = Name::from_str("host.private.local.").unwrap();
         let request = request_for(&qname);
@@ -4728,7 +4724,7 @@ mod tests {
         }
     }
 
-    /// An explicit user forward/stub route still outranks the protected
+    /// An explicit user forward route still outranks the protected
     /// built-in subset, which sits only ahead of blanket captive forwarding.
     #[tokio::test]
     async fn user_forward_zone_still_wins_over_protected_special_use() {
@@ -4737,7 +4733,7 @@ mod tests {
             .policy
             .load()
             .zones
-            .upsert("10.in-addr.arpa", "127.0.0.1")
+            .upsert_with_scope("10.in-addr.arpa", "127.0.0.1", None)
             .unwrap();
         state.forward.store(Arc::new(Some(Arc::new(
             ForwardResolver::new(&["127.0.0.1".into()]).unwrap(),
@@ -4767,7 +4763,9 @@ mod tests {
     async fn ephemeral_search_domain_route_beats_builtin_nxdomain() {
         let state = route_test_state();
         let ephemeral = ForwardZones::new();
-        ephemeral.upsert("lan", "192.0.2.53").unwrap();
+        ephemeral
+            .upsert_with_scope("lan", "192.0.2.53", None)
+            .unwrap();
         state.ephemeral_zones.store(Arc::new(Arc::new(ephemeral)));
         let policy = state.policy.load_full();
 
@@ -4810,14 +4808,18 @@ mod tests {
     async fn ephemeral_route_never_outranks_user_route_or_protected_builtin() {
         let state = route_test_state();
         let ephemeral = ForwardZones::new();
-        ephemeral.upsert("lan", "192.0.2.53").unwrap();
-        ephemeral.upsert("10.in-addr.arpa", "192.0.2.53").unwrap();
+        ephemeral
+            .upsert_with_scope("lan", "192.0.2.53", None)
+            .unwrap();
+        ephemeral
+            .upsert_with_scope("10.in-addr.arpa", "192.0.2.53", None)
+            .unwrap();
         state.ephemeral_zones.store(Arc::new(Arc::new(ephemeral)));
         state
             .policy
             .load()
             .zones
-            .upsert("lan", "127.0.0.1")
+            .upsert_with_scope("lan", "127.0.0.1", None)
             .unwrap();
         let policy = state.policy.load_full();
 
@@ -4870,7 +4872,9 @@ mod tests {
     async fn ephemeral_route_survives_active_captive_forwarding() {
         let state = route_test_state();
         let ephemeral = ForwardZones::new();
-        ephemeral.upsert("corp", "192.0.2.53").unwrap();
+        ephemeral
+            .upsert_with_scope("corp", "192.0.2.53", None)
+            .unwrap();
         state.ephemeral_zones.store(Arc::new(Arc::new(ephemeral)));
         state.forward.store(Arc::new(Some(Arc::new(
             ForwardResolver::new(&["127.0.0.1".into()]).unwrap(),
@@ -4956,15 +4960,21 @@ mod tests {
     async fn captive_forwarding_precedence_keeps_user_routes_and_protected_builtins_on_top() {
         let state = route_test_state();
         let ephemeral = ForwardZones::new();
-        ephemeral.upsert("lan", "192.0.2.53").unwrap();
-        ephemeral.upsert("corp", "192.0.2.53").unwrap();
-        ephemeral.upsert("10.in-addr.arpa", "192.0.2.53").unwrap();
+        ephemeral
+            .upsert_with_scope("lan", "192.0.2.53", None)
+            .unwrap();
+        ephemeral
+            .upsert_with_scope("corp", "192.0.2.53", None)
+            .unwrap();
+        ephemeral
+            .upsert_with_scope("10.in-addr.arpa", "192.0.2.53", None)
+            .unwrap();
         state.ephemeral_zones.store(Arc::new(Arc::new(ephemeral)));
         state
             .policy
             .load()
             .zones
-            .upsert("corp", "127.0.0.1")
+            .upsert_with_scope("corp", "127.0.0.1", None)
             .unwrap();
         state.forward.store(Arc::new(Some(Arc::new(
             ForwardResolver::new(&["127.0.0.1".into()]).unwrap(),
@@ -5161,7 +5171,10 @@ mod tests {
         .await;
         assert!(matches!(route, PrePublicRoute::CaptiveForward(_)));
 
-        policy.zones.upsert("resolver.arpa", "192.0.2.53").unwrap();
+        policy
+            .zones
+            .upsert_with_scope("resolver.arpa", "192.0.2.53", None)
+            .unwrap();
         let route = select_pre_public_route(
             &state,
             &policy,
@@ -5310,14 +5323,18 @@ mod tests {
     async fn pre_public_precedence_is_unchanged_without_the_user_local_zone_stage() {
         let state = route_test_state();
         let ephemeral = ForwardZones::new();
-        ephemeral.upsert("lan", "192.0.2.53").unwrap();
-        ephemeral.upsert("10.in-addr.arpa", "192.0.2.53").unwrap();
+        ephemeral
+            .upsert_with_scope("lan", "192.0.2.53", None)
+            .unwrap();
+        ephemeral
+            .upsert_with_scope("10.in-addr.arpa", "192.0.2.53", None)
+            .unwrap();
         state.ephemeral_zones.store(Arc::new(Arc::new(ephemeral)));
         state
             .policy
             .load()
             .zones
-            .upsert("corp.example", "127.0.0.1")
+            .upsert_with_scope("corp.example", "127.0.0.1", None)
             .unwrap();
         state
             .cache
@@ -6256,8 +6273,9 @@ mod tests {
         assert!(
             state
                 .cache
-                .nxdomain_apex_covers("below.gone.example.com")
-                .await,
+                .nxdomain_apex_coverage("below.gone.example.com")
+                .await
+                .is_some(),
             "the refill establishes the same RFC 8020 cut a demand query would"
         );
     }
@@ -6281,7 +6299,7 @@ mod tests {
                 .policy
                 .load()
                 .zones
-                .upsert("corp.example.com", "127.0.0.1")
+                .upsert_with_scope("corp.example.com", "127.0.0.1", None)
                 .unwrap();
         })
         .await;
@@ -8518,8 +8536,9 @@ mod tests {
         assert!(
             !state
                 .cache
-                .nxdomain_apex_covers("sub.dynamic.example.")
-                .await,
+                .nxdomain_apex_coverage("sub.dynamic.example.")
+                .await
+                .is_some(),
             "a zero-TTL NXDOMAIN must not install an RFC 8020 cut either",
         );
     }
@@ -8545,14 +8564,19 @@ mod tests {
         assert_eq!(msg.metadata.response_code, ResponseCode::NXDomain);
 
         assert!(
-            !state.cache.nxdomain_apex_covers("api.www.example.").await,
+            !state
+                .cache
+                .nxdomain_apex_coverage("api.www.example.")
+                .await
+                .is_some(),
             "the alias exists - only its terminal target is nonexistent",
         );
         assert!(
             state
                 .cache
-                .nxdomain_apex_covers("x.gone.cdn.invalid.")
-                .await,
+                .nxdomain_apex_coverage("x.gone.cdn.invalid.")
+                .await
+                .is_some(),
             "the cut belongs at the name that does not exist",
         );
     }
@@ -8651,20 +8675,20 @@ mod tests {
 
     #[test]
     fn null_blocking_answers_addresses_and_nodata_on_the_wire() {
-        use crate::lmdb::{BlockAction, BlocklistDb, BlocklistEntry, DomainName, MultiCategoryDb};
+        use crate::lmdb::{BlockAction, BlocklistEntry, DomainName, MultiCategoryDb};
         use hickory_proto::serialize::binary::BinDecodable;
 
         let _guard = crate::blocklist::test_lock();
         let action: BlockAction = serde_json::from_str("\"null\"").unwrap();
         let temp = tempfile::TempDir::new().unwrap();
         let path = temp.path().join("blocked.db");
-        let db = Arc::new(BlocklistDb::open_for_write(&path).unwrap());
+        let db = Arc::new(crate::lmdb::containment::test_support::create_env(&path).unwrap());
         let domain = "blocked.null-mode.test";
-        db.insert(&DomainName::new(domain).unwrap()).unwrap();
+        db.insert_batch(&[DomainName::new(domain).unwrap()])
+            .unwrap();
         crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::from_databases(vec![(
             db,
             BlocklistEntry {
-                name: "Null blocking".into(),
                 tag: "test".into(),
                 db_path: path,
                 action,
@@ -8762,20 +8786,21 @@ mod tests {
     /// licensing and proxy-control planes it fails open.
     #[test]
     fn corrupt_category_does_not_servfail_healthy_queries() {
-        use crate::lmdb::{BlockAction, BlocklistDb, BlocklistEntry, DomainName, MultiCategoryDb};
+        use crate::lmdb::{BlockAction, BlocklistEntry, DomainName, MultiCategoryDb};
         let _guard = crate::blocklist::test_lock();
         let temp = tempfile::TempDir::new().unwrap();
         let broken_dir = temp.path().join("broken.db");
         let healthy_dir = temp.path().join("healthy.db");
 
-        let broken = Arc::new(BlocklistDb::open_for_write(&broken_dir).unwrap());
-        let healthy = Arc::new(BlocklistDb::open_for_write(&healthy_dir).unwrap());
+        let broken =
+            Arc::new(crate::lmdb::containment::test_support::create_env(&broken_dir).unwrap());
+        let healthy =
+            Arc::new(crate::lmdb::containment::test_support::create_env(&healthy_dir).unwrap());
         healthy
-            .insert(&DomainName::new("ads.example").unwrap())
+            .insert_batch(&[DomainName::new("ads.example").unwrap()])
             .unwrap();
 
         let entry = |tag: &str, path: &std::path::Path| BlocklistEntry {
-            name: tag.into(),
             tag: tag.into(),
             db_path: path.to_path_buf(),
             action: BlockAction::Nxdomain,
@@ -9711,7 +9736,11 @@ mod tests {
         negative_hedge_outcome_with_cd(&baseline, &qname, RecordType::A, nxdomain_err(), false)
             .await;
         assert!(baseline.cache.get_allow_expired(&key).await.is_some());
-        assert!(baseline.cache.nxdomain_apex_covers(&covered).await);
+        assert!(baseline
+            .cache
+            .nxdomain_apex_coverage(&covered)
+            .await
+            .is_some());
 
         let state = Arc::new(route_test_state());
         let (msg, _provider) =
@@ -9728,7 +9757,7 @@ mod tests {
             "a negative fetched under a forced CD must not be cached"
         );
         assert!(
-            !state.cache.nxdomain_apex_covers(&covered).await,
+            !state.cache.nxdomain_apex_coverage(&covered).await.is_some(),
             "a forced-CD NXDOMAIN must not install an RFC 8020 cut"
         );
     }
@@ -10829,21 +10858,18 @@ mod tests {
 
         #[test]
         fn history_records_the_blocklist_rule_and_category() {
-            use crate::lmdb::{
-                BlockAction, BlocklistDb, BlocklistEntry, DomainName, MultiCategoryDb,
-            };
+            use crate::lmdb::{BlockAction, BlocklistEntry, DomainName, MultiCategoryDb};
             let rt = runtime();
             let (_state, _) = install(route_test_state());
             let _blocklist = crate::blocklist::test_lock();
             let temp = tempfile::TempDir::new().unwrap();
             let path = temp.path().join("trackers.db");
-            let db = Arc::new(BlocklistDb::open_for_write(&path).unwrap());
-            db.insert(&DomainName::new("tracker.history-tests.com").unwrap())
+            let db = Arc::new(crate::lmdb::containment::test_support::create_env(&path).unwrap());
+            db.insert_batch(&[DomainName::new("tracker.history-tests.com").unwrap()])
                 .unwrap();
             crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::from_databases(vec![(
                 db,
                 BlocklistEntry {
-                    name: "Trackers".into(),
                     tag: "ads_tracking".into(),
                     db_path: path,
                     action: BlockAction::Nxdomain,
@@ -10876,21 +10902,18 @@ mod tests {
         /// and the lookup history.
         #[test]
         fn blocked_flood_is_counted_in_full_while_the_log_is_sampled() {
-            use crate::lmdb::{
-                BlockAction, BlocklistDb, BlocklistEntry, DomainName, MultiCategoryDb,
-            };
+            use crate::lmdb::{BlockAction, BlocklistEntry, DomainName, MultiCategoryDb};
             let rt = runtime();
             let (_state, _) = install(route_test_state());
             let _blocklist = crate::blocklist::test_lock();
             let temp = tempfile::TempDir::new().unwrap();
             let path = temp.path().join("flood.db");
-            let db = Arc::new(BlocklistDb::open_for_write(&path).unwrap());
-            db.insert(&DomainName::new("flood.history-tests.com").unwrap())
+            let db = Arc::new(crate::lmdb::containment::test_support::create_env(&path).unwrap());
+            db.insert_batch(&[DomainName::new("flood.history-tests.com").unwrap()])
                 .unwrap();
             crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::from_databases(vec![(
                 db,
                 BlocklistEntry {
-                    name: "Flood".into(),
                     tag: "ads_tracking".into(),
                     db_path: path,
                     action: BlockAction::Nxdomain,

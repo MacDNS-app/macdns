@@ -11,12 +11,7 @@ use crate::lmdb::paths::{
 };
 use crate::lmdb::{BlockAction, BlocklistConfig, BlocklistEntry, BlocklistError, Result};
 use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
-
-#[cfg(test)]
-const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
-#[cfg(test)]
-const MAX_CATEGORIES: usize = 128;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(super) enum FullTifGeneration {
@@ -47,23 +42,15 @@ pub(super) struct TranslatedConfig {
 
 /// Translates macdns settings into the generic runtime config.
 ///
-/// The stable pointer directory scheme is `{identifier}_{url_file_stem}.db`,
-/// where `url_file_stem` is what `CategoryLevel::toLevelString` persists as
-/// the `level` field of the `blocklist` fragment in `state.json`. When that
-/// directory contains `.current`, the live LMDB path is resolved from the
-/// pointer so reloads can open a content-versioned env without colliding with
-/// the previous mmap.
+/// The stable pointer directory scheme is `{identifier}_{url_file_stem}.db`
+/// inside `blocklists_dir`, where `url_file_stem` is what
+/// `CategoryLevel::toLevelString` persists as the `level` field of the
+/// `blocklist` fragment in `state.json`. When that directory contains
+/// `.current`, the live LMDB path is resolved from the pointer so reloads can
+/// open a content-versioned env without colliding with the previous mmap.
 ///
 /// The tag is the identifier only, with no level suffix. It must equal what
 /// the App decodes from lookup history with `BlocklistCategory.fromIdentifier`.
-#[cfg(test)]
-pub fn translate(
-    settings: &MacdnsBlocklistSettings,
-    blocklists_dir: &Path,
-) -> Result<BlocklistConfig> {
-    Ok(translate_with_generation(settings, blocklists_dir)?.config)
-}
-
 pub(super) fn translate_with_generation(
     settings: &MacdnsBlocklistSettings,
     blocklists_dir: &Path,
@@ -81,8 +68,7 @@ pub(super) fn translate_with_generation(
         });
     }
 
-    let effective_dir = effective_blocklists_dir(settings, blocklists_dir)?;
-    let verified_dir = open_effective_dir(blocklists_dir, &effective_dir)?;
+    let verified_dir = open_blocklists_dir(blocklists_dir)?;
     let verified_dir = verified_dir.as_ref();
     let mut selected_base_paths = Vec::new();
     let mut full_tif_generation = FullTifGeneration::NotSelected;
@@ -106,11 +92,10 @@ pub(super) fn translate_with_generation(
             // The downloader only fetches the split generation.
             selected_base_paths.extend(
                 ["fake", "tif-1", "tif-2"]
-                    .map(|stem| base_db_path(&effective_dir, &cat.identifier, stem)),
+                    .map(|stem| base_db_path(blocklists_dir, &cat.identifier, stem)),
             );
-            let fake_path = resolve_db_path(verified_dir, &effective_dir, &cat.identifier, "fake")?;
+            let fake_path = resolve_db_path(verified_dir, blocklists_dir, &cat.identifier, "fake")?;
             blocklists.push(BlocklistEntry {
-                name: cat.name.clone(),
                 tag: cat.identifier.clone(),
                 db_path: fake_path,
                 action,
@@ -119,11 +104,10 @@ pub(super) fn translate_with_generation(
             let (paths, generation) = resolve_full_tif_generation(verified_dir)?;
             full_tif_generation = generation;
             if generation.migration_pending() {
-                retired_full_tif_path = Some(effective_dir.join("malware_security_tif.db"));
+                retired_full_tif_path = Some(blocklists_dir.join("malware_security_tif.db"));
             }
             for db_path in paths {
                 blocklists.push(BlocklistEntry {
-                    name: cat.name.clone(),
                     tag: cat.identifier.clone(),
                     db_path,
                     action,
@@ -133,10 +117,9 @@ pub(super) fn translate_with_generation(
         }
 
         for stem in db_stems_for_selection(&cat.identifier, &cat.level) {
-            selected_base_paths.push(base_db_path(&effective_dir, &cat.identifier, &stem));
-            let db_path = resolve_db_path(verified_dir, &effective_dir, &cat.identifier, &stem)?;
+            selected_base_paths.push(base_db_path(blocklists_dir, &cat.identifier, &stem));
+            let db_path = resolve_db_path(verified_dir, blocklists_dir, &cat.identifier, &stem)?;
             blocklists.push(BlocklistEntry {
-                name: cat.name.clone(),
                 tag: cat.identifier.clone(),
                 db_path,
                 action,
@@ -155,46 +138,28 @@ pub(super) fn translate_with_generation(
     })
 }
 
-fn base_db_path(effective_dir: &Path, identifier: &str, stem: &str) -> PathBuf {
-    effective_dir.join(format!("{identifier}_{stem}.db"))
+fn base_db_path(blocklists_dir: &Path, identifier: &str, stem: &str) -> PathBuf {
+    blocklists_dir.join(format!("{identifier}_{stem}.db"))
 }
 
-/// Opens the effective directory through the trusted `blocklists/` root.
-/// `None` when either does not exist yet, which makes every base absent. A
-/// symlink or non-directory on the way is `Containment`.
-fn open_effective_dir(
-    blocklists_dir: &Path,
-    effective_dir: &Path,
-) -> Result<Option<VerifiedDirChain>> {
-    let not_found = |error: &BlocklistError| matches!(error, BlocklistError::Io(io) if io.kind() == std::io::ErrorKind::NotFound);
-    let root = match open_trusted_blocklists_root(blocklists_dir, false) {
-        Ok(root) => root,
-        Err(error) if not_found(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let relative = effective_dir
-        .strip_prefix(normalize_lexical(blocklists_dir))
-        .map_err(|_| {
-            BlocklistError::Config(format!(
-                "blocklist db_base_path must stay under {}: {}",
-                blocklists_dir.display(),
-                effective_dir.display()
-            ))
-        })?;
-    match root.descend(relative, false) {
-        Ok(dir) => Ok(Some(dir)),
-        Err(error) if not_found(&error) => Ok(None),
+/// Opens `blocklists_dir` as the trusted `blocklists/` root. `None` when it
+/// does not exist yet, which makes every base absent. A symlink or
+/// non-directory is `Containment`.
+fn open_blocklists_dir(blocklists_dir: &Path) -> Result<Option<VerifiedDirChain>> {
+    match open_trusted_blocklists_root(blocklists_dir, false) {
+        Ok(root) => Ok(Some(root)),
+        Err(BlocklistError::Io(io)) if io.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
 fn resolve_db_path(
     verified_dir: Option<&VerifiedDirChain>,
-    effective_dir: &Path,
+    blocklists_dir: &Path,
     identifier: &str,
     stem: &str,
 ) -> Result<PathBuf> {
-    let base_path = base_db_path(effective_dir, identifier, stem);
+    let base_path = base_db_path(blocklists_dir, identifier, stem);
     let Some(dir) = verified_dir else {
         return Ok(base_path);
     };
@@ -286,56 +251,6 @@ fn resolve_split_part(dir: &VerifiedDirChain, base_name: &OsStr) -> Result<Split
     }
 }
 
-fn effective_blocklists_dir(
-    settings: &MacdnsBlocklistSettings,
-    blocklists_dir: &Path,
-) -> Result<PathBuf> {
-    let raw = settings.db_base_path.trim();
-    let candidate = if raw.is_empty() {
-        blocklists_dir.to_path_buf()
-    } else {
-        PathBuf::from(raw)
-    };
-    let resolved = if candidate.is_absolute() {
-        candidate
-    } else {
-        blocklists_dir.join(candidate)
-    };
-    if contains_parent(&resolved) {
-        return Err(BlocklistError::Config(format!(
-            "blocklist db_base_path must not contain '..': {}",
-            resolved.display()
-        )));
-    }
-    let base = normalize_lexical(blocklists_dir);
-    let resolved = normalize_lexical(&resolved);
-    if !resolved.starts_with(&base) {
-        return Err(BlocklistError::Config(format!(
-            "blocklist db_base_path must stay under {}: {}",
-            base.display(),
-            resolved.display()
-        )));
-    }
-    // Symlinks below `blocklists_dir` are refused when the path is opened
-    // (`open_effective_dir`), so no canonicalization is needed here.
-    Ok(resolved)
-}
-
-fn contains_parent(path: &Path) -> bool {
-    path.components()
-        .any(|component| matches!(component, Component::ParentDir))
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        if !matches!(component, Component::CurDir) {
-            out.push(component.as_os_str());
-        }
-    }
-    out
-}
-
 fn db_stems_for_selection(identifier: &str, level: &str) -> Vec<String> {
     let stems: &[&str] = match (identifier, level) {
         ("malware_security", "tif.mini") => &["fake", "tif.mini"],
@@ -348,50 +263,6 @@ fn db_stems_for_selection(identifier: &str, level: &str) -> Vec<String> {
     stems.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// The file loader of `blocklist_settings.json`, the projection earlier
-/// builds fed the scheduler. Only tests read one now: the scheduler reads the
-/// `blocklist` fragment of `state.json` (`state_source`).
-#[cfg(test)]
-pub fn load_config(settings_path: &Path, blocklists_dir: &Path) -> Result<BlocklistConfig> {
-    Ok(load_config_with_generation(settings_path, blocklists_dir)?.config)
-}
-
-#[cfg(test)]
-pub(super) fn load_config_with_generation(
-    settings_path: &Path,
-    blocklists_dir: &Path,
-) -> Result<TranslatedConfig> {
-    if let Ok(meta) = std::fs::metadata(settings_path) {
-        if meta.len() > MAX_SETTINGS_BYTES {
-            return Err(BlocklistError::Config(format!(
-                "blocklist_settings.json too large: {} bytes (max {})",
-                meta.len(),
-                MAX_SETTINGS_BYTES
-            )));
-        }
-    }
-    let json = std::fs::read_to_string(settings_path)?;
-    let settings: MacdnsBlocklistSettings = serde_json::from_str(&json).map_err(|e| {
-        BlocklistError::Config(format!("failed to parse {:?}: {}", settings_path, e))
-    })?;
-    if settings.categories.len() > MAX_CATEGORIES {
-        return Err(BlocklistError::Config(format!(
-            "blocklist_settings.json has {} categories (max {})",
-            settings.categories.len(),
-            MAX_CATEGORIES
-        )));
-    }
-    if settings.version > super::categories::SCHEMA_VERSION {
-        log::warn!(
-            "blocklist_settings.json version {} is newer than this resolver's schema ({}); \
-             unknown fields are silently ignored — verify on-disk shape matches expectations",
-            settings.version,
-            super::categories::SCHEMA_VERSION,
-        );
-    }
-    translate_with_generation(&settings, blocklists_dir)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::categories::MacdnsCategoryConfig;
@@ -399,28 +270,30 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::TempDir;
 
+    fn translate(
+        settings: &MacdnsBlocklistSettings,
+        blocklists_dir: &Path,
+    ) -> Result<BlocklistConfig> {
+        translate_with_generation(settings, blocklists_dir).map(|translated| translated.config)
+    }
+
     fn sample_settings() -> MacdnsBlocklistSettings {
         MacdnsBlocklistSettings {
-            version: super::super::categories::SCHEMA_VERSION,
             enabled: true,
-            db_base_path: "".into(),
             categories: vec![
                 MacdnsCategoryConfig {
-                    name: "Ads & Tracking Normal".into(),
                     identifier: "ads_tracking".into(),
                     level: "multi".into(),
                     action: "nxdomain".into(),
                     enabled: true,
                 },
                 MacdnsCategoryConfig {
-                    name: "Adult Light".into(),
                     identifier: "adult".into(),
                     level: "nsfw".into(),
                     action: "nxdomain".into(),
                     enabled: false,
                 },
                 MacdnsCategoryConfig {
-                    name: "Malware & Security Pro".into(),
                     identifier: "malware_security".into(),
                     level: "tif.medium".into(),
                     action: "192.168.1.1".into(),
@@ -430,13 +303,10 @@ mod tests {
         }
     }
 
-    fn full_tif_settings(blocklists_dir: &Path) -> MacdnsBlocklistSettings {
+    fn full_tif_settings() -> MacdnsBlocklistSettings {
         MacdnsBlocklistSettings {
-            version: super::super::categories::SCHEMA_VERSION,
             enabled: true,
-            db_base_path: blocklists_dir.to_string_lossy().into_owned(),
             categories: vec![MacdnsCategoryConfig {
-                name: "Malware & Security Ultimate".into(),
                 identifier: "malware_security".into(),
                 level: "tif".into(),
                 action: "nxdomain".into(),
@@ -446,10 +316,7 @@ mod tests {
     }
 
     fn publish_valid_versioned_db(base_path: &Path, digest: &str) -> PathBuf {
-        let versioned_path = crate::lmdb::paths::versioned_db_path(base_path, digest);
-        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned_path).unwrap());
-        crate::lmdb::paths::publish_current_db_path(base_path, &versioned_path).unwrap();
-        versioned_path
+        crate::lmdb::containment::test_support::publish_env(base_path, digest)
     }
 
     fn full_tif_paths(translated: &TranslatedConfig) -> Vec<PathBuf> {
@@ -465,7 +332,7 @@ mod tests {
     #[test]
     fn full_tif_uses_legacy_until_both_split_parts_are_valid() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let legacy = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif.db"),
             "0123456789abcdef0123456789abcdef",
@@ -487,7 +354,7 @@ mod tests {
     #[test]
     fn full_tif_clean_install_with_one_part_uses_fake_only() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         publish_valid_versioned_db(
             &temp.path().join("malware_security_tif-1.db"),
             "0123456789abcdef0123456789abcdef",
@@ -505,7 +372,7 @@ mod tests {
     #[test]
     fn full_tif_complete_split_excludes_legacy_path() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let legacy = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif.db"),
             "0123456789abcdef0123456789abcdef",
@@ -538,7 +405,7 @@ mod tests {
     #[test]
     fn full_tif_complete_split_without_old_has_no_pending_migration() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let part1 = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif-1.db"),
             "0123456789abcdef0123456789abcdef",
@@ -566,7 +433,7 @@ mod tests {
     #[test]
     fn full_tif_invalid_split_pointer_preserves_valid_legacy() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let legacy = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif.db"),
             "0123456789abcdef0123456789abcdef",
@@ -587,7 +454,7 @@ mod tests {
     #[test]
     fn full_tif_never_returns_legacy_and_split_paths_together() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let legacy = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif.db"),
             "0123456789abcdef0123456789abcdef",
@@ -613,7 +480,7 @@ mod tests {
     #[test]
     fn full_tif_pointerless_legacy_dir_with_incomplete_split_uses_fake_only() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         std::fs::create_dir_all(temp.path().join("malware_security_tif.db")).unwrap();
         publish_valid_versioned_db(
             &temp.path().join("malware_security_tif-1.db"),
@@ -632,7 +499,7 @@ mod tests {
     #[test]
     fn full_tif_complete_split_allows_invalid_present_legacy() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         std::fs::create_dir_all(temp.path().join("malware_security_tif.db")).unwrap();
         let part1 = publish_valid_versioned_db(
             &temp.path().join("malware_security_tif-1.db"),
@@ -677,8 +544,7 @@ mod tests {
     #[test]
     fn selected_base_paths_stay_stable_when_a_version_is_published() {
         let temp = TempDir::new().unwrap();
-        let mut settings = sample_settings();
-        settings.db_base_path = temp.path().to_string_lossy().into_owned();
+        let settings = sample_settings();
         let base = temp.path().join("ads_tracking_multi.db");
         let versioned = publish_valid_versioned_db(&base, "0123456789abcdef0123456789abcdef");
 
@@ -691,7 +557,7 @@ mod tests {
     #[test]
     fn full_tif_selects_the_split_parts_the_downloader_fetches() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         publish_valid_versioned_db(
             &temp.path().join("malware_security_tif.db"),
             "0123456789abcdef0123456789abcdef",
@@ -727,7 +593,6 @@ mod tests {
     fn translate_disabled_settings_do_not_touch_db_paths() {
         let mut settings = sample_settings();
         settings.enabled = false;
-        settings.db_base_path = "/outside-blocklists".into();
 
         let out = translate(&settings, Path::new("/base")).unwrap();
 
@@ -757,8 +622,7 @@ mod tests {
     #[test]
     fn translate_treats_pointerless_non_lmdb_base_dir_as_absent() {
         let temp = TempDir::new().unwrap();
-        let mut settings = sample_settings();
-        settings.db_base_path = temp.path().to_string_lossy().into_owned();
+        let settings = sample_settings();
 
         let base = temp.path().join("ads_tracking_multi.db");
         std::fs::create_dir_all(&base).unwrap();
@@ -801,45 +665,15 @@ mod tests {
     }
 
     #[test]
-    fn translate_honors_db_base_path_when_present() {
-        let mut settings = sample_settings();
-        settings.db_base_path = "/base/configured".into();
-        let out = translate(&settings, Path::new("/base")).unwrap();
-        assert_eq!(
-            out.blocklists[0].db_path,
-            PathBuf::from("/base/configured/ads_tracking_multi.db")
-        );
-    }
-
-    #[test]
-    fn translate_rejects_db_base_path_outside_blocklists_dir() {
-        let mut settings = sample_settings();
-        settings.db_base_path = "/configured".into();
-
-        let err = translate(&settings, Path::new("/base")).unwrap_err();
-        assert!(format!("{err:?}").contains("must stay under"));
-    }
-
-    #[test]
-    fn translate_rejects_db_base_path_traversal() {
-        let mut settings = sample_settings();
-        settings.db_base_path = "../configured".into();
-
-        let err = translate(&settings, Path::new("/base")).unwrap_err();
-        assert!(format!("{err:?}").contains("must not contain '..'"));
-    }
-
-    #[test]
     fn translate_uses_current_pointer_when_published() {
         let temp = TempDir::new().unwrap();
-        let mut settings = sample_settings();
-        settings.db_base_path = temp.path().to_string_lossy().into_owned();
+        let settings = sample_settings();
 
         let base = temp.path().join("ads_tracking_multi.db");
         let md5 = "0123456789abcdef0123456789abcdef";
         let versioned = temp.path().join(format!("ads_tracking_multi.{md5}.db"));
         std::fs::create_dir_all(&base).unwrap();
-        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&versioned).unwrap());
         std::fs::write(
             base.join(".current"),
             format!("ads_tracking_multi.{md5}.db"),
@@ -853,8 +687,7 @@ mod tests {
     #[test]
     fn translate_errors_when_enabled_current_pointer_is_broken() {
         let temp = TempDir::new().unwrap();
-        let mut settings = sample_settings();
-        settings.db_base_path = temp.path().to_string_lossy().into_owned();
+        let settings = sample_settings();
 
         let broken = temp.path().join("ads_tracking_multi.db");
         std::fs::create_dir_all(&broken).unwrap();
@@ -873,29 +706,6 @@ mod tests {
         assert!(msg.contains("invalid action"));
     }
 
-    #[test]
-    fn load_config_rejects_oversized_settings_file() {
-        let temp = TempDir::new().unwrap();
-        let path = temp.path().join("blocklist_settings.json");
-        std::fs::write(&path, " ".repeat((MAX_SETTINGS_BYTES as usize) + 1)).unwrap();
-
-        let err = load_config(&path, temp.path()).unwrap_err();
-        assert!(format!("{err:?}").contains("too large"));
-    }
-
-    #[test]
-    fn load_config_rejects_too_many_categories() {
-        let temp = TempDir::new().unwrap();
-        let path = temp.path().join("blocklist_settings.json");
-        let mut settings = sample_settings();
-        settings.db_base_path = temp.path().to_string_lossy().into_owned();
-        settings.categories = vec![settings.categories[0].clone(); MAX_CATEGORIES + 1];
-        std::fs::write(&path, serde_json::to_string(&settings).unwrap()).unwrap();
-
-        let err = load_config(&path, temp.path()).unwrap_err();
-        assert!(format!("{err:?}").contains("categories"));
-    }
-
     // Strict live selection
 
     use crate::lmdb::containment::test_support::{is_containment, mkfifo, within_two_seconds};
@@ -904,9 +714,8 @@ mod tests {
     const MD5_A: &str = "0123456789abcdef0123456789abcdef";
     const MD5_B: &str = "123456789abcdef0123456789abcdef0";
 
-    fn ads_settings(db_base_path: &str) -> MacdnsBlocklistSettings {
+    fn ads_settings() -> MacdnsBlocklistSettings {
         let mut settings = sample_settings();
-        settings.db_base_path = db_base_path.into();
         settings.categories.truncate(1);
         settings
     }
@@ -917,8 +726,8 @@ mod tests {
         let dir = temp.path().join("blocklists");
         std::fs::create_dir(&dir).unwrap();
 
-        let ads = translate_with_generation(&ads_settings(""), &dir).unwrap();
-        let tif = translate_with_generation(&full_tif_settings(&dir), &dir).unwrap();
+        let ads = translate_with_generation(&ads_settings(), &dir).unwrap();
+        let tif = translate_with_generation(&full_tif_settings(), &dir).unwrap();
 
         assert_eq!(
             ads.config.blocklists[0].db_path,
@@ -932,48 +741,28 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_subdirectory_with_a_pointerless_legacy_env_selects_it() {
-        let temp = TempDir::new().unwrap();
-        let configured = temp.path().join("configured");
-        drop(
-            crate::lmdb::BlocklistDb::open_for_write(configured.join("ads_tracking_multi.db"))
-                .unwrap(),
-        );
-
-        let out = translate(&ads_settings("configured"), temp.path()).unwrap();
-
-        assert_eq!(
-            out.blocklists[0].db_path,
-            configured.join("ads_tracking_multi.db")
-        );
-    }
-
-    #[test]
-    fn a_symlink_at_the_root_the_subdirectory_or_a_version_is_containment() {
+    fn a_symlink_at_the_root_or_a_version_is_containment() {
         let temp = TempDir::new().unwrap();
         let external = temp.path().join("external");
         drop(
-            crate::lmdb::BlocklistDb::open_for_write(external.join("ads_tracking_multi.db"))
-                .unwrap(),
+            crate::lmdb::containment::test_support::create_env(
+                external.join("ads_tracking_multi.db"),
+            )
+            .unwrap(),
         );
         let link_root = temp.path().join("linked-blocklists");
         symlink(&external, &link_root).unwrap();
-        assert!(is_containment(&translate(&ads_settings(""), &link_root)));
+        assert!(is_containment(&translate(&ads_settings(), &link_root)));
 
         let dir = temp.path().join("blocklists");
         std::fs::create_dir(&dir).unwrap();
-        symlink(&external, dir.join("configured")).unwrap();
-        assert!(is_containment(&translate(
-            &ads_settings("configured"),
-            &dir
-        )));
 
         let base = dir.join("ads_tracking_multi.db");
         std::fs::create_dir(&base).unwrap();
         let version = format!("ads_tracking_multi.{MD5_A}.db");
         std::fs::write(base.join(".current"), &version).unwrap();
         symlink(external.join("ads_tracking_multi.db"), dir.join(&version)).unwrap();
-        assert!(is_containment(&translate(&ads_settings(""), &dir)));
+        assert!(is_containment(&translate(&ads_settings(), &dir)));
 
         assert!(!external.join("ads_tracking_multi.db/.current").exists());
     }
@@ -991,7 +780,7 @@ mod tests {
             std::fs::remove_file(&target).unwrap();
             mkfifo(&target);
 
-            let result = within_two_seconds(move || translate(&ads_settings(""), &dir));
+            let result = within_two_seconds(move || translate(&ads_settings(), &dir));
             assert!(is_containment(&result), "{fifo}: {result:?}");
         }
     }
@@ -1001,7 +790,7 @@ mod tests {
     #[test]
     fn full_tif_symlinked_split_pointer_is_containment_not_fake_only() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
         let part1 = temp.path().join("malware_security_tif-1.db");
         std::fs::create_dir(&part1).unwrap();
@@ -1011,16 +800,12 @@ mod tests {
             &settings,
             temp.path()
         )));
-        assert_eq!(
-            crate::lmdb::paths::resolve_existing_current_db_path(&part1).unwrap(),
-            None
-        );
     }
 
     #[test]
     fn full_tif_pointer_to_another_base_fails_the_selection_even_with_legacy() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         publish_valid_versioned_db(&temp.path().join("malware_security_tif.db"), MD5_A);
         publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
         let part1 = temp.path().join("malware_security_tif-1.db");
@@ -1036,7 +821,7 @@ mod tests {
     #[test]
     fn full_tif_invalid_pointer_name_without_legacy_fails() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         let part1 = temp.path().join("malware_security_tif-1.db");
         std::fs::create_dir(&part1).unwrap();
         std::fs::write(part1.join(".current"), "missing-version.db").unwrap();
@@ -1050,7 +835,7 @@ mod tests {
     #[test]
     fn full_tif_split_pointer_to_a_missing_version_fails_hard_even_with_legacy() {
         let temp = TempDir::new().unwrap();
-        let settings = full_tif_settings(temp.path());
+        let settings = full_tif_settings();
         publish_valid_versioned_db(&temp.path().join("malware_security_tif.db"), MD5_A);
         publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
         let part1 = temp.path().join("malware_security_tif-1.db");

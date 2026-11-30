@@ -77,7 +77,6 @@ struct AuthoritativeConfig {
 final class FullConfigSaveCoordinator {
     typealias SaveToAgent =
         ([String: Any]) async -> Result<FullConfigSaveResponse, XPCError>
-    typealias LoadAuthoritative = () async -> [String: Any]?
     typealias LoadAuthoritativeConfig = () async -> AuthoritativeConfig?
     typealias ShouldUseFallback = () -> Bool
     typealias SaveFallback = ([String: Any], ConfigRevision) -> ConfigRevision?
@@ -145,37 +144,6 @@ final class FullConfigSaveCoordinator {
 
     var isIdle: Bool {
         worker == nil && pendingSave == nil
-    }
-
-    /// For an authoritative configuration the caller holds as a dictionary.
-    convenience init(
-        revision: ConfigRevision,
-        saveToAgent: @escaping SaveToAgent,
-        loadAuthoritative: @escaping LoadAuthoritative,
-        shouldUseFallback: @escaping ShouldUseFallback = { false },
-        saveFallback: @escaping SaveFallback,
-        applyAuthoritative: @escaping ApplyAuthoritative,
-        retryDelay: @escaping RetryDelay = { nanoseconds in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-        },
-        publishOutcome: @escaping PublishOutcome = { _ in },
-        readRevision: @escaping ReadRevision = { ConfigRevisionPolicy.revision(from: $0) }
-    ) {
-        self.init(
-            revision: revision,
-            saveToAgent: saveToAgent,
-            loadAuthoritativeConfig: {
-                await loadAuthoritative().map {
-                    AuthoritativeConfig(displayConfig: $0, provenance: .inMemoryDictionary)
-                }
-            },
-            shouldUseFallback: shouldUseFallback,
-            saveFallback: saveFallback,
-            applyAuthoritative: applyAuthoritative,
-            retryDelay: retryDelay,
-            publishOutcome: publishOutcome,
-            readRevision: readRevision
-        )
     }
 
     init(

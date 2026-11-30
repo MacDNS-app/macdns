@@ -64,13 +64,6 @@ actor LicenseRetryController {
         }
     }
 
-    func cancel() {
-        task?.cancel()
-        task = nil
-    }
-
-    var isArmed: Bool { task != nil }
-
     /// Awaits the in-flight retry loop, if any.
     func waitForCompletion() async {
         let inFlight = task

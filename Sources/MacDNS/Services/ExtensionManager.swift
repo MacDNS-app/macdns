@@ -3,7 +3,6 @@
 
 import Foundation
 import NetworkExtension
-import Shared
 import SwiftUI
 import SystemExtensions
 import os.log
@@ -757,10 +756,6 @@ class ExtensionManager: NSObject, ObservableObject {
         ) {
             NSWorkspace.shared.open(url)
         }
-    }
-
-    func reload() async {
-        await updateStatus()
     }
 }
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-import Shared
+@testable import Shared
 import XCTest
 
 /// The App and the resolver talk through the JSON contract of

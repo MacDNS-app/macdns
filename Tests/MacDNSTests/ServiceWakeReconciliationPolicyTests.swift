@@ -43,7 +43,7 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
 
         XCTAssertTrue(policy.shouldEnableProxy)
         XCTAssertEqual(
-            policy.resolverModeText,
+            resolverMode(policy),
             "This network's DNS"
         )
     }
@@ -65,16 +65,11 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
         )
 
         XCTAssertFalse(policy.shouldApply)
-        XCTAssertNil(policy.agentRespondingUpdate(forXPCSucceeded: true))
+        XCTAssertNil(staleWakeGeneration.agentRespondingUpdate(forXPCSucceeded: true))
     }
 
     func testStaleXPCErrorDoesNotChangeAgentResponding() {
-        let policy = policy(
-            capturedWakeGeneration: 8,
-            currentWakeGeneration: 9
-        )
-
-        XCTAssertNil(policy.agentRespondingUpdate(forXPCSucceeded: false))
+        XCTAssertNil(staleWakeGeneration.agentRespondingUpdate(forXPCSucceeded: false))
     }
 
     func testStaleRefreshCannotProduceExtensionSideEffects() {
@@ -173,21 +168,20 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
 
     func testResolverModeReflectsProviderInterceptionState() {
         XCTAssertEqual(
-            policy(proxyInterceptionState: "intercepting").resolverModeText,
+            resolverMode(policy(proxyInterceptionState: "intercepting")),
             "Encrypted"
         )
         XCTAssertEqual(
-            policy(forwarding: true, proxyInterceptionState: "intercepting").resolverModeText,
+            resolverMode(policy(forwarding: true, proxyInterceptionState: "intercepting")),
             "This network's DNS"
         )
         XCTAssertEqual(
-            policy(proxyInterceptionState: "bypass", proxyInterceptionReason: "probeFailed")
-                .resolverModeText,
+            resolverMode(policy(proxyInterceptionState: "bypass", proxyInterceptionReason: "probeFailed")),
             "Paused: self-check failed"
         )
         // Absent provider state (old Agent / provider unreachable) → unknown.
         XCTAssertEqual(
-            policy().resolverModeText,
+            resolverMode(policy()),
             "Protection state unknown"
         )
     }
@@ -209,6 +203,20 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
         XCTAssertTrue(gate.begin())
         XCTAssertEqual(gate.currentGeneration, 1_001)
         XCTAssertEqual(gate.advanceGeneration(), 1_002)
+    }
+
+    /// The generation pair `AppViewModel` checks an XPC reply against when
+    /// a newer wake started while the reply was in flight.
+    private let staleWakeGeneration = ServiceWakeGenerationPolicy(
+        capturedWakeGeneration: 8,
+        currentWakeGeneration: 9,
+        capturedLifecycleGeneration: 1,
+        currentLifecycleGeneration: 1
+    )
+
+    /// What the App shows for the runtime state `policy` was built from.
+    private func resolverMode(_ policy: ServiceWakeReconciliationPolicy) -> String {
+        RuntimeStatePresentationPolicy.presentation(for: policy.runtimeState).resolverMode
     }
 
     private func policy(

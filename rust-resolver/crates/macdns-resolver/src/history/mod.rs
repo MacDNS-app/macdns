@@ -33,8 +33,6 @@ pub(crate) use macdns_config::policy_metadata::{
 
 const EVENT_QUEUE_CAPACITY: usize = 8192;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(5);
-#[allow(dead_code)]
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How a client lookup was answered. The strings are persisted in the
 /// database and returned to the App, so they never change.
@@ -281,21 +279,6 @@ impl History {
         self.request(Control::Clear, CLEAR_TIMEOUT).unwrap_or(false)
     }
 
-    #[allow(dead_code)]
-    fn flush(&self) -> bool {
-        if !self.writer_running() {
-            return true;
-        }
-        let flushed = self.request(Control::Flush, FLUSH_TIMEOUT).unwrap_or(false);
-        if !flushed {
-            log::warn!(
-                "lookup history: pending events not flushed within {:?}",
-                FLUSH_TIMEOUT
-            );
-        }
-        flushed
-    }
-
     fn begin_flush_wait(&self, timeout: Duration) -> FlushWaitOutcome {
         if !self.writer_running() {
             return FlushWaitOutcome::WriterGone;
@@ -509,16 +492,10 @@ pub(crate) enum FlushWaitOutcome {
     Pending(PendingHistoryFlush),
 }
 
-/// Commits every event recorded before this call, waiting a bounded time.
-#[allow(dead_code)]
-pub(crate) fn flush() -> bool {
-    HISTORY.get().is_none_or(History::flush)
-}
-
 /// Sends a `Control::Flush` to the history writer and waits up to `timeout`.
-/// Unlike `flush()`, a timeout preserves the reply receiver in
-/// `FlushWaitOutcome::Pending` so a shutdown finalizer can await the writer's
-/// real acknowledgement without losing it.
+/// A timeout preserves the reply receiver in `FlushWaitOutcome::Pending` so a
+/// shutdown finalizer can await the writer's real acknowledgement without
+/// losing it.
 pub(crate) fn begin_flush_wait(timeout: Duration) -> FlushWaitOutcome {
     match HISTORY.get() {
         Some(history) => history.begin_flush_wait(timeout),

@@ -465,27 +465,6 @@ class XPCClient {
         }
     }
 
-    func isServicesRunningAsync() async -> Result<Bool, XPCError> {
-        await withResultTimeout { [self] in
-            await withCheckedContinuation { continuation in
-                let safe = SafeContinuation(continuation)
-
-                guard
-                    let proxy = self.getProxy(handler: { _ in
-                        safe.resume(returning: .failure(.agentNotResponding))
-                    })
-                else {
-                    safe.resume(returning: .failure(.agentNotResponding))
-                    return
-                }
-
-                proxy.isServicesRunning { running in
-                    safe.resume(returning: .success(running))
-                }
-            }
-        }
-    }
-
     func getRuntimeStateAsync() async -> Result<AgentRuntimeState, XPCError> {
         await withResultTimeout { [self] in
             await withCheckedContinuation { continuation in
@@ -598,20 +577,6 @@ class XPCClient {
         } as? MacDNSXPCProtocol
     }
 
-    func stopResolver(force: Bool = false, completion: @escaping (Bool) -> Void) {
-        Task {
-            let result = await stopResolverAsync(force: force)
-            let success = (try? result.get()) ?? false
-            DispatchQueue.main.async { completion(success) }
-        }
-    }
-
-    func isServicesRunning(completion: @escaping (Bool) -> Void) {
-        getProxy { _ in completion(false) }?.isServicesRunning { running in
-            DispatchQueue.main.async { completion(running) }
-        }
-    }
-
     // MARK: - Binary Hash Management
 
     /// SHA256 of the running agent's executable, or nil when the agent does not
@@ -654,18 +619,6 @@ class XPCClient {
                     completion(nil, nil)
                 }
             }
-        }
-    }
-
-    func getResolverMode(completion: @escaping (String?) -> Void) {
-        getProxy { _ in completion(nil) }?.getResolverMode { mode in
-            DispatchQueue.main.async { completion(mode) }
-        }
-    }
-
-    func recheckCaptivePortal(completion: @escaping (Bool) -> Void) {
-        getProxy { _ in completion(false) }?.recheckCaptivePortal { success in
-            DispatchQueue.main.async { completion(success) }
         }
     }
 
@@ -824,12 +777,6 @@ class XPCClient {
 
     // MARK: - License Management
 
-    func deactivateLicense(completion: @escaping (Bool) -> Void) {
-        getProxy { _ in completion(false) }?.deactivateLicense { success in
-            DispatchQueue.main.async { completion(success) }
-        }
-    }
-
     func validateLicense(completion: @escaping (LicenseInfo?) -> Void) {
         getProxy { _ in completion(nil) }?.validateLicense { data in
             DispatchQueue.main.async {
@@ -857,29 +804,6 @@ class XPCClient {
                     return
                 }
                 proxy.getUpdateInfo { data in
-                    guard let data = data,
-                        let info = try? JSONDecoder().decode(UpdateInfo.self, from: data)
-                    else {
-                        safe.resume(returning: nil)
-                        return
-                    }
-                    safe.resume(returning: info)
-                }
-            }
-        }
-    }
-
-    /// Asks the agent to check over the network now, with a longer timeout.
-    func checkForUpdatesNow() async -> UpdateInfo? {
-        await withTimeout(seconds: 30) {
-            await withCheckedContinuation { continuation in
-                let safe = SafeContinuation(continuation)
-
-                guard let proxy = self.getProxy(handler: { _ in safe.resume(returning: nil) }) else {
-                    safe.resume(returning: nil)
-                    return
-                }
-                proxy.checkForUpdatesNow { data in
                     guard let data = data,
                         let info = try? JSONDecoder().decode(UpdateInfo.self, from: data)
                     else {

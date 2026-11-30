@@ -1,6 +1,6 @@
 {
   "comment": [
-    "FullConfigSaveCoordinator.holds and overwritesOnlyItsBase: canonicalPayload of both documents filtered to keys.",
+    "FullConfigSaveCoordinator.holds and overwritesOnlyItsBase: both documents filtered to keys, compared as exact values.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "compare_key_subset",

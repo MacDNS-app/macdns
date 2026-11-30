@@ -67,48 +67,6 @@ public enum StateFileLock {
         return try operation()
     }
 
-    public static func load(stateFile: URL) -> StateFileLoadResult {
-        do {
-            return try withExclusiveLock(stateFile: stateFile) {
-                loadUnlocked(stateFile: stateFile)
-            }
-        } catch {
-            return .ioFailure(error.localizedDescription)
-        }
-    }
-
-    public static func loadUnlocked(stateFile: URL) -> StateFileLoadResult {
-        var isDirectory: ObjCBool = false
-        guard
-            FileManager.default.fileExists(
-                atPath: stateFile.path,
-                isDirectory: &isDirectory
-            )
-        else {
-            return .missing
-        }
-        guard !isDirectory.boolValue else {
-            return .ioFailure("State file path is a directory")
-        }
-
-        let data: Data
-        do {
-            data = try Data(contentsOf: stateFile)
-        } catch {
-            return .ioFailure(error.localizedDescription)
-        }
-
-        do {
-            let object = try JSONSerialization.jsonObject(with: data)
-            guard let config = object as? [String: Any] else {
-                return .invalid("State file root is not a JSON object")
-            }
-            return .valid(config)
-        } catch {
-            return .invalid(error.localizedDescription)
-        }
-    }
-
     private static func posixError(
         operation: String,
         path: String

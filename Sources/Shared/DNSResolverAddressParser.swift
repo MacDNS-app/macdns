@@ -34,48 +34,16 @@ public enum DNSResolverAddressParser {
         ])
     }
 
-    /// IPv4 resolvers in a DHCP Option 6 payload: consecutive four-byte
-    /// addresses, a trailing partial address dropped, unusable addresses
-    /// skipped, duplicates removed keeping the first occurrence.
-    public static func ipv4Addresses(fromDHCPOption6 option6: Data) -> [String] {
-        servers(["op": "address_parse_dhcp_option6", "option6_b64": option6.base64EncodedString()])
-    }
-
+    /// Whether `value` is an address that can answer a DNS query. An
+    /// unspecified, IPv4 broadcast or multicast address cannot. Loopback and
+    /// host-owned addresses stay usable because a local resolver may
+    /// legitimately listen on port 53.
     public static func isUsableForwardTarget(_ value: String) -> Bool {
-        inspect(value)?.usableForwardTarget ?? false
-    }
-
-    public static func isIPAddress(_ value: String) -> Bool {
-        inspect(value)?.isIPAddress ?? false
-    }
-
-    /// Why the address can never answer a DNS query (`unspecified`,
-    /// `broadcast` or `multicast`), or nil when it can or when `value` is not
-    /// an address. Loopback and host-owned addresses stay usable because a
-    /// local resolver may legitimately listen on port 53.
-    public static func unusableForwardTargetKind(_ value: String) -> String? {
-        inspect(value)?.unusableKind
-    }
-
-    private struct Inspection {
-        let isIPAddress: Bool
-        let unusableKind: String?
-        let usableForwardTarget: Bool
-    }
-
-    private static func inspect(_ value: String) -> Inspection? {
         let op = "address_inspect"
-        let result = ConfigOp.run(["op": op, "value": value]).flatMap { data in
-            Result {
-                Inspection(
-                    isIPAddress: try ConfigOp.boolean(data, "is_ip_address", op: op).get(),
-                    unusableKind: try ConfigOp.nullableString(data, "unusable_kind", op: op).get(),
-                    usableForwardTarget: try ConfigOp.boolean(data, "usable_forward_target", op: op).get()
-                )
-            }
-            .mapError { $0 as? ConfigOpError ?? .malformedExchange(op: op) }
+        let result = ConfigOp.run(["op": op, "value": value]).flatMap {
+            ConfigOp.boolean($0, "usable_forward_target", op: op)
         }
-        return try? result.get()
+        return (try? result.get()) ?? false
     }
 
     private static func servers(_ meta: [String: Any]) -> [String] {

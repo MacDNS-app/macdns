@@ -41,10 +41,9 @@ final class StateStoreCharacterizationTests: XCTestCase {
     static let storeFixtures = [
         "load_raw", "load_and_validate_state_file", "build_full_config_read_response",
         "compare_key_subset", "schema_compatibility", "revision_extract",
-        "extract_persisted_revision", "revision_canonical_payload", "revision_classify_documents",
-        "recovery_decision", "normalize_full_config", "strip_blocklist",
-        "validate_history_settings", "validate_allowlist", "write_atomic",
-        "cas_save_app_fallback", "rollback_config", "bootstrap_state", "prepare_full_config_save",
+        "revision_canonical_payload", "normalize_full_config",
+        "validate_history_settings", "validate_allowlist",
+        "cas_save_app_fallback", "bootstrap_state", "prepare_full_config_save",
         "full_config_transaction",
     ]
 
@@ -59,7 +58,7 @@ final class StateStoreCharacterizationTests: XCTestCase {
     func testGoldenFiles() throws {
         for name in Self.goldenNames {
             let fixture = try StateFixture.golden(name)
-            XCTAssertEqual(fixture.vectors.count, 8, name)
+            XCTAssertEqual(fixture.vectors.count, 6, name)
             try check(fixture)
         }
     }
@@ -102,17 +101,11 @@ final class StateStoreCharacterizationTests: XCTestCase {
     func testCompareKeySubset() throws { try checkStore("compare_key_subset") }
     func testSchemaCompatibility() throws { try checkStore("schema_compatibility") }
     func testRevisionExtract() throws { try checkStore("revision_extract") }
-    func testExtractPersistedRevision() throws { try checkStore("extract_persisted_revision") }
     func testRevisionCanonicalPayload() throws { try checkStore("revision_canonical_payload") }
-    func testRevisionClassifyDocuments() throws { try checkStore("revision_classify_documents") }
-    func testRecoveryDecision() throws { try checkStore("recovery_decision") }
     func testNormalizeFullConfig() throws { try checkStore("normalize_full_config") }
-    func testStripBlocklist() throws { try checkStore("strip_blocklist") }
     func testValidateHistorySettings() throws { try checkStore("validate_history_settings") }
     func testValidateAllowlist() throws { try checkStore("validate_allowlist") }
-    func testWriteAtomic() throws { try checkStore("write_atomic") }
     func testCASSaveAppFallback() throws { try checkStore("cas_save_app_fallback") }
-    func testRollbackConfig() throws { try checkStore("rollback_config") }
     func testBootstrapState() throws { try checkStore("bootstrap_state") }
     func testPrepareFullConfigSave() throws { try checkStore("prepare_full_config_save") }
     func testFullConfigTransaction() throws { try checkStore("full_config_transaction") }
@@ -490,10 +483,10 @@ enum StateStoreSwiftOracle {
     /// through `dns_config_store_json` with the fixture's bytes.
     static let rustOps: Set<String> = [
         "compare_key_subset", "schema_compatibility", "revision_extract",
-        "revision_canonical_payload", "revision_classify_documents",
-        "load_raw", "recovery_decision", "bootstrap_state",
-        "load_and_validate_state_file", "build_full_config_read_response", "extract_persisted_revision",
-        "write_atomic", "cas_save_app_fallback", "rollback_config",
+        "revision_canonical_payload",
+        "load_raw", "bootstrap_state",
+        "load_and_validate_state_file", "build_full_config_read_response",
+        "cas_save_app_fallback",
         "prepare_full_config_save", "commit_full_config_write", "rollback_full_config_write",
         "discard_full_config_tx",
     ]
@@ -723,8 +716,6 @@ enum StateStoreSwiftOracle {
             case .failure(.unavailable(let reason)):
                 throw InvalidArgument(description: "configuration core unavailable: \(reason)")
             }
-        case "strip_blocklist":
-            return ["document": text(BlocklistSettingsTransactionPolicy.configWithoutSettings(try document(doc1)))]
         case "validate_history_settings":
             return historySettings(try document(doc1))
         case "validate_allowlist":
@@ -736,9 +727,15 @@ enum StateStoreSwiftOracle {
 
     // MARK: Reads
 
+    /// A client payload's history settings, judged as the Agent admits
+    /// them: the XPC boundary refuses an integer sent as a float, then the
+    /// core reads the rest.
     private static func historySettings(_ document: [String: Any]) -> [String: Any] {
+        if let key = FullConfigPayloadPolicy.historyIntegerWrittenAsFloat(in: document) {
+            return ["error": QueryHistorySettings.ValidationError.wrongType(key: key).localizedDescription, "settings": NSNull()]
+        }
         do {
-            let settings = try QueryHistorySettings(config: document)
+            let settings = try QueryHistorySettings(persisted: document)
             return [
                 "error": NSNull(),
                 "settings": [

@@ -72,7 +72,8 @@ final class ProxyControlReportInteropTests: XCTestCase {
         XCTAssertEqual(provider, shared)
     }
 
-    /// Every provider reason must survive the wire round-trip the App performs,
+    /// Every provider reason must survive the wire round-trip the App performs
+    /// (`ProtectionStatusPolicy` reads the raw reason),
     /// not just the one spot-checked above.
     func testEveryBypassReasonDecodesIntoSharedState() throws {
         for reason in DNSProxyExtension.ProxyInterceptionReason.allCases {
@@ -83,8 +84,9 @@ final class ProxyControlReportInteropTests: XCTestCase {
             )
             let report = try JSONDecoder().decode(
                 Shared.ProxyControlStateReport.self, from: data)
+            XCTAssertEqual(report.state, "bypass")
             XCTAssertNotNil(
-                Shared.ProxyInterceptionState(report: report),
+                report.reason.flatMap(Shared.ProxyInterceptionReason.init(rawValue:)),
                 "App cannot decode bypass reason \(reason.rawValue)"
             )
         }

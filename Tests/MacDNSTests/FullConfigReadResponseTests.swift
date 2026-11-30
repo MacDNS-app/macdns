@@ -18,7 +18,7 @@ final class FullConfigReadResponseTests: XCTestCase {
             "dohProviders": ["cloudflare", "quad9"],
             "customZones": [["domain": "corp.example", "servers": ["10.0.0.1"]]],
         ]
-        let response = try XCTUnwrap(FullConfigReadResponse.loaded(config))
+        let response = try XCTUnwrap(Self.loaded(config))
         let decoded = try XCTUnwrap(
             FullConfigReadResponse.decoded(from: try response.encoded())
         )
@@ -65,10 +65,6 @@ final class FullConfigReadResponseTests: XCTestCase {
         )
     }
 
-    func testNonJSONConfigurationCannotBeSent() {
-        XCTAssertNil(FullConfigReadResponse.loaded(["timestamp": Date()]))
-    }
-
     // MARK: - Agent classification
 
     func testAgentServesTheSamePayloadAsGetFullConfig() throws {
@@ -83,7 +79,7 @@ final class FullConfigReadResponseTests: XCTestCase {
             try XCTUnwrap(FullConfigNormalizationPolicy.normalized(state))
         )
 
-        let response = MacDNSAgent.fullConfigReadResponse(for: .valid(state))
+        let response = MacDNSAgent.fullConfigReadResponse(stateFile: try stateFile(holding: state))
 
         XCTAssertEqual(response.status, .loaded)
         let served = try XCTUnwrap(response.config)
@@ -93,7 +89,9 @@ final class FullConfigReadResponseTests: XCTestCase {
     }
 
     func testAgentServesDefaultsWhenStateFileIsMissing() throws {
-        let response = MacDNSAgent.fullConfigReadResponse(for: .missing)
+        let response = MacDNSAgent.fullConfigReadResponse(
+            stateFile: try temporaryDirectory().appendingPathComponent("state.json")
+        )
 
         XCTAssertEqual(response.status, .loaded)
         XCTAssertEqual(
@@ -102,28 +100,25 @@ final class FullConfigReadResponseTests: XCTestCase {
         )
     }
 
-    func testAgentReportsWhyTheStateFileCannotBeServed() {
+    func testAgentReportsWhyTheStateFileCannotBeServed() throws {
+        let directory = try temporaryDirectory()
+        let unreadable = directory.appendingPathComponent("state.json")
+        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: false)
+        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: unreadable).status, .ioFailure)
+
+        let notJSON = try temporaryDirectory().appendingPathComponent("state.json")
+        try Data("not JSON".utf8).write(to: notJSON)
+        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: notJSON).status, .invalid)
+
         XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(for: .ioFailure("EIO")),
-            FullConfigReadResponse(status: .ioFailure)
-        )
-        XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(for: .invalid("not JSON")),
-            FullConfigReadResponse(status: .invalid)
+            MacDNSAgent.fullConfigReadResponse(stateFile: try stateFile(holding: ["customZones": "not a list"])).status,
+            .invalid
         )
         XCTAssertEqual(
             MacDNSAgent.fullConfigReadResponse(
-                for: .valid(["customZones": "not a list"])
-            ),
-            FullConfigReadResponse(status: .invalid)
-        )
-        XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(
-                for: .valid([
-                    "schemaVersion": ConfigSchemaPolicy.currentVersion + 1
-                ])
-            ),
-            FullConfigReadResponse(status: .incompatibleSchema)
+                stateFile: try stateFile(holding: ["schemaVersion": ConfigSchemaPolicy.currentVersion + 1])
+            ).status,
+            .incompatibleSchema
         )
     }
 
@@ -131,7 +126,7 @@ final class FullConfigReadResponseTests: XCTestCase {
 
     func testAppAcceptsALoadedConfiguration() throws {
         let response = try XCTUnwrap(
-            FullConfigReadResponse.loaded(["configRevision": 3, "isEnabled": true])
+            Self.loaded(["configRevision": 3, "isEnabled": true])
         )
 
         guard case .success(let config) = response.loadResult else {
@@ -197,5 +192,26 @@ final class FullConfigReadResponseTests: XCTestCase {
         )
 
         XCTAssertNotNil(description.name)
+    }
+
+    /// The answer an Agent sends for `config`.
+    private static func loaded(_ config: [String: Any]) -> FullConfigReadResponse? {
+        (try? JSONSerialization.data(withJSONObject: config)).map {
+            FullConfigReadResponse(status: .loaded, configJSON: $0)
+        }
+    }
+
+    private func stateFile(holding state: [String: Any]) throws -> URL {
+        let file = try temporaryDirectory().appendingPathComponent("state.json")
+        try JSONSerialization.data(withJSONObject: state).write(to: file)
+        return file
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macdns-read-response-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
     }
 }

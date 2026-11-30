@@ -6,11 +6,8 @@ import Foundation
 @objc(MacDNSXPCProtocol)
 public protocol MacDNSXPCProtocol {
     func startResolver(withReply reply: @escaping (Bool) -> Void)
-    func stopResolver(withReply reply: @escaping (Bool) -> Void)
     func stopResolverForce(force: Bool, withReply reply: @escaping (Bool) -> Void)
 
-    /// True only when the resolver is actually running.
-    func isServicesRunning(withReply reply: @escaping (Bool) -> Void)
     func getRuntimeState(withReply reply: @escaping (Data?) -> Void)
 
     /// SHA-256 of the agent executable, so the App detects any binary change,
@@ -24,8 +21,6 @@ public protocol MacDNSXPCProtocol {
     func saveFullConfig(config: [String: Any], withReply reply: @escaping (Data?) -> Void)
 
     func getCaptivePortalStatus(withReply reply: @escaping (String) -> Void)
-    func getResolverMode(withReply reply: @escaping (String) -> Void)
-    func recheckCaptivePortal(withReply reply: @escaping (Bool) -> Void)
     /// Grants a full captive-portal bypass for the currently attached network.
     /// Bound to that network identity and expiring after
     /// `CaptivePortalFullBypassApproval.window`. No probe result can renew it.
@@ -46,11 +41,9 @@ public protocol MacDNSXPCProtocol {
 
     func getLicenseInfo(withReply reply: @escaping (Data?) -> Void)
     func activateLicense(licenseKey: String, withReply reply: @escaping (Data?) -> Void)
-    func deactivateLicense(withReply reply: @escaping (Bool) -> Void)
     func validateLicense(withReply reply: @escaping (Data?) -> Void)
 
     func getUpdateInfo(withReply reply: @escaping (Data?) -> Void)
-    func checkForUpdatesNow(withReply reply: @escaping (Data?) -> Void)
 }
 
 /// Guards the untyped full-configuration dictionary that crosses the XPC
@@ -95,7 +88,7 @@ public enum FullConfigPayloadPolicy {
     }
 
     /// Whether `value` is an `NSNumber` holding a floating-point value.
-    public static func isFloat(_ value: Any) -> Bool {
+    private static func isFloat(_ value: Any) -> Bool {
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() else { return false }
         return CFNumberIsFloatType(number)
     }

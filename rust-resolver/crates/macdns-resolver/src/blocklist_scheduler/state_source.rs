@@ -7,7 +7,7 @@
 //! The caller holds `state.json.lock` around the read and everything it
 //! publishes from it. This module takes no lock and never writes.
 
-use super::categories::{MacdnsBlocklistSettings, MacdnsCategoryConfig, SCHEMA_VERSION};
+use super::categories::{MacdnsBlocklistSettings, MacdnsCategoryConfig};
 use super::settings::{translate_with_generation, TranslatedConfig};
 use crate::lmdb::Result;
 use macdns_config::blocklist::{self, BlocklistFragment, FragmentRead};
@@ -62,24 +62,20 @@ fn describe(read: &FragmentRead) -> String {
     }
 }
 
-/// The fragment in the scheduler's vocabulary. An empty `db_base_path` makes
-/// `translate_with_generation` use `blocklists_dir` itself.
+/// The fragment in the scheduler's vocabulary.
 fn settings_for(fragment: &BlocklistFragment) -> MacdnsBlocklistSettings {
     MacdnsBlocklistSettings {
-        version: SCHEMA_VERSION,
         enabled: fragment.enabled,
         categories: fragment
             .categories
             .iter()
             .map(|category| MacdnsCategoryConfig {
-                name: category.name.clone(),
                 identifier: category.identifier.clone(),
                 level: category.level.clone(),
                 action: category.action.clone(),
                 enabled: category.enabled,
             })
             .collect(),
-        db_base_path: String::new(),
     }
 }
 

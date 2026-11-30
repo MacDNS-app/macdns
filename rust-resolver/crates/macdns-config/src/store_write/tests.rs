@@ -53,58 +53,6 @@ fn category(name: &str) -> String {
     format!(r#"{{"name":"{name}","identifier":"c","level":"l","action":"null","enabled":true}}"#)
 }
 
-/// A fragment of 128 categories whose compact text passes 1 MiB.
-fn over_one_mebibyte_fragment() -> String {
-    let name = "x".repeat(8_200);
-    let categories: Vec<String> = (0..128).map(|_| category(&name)).collect();
-    let fragment = format!(
-        r#"{{"enabled":true,"categories":[{}]}}"#,
-        categories.join(",")
-    );
-    assert!(fragment.len() > MAX_BLOCKLIST_BYTES);
-    fragment
-}
-
-#[test]
-fn write_atomic_keeps_a_file_above_sixteen_mebibytes() {
-    let dir = TempDir::new("write-atomic-existing-limit");
-    let original = format!(
-        r#"{{"configRevision":1,"pad":"{}"}}"#,
-        "x".repeat(MAX_STATE_FILE_BYTES as usize + 1 - r#"{"configRevision":1,"pad":""}"#.len())
-    );
-    assert_eq!(original.len() as u64, MAX_STATE_FILE_BYTES + 1);
-    std::fs::write(dir.state(), &original).unwrap();
-    let answer = data(
-        json!({"op": "write_atomic", "state_path": dir.state().to_str().unwrap()}),
-        Some(r#"{"configRevision":2,"isEnabled":true}"#),
-    );
-    assert_eq!(answer, json!({"status": "file_too_large", "reason": null}));
-    assert_eq!(std::fs::read_to_string(dir.state()).unwrap(), original);
-}
-
-#[test]
-fn write_atomic_refuses_a_blocklist_above_the_limits() {
-    let dir = TempDir::new("write-atomic-blocklist");
-    let original = r#"{"schemaVersion":1,"configRevision":7}"#;
-    let categories: Vec<String> = (0..129).map(|i| category(&format!("c{i}"))).collect();
-    let too_many = format!(
-        r#"{{"enabled":true,"categories":[{}]}}"#,
-        categories.join(",")
-    );
-    for fragment in [too_many, over_one_mebibyte_fragment()] {
-        std::fs::write(dir.state(), original).unwrap();
-        let answer = data(
-            json!({"op": "write_atomic", "state_path": dir.state().to_str().unwrap()}),
-            Some(&format!(r#"{{"configRevision":8,"blocklist":{fragment}}}"#)),
-        );
-        assert_eq!(
-            answer,
-            json!({"status": "blocklist_too_large", "reason": null})
-        );
-        assert_eq!(std::fs::read_to_string(dir.state()).unwrap(), original);
-    }
-}
-
 #[test]
 fn cas_refuses_an_allowlist_or_history_the_agent_refuses() {
     let dir = TempDir::new("cas-allowlist-history");
@@ -353,20 +301,6 @@ fn writers_run_inside_a_lock_the_calling_thread_already_holds() {
     assert_eq!(answer, json!({"status": "written", "revision": 1}));
 }
 
-/// A document an answer carries keeps each number as it was written, so its
-/// text never grows past the input.
-#[test]
-fn rollback_config_keeps_each_number_as_written() {
-    let answer = data(
-        json!({"op": "rollback_config", "consumed_revision": 9}),
-        Some(r#"{"n":1e400,"configRevision":8}"#),
-    );
-    let text =
-        String::from_utf8(crate::base64::decode(answer["document_b64"].as_str().unwrap()).unwrap())
-            .unwrap();
-    assert_eq!(text, r#"{"configRevision":9,"n":1e400}"#);
-}
-
 /// The 1B Gate 5 document: 700 000 copies of `100000000000000000e127`, at the
 /// top level or in an unknown key of a forward zone. 16.1 MB on disk, 102 MB
 /// as exact decimals.
@@ -474,13 +408,6 @@ fn every_writer_keeps_the_text_of_the_numbers_it_does_not_change() {
             json!({"op": "discard_full_config_tx", "tx_id": tx_id}),
             None,
         );
-
-        let written = data(
-            json!({"op": "write_atomic", "state_path": path}),
-            Some(&original),
-        );
-        assert_eq!(written["status"], json!("written"));
-        check("write_atomic", true);
     }
 }
 

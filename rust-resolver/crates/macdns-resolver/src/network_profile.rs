@@ -198,10 +198,6 @@ impl NetworkProfileStore {
         }
     }
 
-    pub fn nat64_status(&self) -> Nat64Status {
-        self.state.load().nat64.clone()
-    }
-
     /// Ends the current generation without starting discovery, for a snapshot
     /// the resolver refused. NAT64 stays off until the next valid snapshot.
     pub fn invalidate(&self) {
@@ -305,16 +301,6 @@ impl NetworkProfileStore {
             None => format!("gen={} nat64={}", state.generation, nat64),
         }
     }
-}
-
-/// Applies a host snapshot and starts NAT64 discovery for it on the resolver
-/// runtime.
-pub fn apply_snapshot(
-    store: &Arc<NetworkProfileStore>,
-    snapshot: NetworkSnapshot,
-) -> Result<(), String> {
-    let scope = crate::runtime::active_scope().ok_or_else(|| "runtime not started".to_string())?;
-    apply_snapshot_on_scope(store, snapshot, &scope)
 }
 
 /// Applies a host snapshot and starts NAT64 discovery strictly on the
@@ -673,7 +659,7 @@ mod tests {
         assert_eq!(active_prefixes(&store), Some(vec![wkp()]));
 
         let (second, _) = store.begin(Some(snapshot(&["192.168.1.1:53"])));
-        assert_eq!(store.nat64_status(), Nat64Status::Unknown);
+        assert_eq!(store.state.load().nat64.clone(), Nat64Status::Unknown);
         assert_eq!(active_prefixes(&store), None);
 
         assert_eq!(store.publish_if_current(first, present), None);
@@ -684,7 +670,7 @@ mod tests {
         );
 
         store.publish_if_current(second, Nat64Status::Absent);
-        assert_eq!(store.nat64_status(), Nat64Status::Absent);
+        assert_eq!(store.state.load().nat64.clone(), Nat64Status::Absent);
     }
 
     /// A snapshot the resolver refuses still means the host moved on. Keeping
@@ -723,7 +709,7 @@ mod tests {
         assert_eq!(store.active_nat64(later), None);
 
         assert!(store.lapse_if_expired(generation, later));
-        assert_eq!(store.nat64_status(), Nat64Status::Unknown);
+        assert_eq!(store.state.load().nat64.clone(), Nat64Status::Unknown);
         assert!(
             !store.lapse_if_expired(generation, later),
             "nothing left to lapse"

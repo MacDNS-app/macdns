@@ -100,17 +100,6 @@ enum LicenseValidationSchedule {
     }
 }
 
-/// Classifies license API responses so transient server conditions are retried
-/// instead of being persisted as terminal rejections.
-enum LicenseHTTPClassification {
-    static func isTransient(_ statusCode: Int) -> Bool {
-        if statusCode == 408 || statusCode == 429 {
-            return true
-        }
-        return (500...599).contains(statusCode)
-    }
-}
-
 /// What a stored `validate-key` answer proves once its signature verified:
 /// when Keygen last confirmed this machine's license and when that license
 /// ends.
@@ -159,15 +148,6 @@ enum LicenseFailClosedPolicy {
 
         guard let expiresAt = proof.expiresAt else { return graceDeadline }
         return min(graceDeadline, expiresAt)
-    }
-
-    static func isWithinGracePeriod(
-        _ state: LicenseState,
-        proof: LicenseOfflineProof?,
-        now: Date = Date()
-    ) -> Bool {
-        guard let deadline = effectiveDeadline(for: state, proof: proof) else { return false }
-        return now < deadline
     }
 
     static func graceHoursRemaining(

@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: QueryHistorySettings(config:).",
+    "Swift: FullConfigPayloadPolicy.historyIntegerWrittenAsFloat, then QueryHistorySettings(persisted:).",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "validate_history_settings",

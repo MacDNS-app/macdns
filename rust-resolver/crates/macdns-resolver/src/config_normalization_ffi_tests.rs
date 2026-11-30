@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 //! FFI tests for the normalization store ops (`normalize_full_config`,
-//! `strip_blocklist`, `validate_history_settings`, `validate_allowlist`)
+//! `validate_history_settings`, `validate_allowlist`)
 //! reached through `dns_config_store_json`. Every vector of their fixtures
 //! crosses the C boundary and must come back exactly as `abi::store_json`
 //! answers it. The expected values are checked in
@@ -55,7 +55,6 @@ fn every_fixture_vector_crosses_the_export_intact() {
     let mut checked = 0;
     for op in [
         "normalize_full_config",
-        "strip_blocklist",
         "validate_history_settings",
         "validate_allowlist",
     ] {
@@ -102,11 +101,7 @@ fn normalize_takes_a_persisted_document_or_none() {
 
 #[test]
 fn ops_without_a_second_document_refuse_one() {
-    for op in [
-        "strip_blocklist",
-        "validate_history_settings",
-        "validate_allowlist",
-    ] {
+    for op in ["validate_history_settings", "validate_allowlist"] {
         let meta = json!({ "op": op }).to_string();
         let answer: Value =
             serde_json::from_str(&export(meta.as_bytes(), Some(b"{}"), Some(b"{}"))).unwrap();

@@ -41,9 +41,9 @@ actor UpdateChecker {
 
     // MARK: - Public Methods
 
-    /// - Parameter notifyApp: Whether to wake the App through a Darwin notification.
+    /// Wakes the App through `onUpdateAvailable` when an update is available.
     /// - Returns: nil when the check failed.
-    func checkForUpdates(notifyApp: Bool = true) async -> UpdateInfo? {
+    func checkForUpdates() async -> UpdateInfo? {
         guard let url = URL(string: UpdateChecker.appcastFeedURL) else {
             AgentLogger.shared.error("Invalid appcast URL")
             return nil
@@ -80,10 +80,8 @@ actor UpdateChecker {
             if info.isUpdateAvailable {
                 AgentLogger.shared.info("Update available: \(currentVersion) -> \(latestVersion)")
 
-                if notifyApp {
-                    await MainActor.run {
-                        onUpdateAvailable?()
-                    }
+                await MainActor.run {
+                    onUpdateAvailable?()
                 }
             }
 

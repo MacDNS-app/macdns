@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: ConfigRevisionPolicy.canonicalPayload.",
+    "No production Swift caller (characterization tests only).",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "revision_canonical_payload",

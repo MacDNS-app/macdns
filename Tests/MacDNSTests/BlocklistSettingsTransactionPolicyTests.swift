@@ -459,8 +459,8 @@ private enum BlocklistSettingsFixtures {
     }
 }
 
-private final class AcceptingResolver: BlocklistResolverBackend {
+private final class AcceptingResolver: SessionlessBlocklistBackend {
     func configureBlocklist(settingsPath: String) -> Bool { true }
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult { .unchanged }
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult { .unchanged }
     func reloadBlocklist() -> Bool { true }
 }

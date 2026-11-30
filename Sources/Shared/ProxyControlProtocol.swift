@@ -28,11 +28,6 @@ public struct ProxyControlBootstrap: Codable, Equatable, Sendable {
     /// Mutable so the agent can scrub the decoded key the moment it is handed
     /// to the resolver. The material must not outlive the installation.
     public var hmacKey: Data
-    public init(version: UInt16, sessionID: Data, hmacKey: Data) {
-        self.version = version
-        self.sessionID = sessionID
-        self.hmacKey = hmacKey
-    }
 }
 
 public struct ProxyControlStateReport: Codable, Equatable, Sendable {
@@ -42,11 +37,6 @@ public struct ProxyControlStateReport: Codable, Equatable, Sendable {
     /// the App detect a stale provider still running after an update (restart
     /// required). nil when decoded from an older provider that never sent it.
     public let providerVersion: String?
-    public init(state: String, reason: String?, providerVersion: String? = nil) {
-        self.state = state
-        self.reason = reason
-        self.providerVersion = providerVersion
-    }
 }
 
 public enum ProxyInterceptionReason: String, Codable, Equatable, Sendable, CaseIterable {
@@ -57,35 +47,6 @@ public enum ProxyInterceptionReason: String, Codable, Equatable, Sendable, CaseI
     case probeFailed
     case dnsDestinationsUnavailable
     case stopping
-}
-
-public enum ProxyInterceptionState: Equatable, Sendable {
-    case bypass(ProxyInterceptionReason)
-    case intercepting(sessionID: String)
-
-    /// The session id in the intercepting case is informational (logs only) and
-    /// is not carried on the wire. The App only distinguishes state.
-    public func toReport() -> ProxyControlStateReport {
-        switch self {
-        case .bypass(let reason):
-            return ProxyControlStateReport(state: "bypass", reason: reason.rawValue)
-        case .intercepting:
-            return ProxyControlStateReport(state: "intercepting", reason: nil)
-        }
-    }
-
-    public init?(report: ProxyControlStateReport) {
-        switch report.state {
-        case "intercepting":
-            self = .intercepting(sessionID: "")
-        case "bypass":
-            guard let raw = report.reason, let reason = ProxyInterceptionReason(rawValue: raw)
-            else { return nil }
-            self = .bypass(reason)
-        default:
-            return nil
-        }
-    }
 }
 
 @objc public protocol MacDNSProxyControlProtocol {

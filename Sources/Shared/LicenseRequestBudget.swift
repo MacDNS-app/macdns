@@ -16,10 +16,6 @@ public enum LicenseRequestBudget {
     /// and lookup again.
     public static let maxRequestsPerOperation = 4
 
-    /// Hardware identity reads one operation makes: one before each request,
-    /// and one more to match the stored answer when the last request fails.
-    public static let maxIdentityReadsPerOperation = maxRequestsPerOperation + 1
-
     /// Reading the hardware identity, which takes up to 2 s each time on a Mac
     /// without a serial number, verifying answers and saving state.
     public static let localWork: TimeInterval = 15

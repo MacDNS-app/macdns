@@ -38,10 +38,6 @@ public struct ProtectionDisplayState: Equatable {
         self.captivePortalDetected = captivePortalDetected
     }
 
-    public var providerIntercepting: Bool {
-        providerState == .intercepting
-    }
-
     public var statusPolicy: ProtectionStatusPolicy {
         ProtectionStatusPolicy(state: self)
     }

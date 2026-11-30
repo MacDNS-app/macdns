@@ -44,7 +44,6 @@ final class CoreDylibContractTests: XCTestCase {
                 firstError = err.localizedDescription
             }
             let handleCachedAfterMissing = CoreDylib.shared.currentLoadedPath != nil
-            let lastErrorPresent = CoreDylib.shared.lastError != nil
 
             setenv("MACDNS_TEST_DYLIB_PATH", "/nonexistent/macdns/libmacdns_resolver.dylib", 1)
             let second = CoreDylib.shared.ensureLoaded()
@@ -60,7 +59,6 @@ final class CoreDylibContractTests: XCTestCase {
             writeOutcome([
                 "firstError": firstError,
                 "handleCachedAfterMissing": handleCachedAfterMissing,
-                "lastErrorPresent": lastErrorPresent,
                 "secondError": secondError,
                 "handleCachedAfterBadPath": handleCachedAfterBadPath,
             ])
@@ -99,7 +97,6 @@ final class CoreDylibContractTests: XCTestCase {
                 "uniquePointerCount": Set(pointers).count,
                 "errorCount": errors.count,
                 "loadedPathPresent": CoreDylib.shared.currentLoadedPath != nil,
-                "lastErrorNil": CoreDylib.shared.lastError == nil,
                 "missingSymbolIsNil": missingSymbolIsNil,
                 "knownSymbolPresent": knownSymbolPresent,
             ])
@@ -239,7 +236,6 @@ final class CoreDylibContractTests: XCTestCase {
             "missing dylib error must point to make test-swift: \(firstError)"
         )
         XCTAssertEqual(outcome["handleCachedAfterMissing"] as? Bool, false)
-        XCTAssertEqual(outcome["lastErrorPresent"] as? Bool, true)
         XCTAssertTrue(
             secondError.contains("dlopen failed"),
             "bad path error must report dlopen failure: \(secondError)"
@@ -292,7 +288,6 @@ final class CoreDylibContractTests: XCTestCase {
             break
         }
         XCTAssertNil(dylib.currentLoadedPath)
-        XCTAssertNotNil(dylib.lastError)
 
         // Restore the dylib into Contents/Resources and verify same-process recovery.
         try FileManager.default.copyItem(atPath: debugDylibPath, toPath: expectedDylibPath)
@@ -311,7 +306,6 @@ final class CoreDylibContractTests: XCTestCase {
             XCTFail("ensureLoaded() must recover once dylib is restored: \(error.localizedDescription)")
         }
         XCTAssertEqual(dylib.currentLoadedPath, expectedDylibPath)
-        XCTAssertNil(dylib.lastError)
         XCTAssertNotNil(
             dylib.rawSymbol("dns_lifecycle_state"),
             "restored dylib must resolve dns_lifecycle_state in the same process"
@@ -364,7 +358,6 @@ final class CoreDylibContractTests: XCTestCase {
         XCTAssertEqual(outcome["uniquePointerCount"] as? Int, 1)
         XCTAssertEqual(outcome["errorCount"] as? Int, 0)
         XCTAssertEqual(outcome["loadedPathPresent"] as? Bool, true)
-        XCTAssertEqual(outcome["lastErrorNil"] as? Bool, true)
         XCTAssertEqual(outcome["missingSymbolIsNil"] as? Bool, true)
         XCTAssertEqual(outcome["knownSymbolPresent"] as? Bool, true)
     }

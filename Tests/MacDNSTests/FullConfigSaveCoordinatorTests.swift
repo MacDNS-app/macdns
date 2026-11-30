@@ -1236,22 +1236,17 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 expectedRevisions.append(
                     ConfigRevisionPolicy.revision(from: request)
                 )
-                guard
-                    let classification = try? AgentConfigRevisionPolicy.classify(
-                        incoming: request,
-                        persisted: persisted
-                    )
-                else {
+                guard let prepared = try? PreparedSaveProbe.prepare(incoming: request, persisted: persisted) else {
                     return .success(FullConfigSaveResponse(status: .rejected))
                 }
-                switch classification {
-                case .accept(let nextRevision):
+                switch prepared.status {
+                case .accepted:
                     persisted = request
-                    persisted["configRevision"] = nextRevision
+                    persisted["configRevision"] = prepared.nextRevision
                     return .success(FullConfigSaveResponse(status: .committed))
-                case .idempotentSuccess:
+                case .alreadyCommitted:
                     return .success(FullConfigSaveResponse(status: .committed))
-                case .conflict:
+                default:
                     return .success(FullConfigSaveResponse(status: .rejected))
                 }
             },

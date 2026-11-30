@@ -51,75 +51,40 @@ final class ConfigRevisionFacadeTests: XCTestCase {
         )
     }
 
-    func testRetryThatDiffersOnlyInKeyOrderIsIdempotent() throws {
-        let classification = try AgentConfigRevisionPolicy.classify(
-            incoming: ["configRevision": 7, "isEnabled": true, "dnssecEnabled": false, "timestamp": 1.0],
-            persisted: ["dnssecEnabled": false, "isEnabled": true, "configRevision": 8, "timestamp": 2.0]
-        )
-        XCTAssertEqual(classification, .idempotentSuccess)
+    /// A retry one revision behind is idempotent when its payload equals the
+    /// persisted one, whatever its `timestamp`, as the Agent classifies it.
+    func testRetryThatDiffersOnlyInTimestampIsIdempotent() throws {
         XCTAssertEqual(
-            try AgentConfigRevisionPolicy.classify(
+            try PreparedSaveProbe.prepare(
+                incoming: ["configRevision": 7, "isEnabled": true, "dnssecEnabled": false, "timestamp": 1.0],
+                persisted: ["dnssecEnabled": false, "isEnabled": true, "configRevision": 8, "timestamp": 2.0]
+            ).status,
+            .alreadyCommitted
+        )
+        XCTAssertEqual(
+            try PreparedSaveProbe.prepare(
                 incoming: ["configRevision": 7, "isEnabled": true],
                 persisted: ["configRevision": 8, "isEnabled": false]
-            ),
+            ).status,
             .conflict
         )
     }
 
-    /// `v1-depth-512`: 513 open containers with an empty innermost, which
-    /// `jsonObject(with:)` reads and `isValidJSONObject` refuses. The Agent
-    /// classified a save of it before 1C, so the facade still does.
-    func testASaveNestedAsDeepAsFoundationReadsIsClassified() throws {
-        func document(revision: Int, arrays: Int) throws -> [String: Any] {
-            let deep = String(repeating: "[", count: arrays) + String(repeating: "]", count: arrays)
-            return try decoded(#"{"configRevision":\#(revision),"deep":\#(deep)}"#)
-        }
-        let persisted = try document(revision: 4, arrays: 512)
-        XCTAssertFalse(JSONSerialization.isValidJSONObject(persisted))
-        XCTAssertEqual(
-            try AgentConfigRevisionPolicy.classify(incoming: try document(revision: 4, arrays: 512), persisted: persisted),
-            .accept(nextRevision: 5)
-        )
-        XCTAssertEqual(
-            try AgentConfigRevisionPolicy.classify(incoming: try document(revision: 3, arrays: 512), persisted: persisted),
-            .idempotentSuccess
-        )
-        var deeper = persisted
-        deeper["deep"] = [persisted["deep"] as Any]
-        XCTAssertThrowsError(try AgentConfigRevisionPolicy.classify(incoming: deeper, persisted: persisted))
-    }
-
-    func testAnUnavailableCoreNeitherQuarantinesNorRewrites() {
+    func testAnUnavailableCoreGivesNoSchemaVerdict() {
         let state: [String: Any] = ["schemaVersion": 1, "configRevision": 3, "isEnabled": true]
         guard case .unavailable = ConfigSchemaPolicy.compatibility(of: state, dylib: unavailable) else {
             return XCTFail("an unavailable core must not judge the schema")
-        }
-        guard
-            case .refuseUnreadable = PersistedStateRecoveryPolicy.decision(for: .valid(state), dylib: unavailable)
-        else {
-            return XCTFail("a file the core could not judge must stay where it is")
         }
     }
 
     func testAnUnavailableCoreNeverAcceptsASave() {
         XCTAssertEqual(ConfigRevisionPolicy.revision(from: ["configRevision": 3], dylib: unavailable), .max)
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: 4,
-                current: 4,
-                incoming: Data(),
-                persisted: Data(),
-                dylib: unavailable
-            ),
-            .conflict
-        )
         XCTAssertThrowsError(
-            try AgentConfigRevisionPolicy.classify(
-                incoming: ["configRevision": 4],
-                persisted: ["configRevision": 4],
+            try StateFileStore.prepareFullConfigSave(
+                stateFile: URL(fileURLWithPath: "/nonexistent/state.json"),
+                payload: Data(#"{"configRevision":4}"#.utf8),
                 dylib: unavailable
-            )
+            ).get()
         )
-        XCTAssertThrowsError(try ConfigRevisionPolicy.canonicalPayload(["isEnabled": true], dylib: unavailable))
     }
 }

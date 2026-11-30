@@ -120,7 +120,6 @@ final class FullConfigPayloadPolicyTests: XCTestCase {
         }
         XCTAssertEqual(response.status, .rejected)
         XCTAssertEqual(response.rejectionReason, .invalidConfiguration)
-        XCTAssertFalse(response.isPersisted)
         XCTAssertLessThan(elapsed, 5, "Payload must be refused before any XPC round trip")
     }
 

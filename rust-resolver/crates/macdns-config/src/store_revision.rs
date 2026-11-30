@@ -6,20 +6,17 @@
 //!
 //! The store ops here (`Tests/Fixtures/config-abi/README.md`, "Pure ops" and
 //! "Reads") are the only implementation of these rules. The Swift
-//! `ConfigRevisionPolicy`, `AgentConfigRevisionPolicy`, `ConfigSchemaPolicy`
-//! and `FullConfigSaveCoordinator` only forward to them.
+//! `ConfigRevisionPolicy`, `ConfigSchemaPolicy` and
+//! `FullConfigSaveCoordinator` only forward to them.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::abi::{Part, MAX_DOC_BYTES};
-use crate::file_lock::{self, LockErrorKind};
 use crate::json_codec::{self, IntegerField, JsonObject, RawJsonValue};
 use crate::op_meta;
 use crate::ops::{operational_failure, DocUse, OpError, OpRequest, OpSpec};
-use crate::state_file::{self, StateRead};
 
 const REVISION_KEY: &str = "configRevision";
 const TIMESTAMP_KEY: &str = "timestamp";
@@ -38,27 +35,8 @@ pub enum Classification {
     Conflict,
 }
 
-impl Classification {
-    fn to_data(self) -> Value {
-        match self {
-            Self::Accept { next_revision } => {
-                json!({"classification": "accept", "next_revision": next_revision})
-            }
-            Self::Idempotent => json!({"classification": "idempotent", "next_revision": null}),
-            Self::Conflict => json!({"classification": "conflict", "next_revision": null}),
-        }
-    }
-}
-
-/// Classifies a save whose canonical payloads are `incoming` and `persisted`
-/// (`dns_config_classify_revision_bytes`). Revisions are in `0..=i64::MAX`.
-/// The payloads are compared only for a retry, byte for byte.
-pub fn classify(expected: i64, current: i64, incoming: &[u8], persisted: &[u8]) -> Classification {
-    classify_with(expected, current, || incoming == persisted)
-}
-
-/// [`classify`] for two documents: each revision is [`revision`], and a
-/// retry is idempotent when both documents hold the same exact value under
+/// Classifies a save of `incoming` against `persisted`: each revision is
+/// [`revision`], and a retry is idempotent when both documents hold the same exact value under
 /// every key but `configRevision` and `timestamp` ([`json_codec::same_value`]).
 /// The values are compared directly, never as text, so a document whose
 /// exact decimals would pass any size limit still compares.
@@ -155,27 +133,6 @@ pub fn schema_compatibility(document: &JsonObject) -> SchemaCompatibility {
     }
 }
 
-/// The revision on disk at `state_path`, for a report after a failed
-/// restore: [`revision`] of the file [`state_file::read`] reads under its
-/// lock, except that every value [`revision`] reads as 0 without the key
-/// being absent is `None`, and so is a file that is missing, unreadable,
-/// larger than 16 MiB or not a JSON object, and a lock that cannot be taken.
-pub fn persisted_revision(state_path: &Path) -> Result<Option<i64>, file_lock::LockError> {
-    let _guard = match file_lock::acquire(state_path) {
-        Ok(guard) => guard,
-        Err(error) if error.kind == LockErrorKind::InvalidPath => return Err(error),
-        Err(_) => return Ok(None),
-    };
-    let StateRead::Valid(document) = state_file::read(state_path) else {
-        return Ok(None);
-    };
-    Ok(match json_codec::config_revision_field(&document) {
-        IntegerField::Absent => Some(0),
-        IntegerField::Value(revision) => Some(revision),
-        IntegerField::Invalid => None,
-    })
-}
-
 fn document(value: Option<&RawJsonValue>, part: Part) -> Result<&JsonObject, OpError> {
     value
         .and_then(RawJsonValue::as_object)
@@ -214,20 +171,6 @@ fn run_revision_canonical_payload(request: &OpRequest<'_>) -> Result<Value, OpEr
     })
 }
 
-pub(crate) const REVISION_CLASSIFY_DOCUMENTS: OpSpec = OpSpec {
-    name: "revision_classify_documents",
-    doc1: DocUse::Required,
-    doc2: DocUse::Required,
-    run: run_revision_classify_documents,
-};
-
-fn run_revision_classify_documents(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &[])?;
-    let incoming = document(request.doc1, Part::Doc1)?;
-    let persisted = document(request.doc2, Part::Doc2)?;
-    Ok(classify_documents(incoming, persisted).to_data())
-}
-
 pub(crate) const COMPARE_KEY_SUBSET: OpSpec = OpSpec {
     name: "compare_key_subset",
     doc1: DocUse::Required,
@@ -262,24 +205,14 @@ fn run_schema_compatibility(request: &OpRequest<'_>) -> Result<Value, OpError> {
     })
 }
 
-pub(crate) const EXTRACT_PERSISTED_REVISION: OpSpec = OpSpec {
-    name: "extract_persisted_revision",
-    doc1: DocUse::Unused,
-    doc2: DocUse::Unused,
-    run: run_extract_persisted_revision,
-};
-
-fn run_extract_persisted_revision(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["state_path"])?;
-    let state_path = op_meta::string(request.meta, "state_path")?;
-    let revision = persisted_revision(Path::new(state_path))
-        .map_err(|error| op_meta::invalid(format!("meta.state_path: {error}")))?;
-    Ok(json!({"revision": revision}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The revision rules with payloads that match when their bytes do.
+    fn classify(expected: i64, current: i64, incoming: &[u8], persisted: &[u8]) -> Classification {
+        classify_with(expected, current, || incoming == persisted)
+    }
 
     fn object(text: &str) -> JsonObject {
         match json_codec::parse(text, json_codec::MAX_JSON_DEPTH).expect("valid JSON") {
@@ -415,6 +348,64 @@ mod tests {
         );
     }
 
+    /// The approved classification vectors of the former
+    /// `revision_classify_documents` fixture, through the classification the
+    /// writers run.
+    #[test]
+    fn documents_classify_by_exact_revision_and_payload() {
+        let max = i64::MAX;
+        for (incoming, persisted, expected) in [
+            (
+                r#"{"configRevision":7,"isEnabled":true}"#,
+                r#"{"configRevision":7,"isEnabled":false}"#,
+                Classification::Accept { next_revision: 8 },
+            ),
+            (
+                r#"{"configRevision":7,"isEnabled":true,"timestamp":1}"#,
+                r#"{"configRevision":8,"isEnabled":true,"timestamp":2}"#,
+                Classification::Idempotent,
+            ),
+            (
+                r#"{"configRevision":7,"isEnabled":true}"#,
+                r#"{"configRevision":8,"isEnabled":false}"#,
+                Classification::Conflict,
+            ),
+            (
+                r#"{"configRevision":6}"#,
+                r#"{"configRevision":8}"#,
+                Classification::Conflict,
+            ),
+            (
+                r#"{"configRevision":9223372036854775806}"#,
+                r#"{"configRevision":9223372036854775806}"#,
+                Classification::Accept { next_revision: max },
+            ),
+            (
+                r#"{"configRevision":9223372036854775807}"#,
+                r#"{"configRevision":9223372036854775807}"#,
+                Classification::Conflict,
+            ),
+            (
+                r#"{"configRevision":7,"x":7.1}"#,
+                r#"{"configRevision":8,"x":7.10000000000000000}"#,
+                Classification::Idempotent,
+            ),
+            (
+                r#"{"configRevision":1e16}"#,
+                r#"{"configRevision":1e16}"#,
+                Classification::Accept {
+                    next_revision: 10_000_000_000_000_001,
+                },
+            ),
+        ] {
+            assert_eq!(
+                classify_documents(&object(incoming), &object(persisted)),
+                expected,
+                "{incoming} against {persisted}"
+            );
+        }
+    }
+
     fn store(meta: Value, doc1: &str, doc2: &str) -> Value {
         let meta = meta.to_string();
         let answer = crate::abi::store_json(
@@ -437,8 +428,8 @@ mod tests {
         let at = |revision: u8| format!(r#"{{"configRevision":{revision},"k":[{numbers}]}}"#);
         let (zero, one) = (at(0), at(1));
         assert_eq!(
-            store(json!({"op": "revision_classify_documents"}), &zero, &one),
-            json!({"classification": "idempotent", "next_revision": null})
+            classify_documents(&object(&zero), &object(&one)),
+            Classification::Idempotent
         );
         assert_eq!(
             store(
@@ -468,31 +459,5 @@ mod tests {
         ] {
             assert_eq!(schema_compatibility(&object(text)), expected, "{text}");
         }
-    }
-
-    #[test]
-    fn persisted_revision_refuses_a_relative_path_and_reads_up_to_sixteen_mib() {
-        assert!(persisted_revision(Path::new("state.json")).is_err());
-
-        let dir = std::env::temp_dir().join(format!(
-            "macdns-config-revision-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("state.json");
-        let prefix = br#"{"configRevision":3,"pad":""#;
-        let suffix = br#""}"#;
-        let at_limit = state_file::MAX_STATE_FILE_BYTES as usize;
-        let mut bytes = prefix.to_vec();
-        bytes.resize(at_limit - suffix.len(), b'a');
-        bytes.extend_from_slice(suffix);
-        std::fs::write(&state, &bytes).unwrap();
-        assert_eq!(persisted_revision(&state), Ok(Some(3)));
-
-        bytes.insert(prefix.len(), b'a');
-        std::fs::write(&state, &bytes).unwrap();
-        assert_eq!(persisted_revision(&state), Ok(None));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

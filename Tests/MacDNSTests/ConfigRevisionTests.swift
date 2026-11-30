@@ -4,6 +4,8 @@
 import Shared
 import XCTest
 
+@testable import MacDNSAgent
+
 final class ConfigRevisionTests: XCTestCase {
     func testMissingAndInvalidRevisionNormalizeToZero() {
         XCTAssertEqual(ConfigRevisionPolicy.revision(from: [:]), 0)
@@ -66,65 +68,15 @@ final class ConfigRevisionTests: XCTestCase {
         )
     }
 
-    func testCurrentRevisionAcceptsExactlyOneIncrement() {
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: 4,
-                current: 4,
-                incoming: Data("incoming".utf8),
-                persisted: Data("persisted".utf8)
-            ),
-            .accept(nextRevision: 5)
+    /// The core classifies saves now (`prepare_full_config_save`). A file at
+    /// the last revision can never accept another save.
+    func testMaximumCurrentRevisionDoesNotOverflow() throws {
+        let prepared = try PreparedSaveProbe.prepare(
+            incoming: ["configRevision": ConfigRevision.max, "isEnabled": true],
+            persisted: ["configRevision": ConfigRevision.max, "isEnabled": false]
         )
-    }
 
-    func testIdenticalRetryAtConsumedRevisionIsIdempotent() {
-        let payload = Data("same".utf8)
-
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: 4,
-                current: 5,
-                incoming: payload,
-                persisted: payload
-            ),
-            .idempotentSuccess
-        )
-    }
-
-    func testStaleDifferentPayloadIsConflict() {
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: 4,
-                current: 5,
-                incoming: Data("new".utf8),
-                persisted: Data("old".utf8)
-            ),
-            .conflict
-        )
-    }
-
-    func testFutureRevisionIsConflict() {
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: 6,
-                current: 5,
-                incoming: Data(),
-                persisted: Data()
-            ),
-            .conflict
-        )
-    }
-
-    func testMaximumCurrentRevisionDoesNotOverflow() {
-        XCTAssertEqual(
-            ConfigRevisionPolicy.classify(
-                expected: .max,
-                current: .max,
-                incoming: Data(),
-                persisted: Data()
-            ),
-            .conflict
-        )
+        XCTAssertNotEqual(prepared.status, .accepted)
+        XCTAssertNil(prepared.transactionID)
     }
 }

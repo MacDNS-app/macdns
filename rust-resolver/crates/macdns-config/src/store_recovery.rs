@@ -8,7 +8,6 @@
 //!   decode (`store_read::foundation_view`), under the lock unless the caller
 //!   already holds it. A file recovery would move aside for its schema or
 //!   settings is `invalid`.
-//! - `recovery_decision` judges the file without changing it.
 //! - `bootstrap_state` judges it and acts under one hold of the lock: a
 //!   missing file gets the defaults, an unusable one is moved aside verbatim
 //!   and replaced by the defaults, and every other file is left untouched.
@@ -265,31 +264,6 @@ fn run_load_raw(request: &OpRequest<'_>) -> Result<Value, OpError> {
 
 fn status(status: &str, reason: &str) -> Value {
     json!({"status": status, "reason": reason})
-}
-
-// ---- recovery_decision -------------------------------------------------------
-
-pub(crate) const RECOVERY_DECISION: OpSpec = OpSpec {
-    name: "recovery_decision",
-    doc1: DocUse::Unused,
-    doc2: DocUse::Unused,
-    run: run_recovery_decision,
-};
-
-fn run_recovery_decision(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["state_path"])?;
-    let path = state_path(request.meta)?;
-    let recovery = match file_lock::acquire(path) {
-        Ok(_guard) => decide(
-            &state_file::read(path),
-            &directory_names(path),
-            &file_name(path),
-        ),
-        Err(error) => Recovery::RefuseUnreadable {
-            reason: error.to_string(),
-        },
-    };
-    Ok(decision_data(&recovery))
 }
 
 // ---- bootstrap_state ---------------------------------------------------------

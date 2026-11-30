@@ -116,14 +116,6 @@ pub fn process_runtime() -> &'static Runtime {
     })
 }
 
-pub fn process_spawn<F, T>(future: F) -> JoinHandle<T>
-where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-{
-    process_runtime().spawn(future)
-}
-
 pub fn process_block_on<F, T>(future: F) -> Result<T, String>
 where
     F: Future<Output = T> + Send + 'static,
@@ -212,10 +204,6 @@ impl SessionScope {
         self.generation
     }
 
-    pub fn handle(&self) -> &Handle {
-        &self.handle
-    }
-
     pub fn runtime_id(&self) -> Id {
         self.handle.id()
     }
@@ -234,14 +222,6 @@ impl SessionScope {
 
     pub fn is_closed(&self) -> bool {
         !self.is_accepting()
-    }
-
-    pub fn active_count(&self) -> usize {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .active
     }
 
     pub fn spawn<F, T>(&self, future: F) -> Result<JoinHandle<T>, String>
@@ -416,14 +396,6 @@ pub fn start_session_runtime_for_generation(generation: u64) -> Result<Arc<Sessi
     Ok(scope)
 }
 
-pub fn start_session_runtime() -> Result<Arc<SessionScope>, String> {
-    start_session_runtime_for_generation(0)
-}
-
-pub fn start_runtime() -> Result<(), String> {
-    start_session_runtime().map(|_| ())
-}
-
 pub fn take_session_runtime() -> Option<SessionRuntime> {
     let mut guard = match session_slot().lock() {
         Ok(g) => g,
@@ -481,7 +453,8 @@ where
 
 /// Runs a future to completion on the active session runtime when one is live,
 /// or on the persistent process runtime when stopped (pre-init or post-shutdown).
-pub fn block_on<F, T>(future: F) -> Result<T, String>
+#[cfg(test)]
+pub(crate) fn block_on<F, T>(future: F) -> Result<T, String>
 where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
@@ -641,7 +614,7 @@ mod tests {
     fn start_then_stop_returns_ownership() {
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
         assert!(is_running());
         stop_runtime(Duration::from_secs(2));
         assert!(!is_running());
@@ -651,8 +624,8 @@ mod tests {
     fn double_start_is_idempotent() {
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
-        let second = start_runtime();
+        start_session_runtime_for_generation(0).unwrap();
+        let second = start_session_runtime_for_generation(0);
         assert!(second.is_ok());
         stop_runtime(Duration::from_secs(2));
     }
@@ -661,10 +634,10 @@ mod tests {
     fn restart_after_stop_succeeds() {
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
         stop_runtime(Duration::from_secs(2));
         assert!(!is_running());
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
         assert!(is_running());
         stop_runtime(Duration::from_secs(2));
     }
@@ -678,21 +651,21 @@ mod tests {
         // Pre-init: block_on and process_spawn run on process_runtime(); session spawn fails.
         assert_eq!(block_on(async { 11u8 }).unwrap(), 11);
         assert!(spawn(async {}).is_err());
-        let handle = process_spawn(async { 22u8 });
+        let handle = process_runtime().spawn(async { 22u8 });
         assert_eq!(
             process_block_on(async move { handle.await.unwrap() }).unwrap(),
             22
         );
 
         // Session running -> stopped -> post-shutdown.
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
         assert_eq!(block_on(async { 33u8 }).unwrap(), 33);
         stop_runtime(Duration::from_secs(2));
         assert!(!is_running());
 
         assert_eq!(block_on(async { 44u8 }).unwrap(), 44);
         assert!(spawn(async {}).is_err());
-        let handle = process_spawn(async { 55u8 });
+        let handle = process_runtime().spawn(async { 55u8 });
         assert_eq!(
             process_block_on(async move { handle.await.unwrap() }).unwrap(),
             55
@@ -704,7 +677,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
 
         let outer_done = Arc::new(AtomicBool::new(false));
         let outer_done_for_block = outer_done.clone();
@@ -735,7 +708,7 @@ mod tests {
     fn block_on_from_runtime_worker_completes() {
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
 
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = spawn(async move {
@@ -817,7 +790,7 @@ mod tests {
     fn block_on_from_current_thread_runtime_completes() {
         let _guard = lock();
         stop_runtime(Duration::from_secs(2));
-        start_runtime().unwrap();
+        start_session_runtime_for_generation(0).unwrap();
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

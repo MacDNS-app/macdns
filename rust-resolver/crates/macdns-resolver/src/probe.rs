@@ -39,7 +39,7 @@ const PROBE_MAX_IPS_PER_PROVIDER: usize = 4;
 /// receiver task ever completes a waiter again: every candidate burns
 /// `PING_TIMEOUT`, and refinement degrades to "first candidate wins" for the
 /// rest of the agent's lifetime. So the clients live in a slot the session can
-/// empty. `reset_clients()` drops them while their runtime is still alive, and
+/// empty. `close_session()` drops them while their runtime is still alive, and
 /// the next session builds its own inside the new runtime.
 #[derive(Default)]
 struct ProbeClients {
@@ -138,17 +138,6 @@ pub fn close_session(closing_runtime: Option<tokio::runtime::Id>) {
     if let Some(id) = closing_runtime {
         guard.closed_runtime = Some(id);
     }
-}
-
-/// Release the session's probe clients. Must run before the runtime that
-/// created them is stopped, so the sockets and receiver tasks go away with the
-/// session that owns them instead of surviving as orphans the next
-/// `init_clients()` would leave in place.
-pub fn reset_clients() {
-    let mut guard = clients();
-    guard.v4 = None;
-    guard.v6 = None;
-    guard.owner_runtime = None;
 }
 
 /// The client a ping in flight holds, the descriptor of the socket its
@@ -650,7 +639,7 @@ mod tests {
 
         // The shutdown ordering under test: release the clients while the
         // runtime owning their receiver tasks is still alive.
-        reset_clients();
+        close_session(None);
         first_session.shutdown_timeout(Duration::from_secs(2));
 
         {
@@ -674,7 +663,7 @@ mod tests {
         });
         let second_ptr = second.as_ref().map(Arc::as_ptr);
         drop(second);
-        reset_clients();
+        close_session(None);
         second_session.shutdown_timeout(Duration::from_secs(2));
 
         // `Client::new` needs an unprivileged ICMP socket, which macOS grants to

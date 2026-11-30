@@ -202,6 +202,9 @@ final class StateFileCrossProcessCASTests: XCTestCase {
         private let resultFile: URL
         private(set) var readyWhileHeld: Bool?
         private(set) var finishedWhileHeld: Bool?
+        /// Set once `process.run()` succeeded. `waitUntilExit` on a process
+        /// that never launched blocks forever.
+        private(set) var launched = false
 
         init(process: Process, readyFile: URL, resultFile: URL) {
             self.process = process
@@ -221,6 +224,7 @@ final class StateFileCrossProcessCASTests: XCTestCase {
                 readyWhileHeld = false
                 return
             }
+            launched = true
             let deadline = Date().addingTimeInterval(60)
             while !FileManager.default.fileExists(atPath: readyFile.path), process.isRunning, Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.02)
@@ -235,11 +239,28 @@ final class StateFileCrossProcessCASTests: XCTestCase {
         }
 
         func finish(file: StaticString = #filePath, line: UInt = #line) throws -> Outcome {
+            guard launched else {
+                XCTFail(
+                    "the second process never launched: the Agent did not hold state.json.lock "
+                        + "with the marker on disk, or Process.run() failed",
+                    file: file, line: line)
+                throw SecondProcessNotLaunched()
+            }
             let deadline = Date().addingTimeInterval(60)
             while process.isRunning, Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.02)
             }
             terminateIfRunning()
+            let exitDeadline = Date().addingTimeInterval(5)
+            while process.isRunning, Date() < exitDeadline {
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                while process.isRunning {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
             process.waitUntilExit()
             let log = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             XCTAssertEqual(process.terminationStatus, 0, "second process failed:\n\(log)", file: file, line: line)
@@ -391,3 +412,5 @@ final class StateFileCrossProcessCASTests: XCTestCase {
         ]
     }
 }
+
+private struct SecondProcessNotLaunched: Error {}

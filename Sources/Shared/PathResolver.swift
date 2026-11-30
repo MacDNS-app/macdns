@@ -82,22 +82,11 @@ public enum PathResolver {
 
     private static let resourcesLock = NSLock()
     private static var _resourcesDir: String?
-    private static var _lastResourcesDirError: PathError?
 
     /// Resolves the Resources directory from explicit bundle and executable
-    /// paths. Returns `nil` when `libmacdns_resolver.dylib` is not present at
-    /// either location.
-    public static func resolveResourcesDirectory(
-        bundleResourcePath: String?,
-        executablePath: String?
-    ) -> String? {
-        resolveResourcesDirectoryWithSearchedPaths(
-            bundleResourcePath: bundleResourcePath,
-            executablePath: executablePath
-        ).resolved
-    }
-
-    private static func resolveResourcesDirectoryWithSearchedPaths(
+    /// paths. `resolved` is `nil` when `libmacdns_resolver.dylib` is not
+    /// present at either location.
+    static func resolveResourcesDirectoryWithSearchedPaths(
         bundleResourcePath: String?,
         executablePath: String?
     ) -> (resolved: String?, searchedPaths: [String]) {
@@ -135,12 +124,12 @@ public enum PathResolver {
     ///
     /// Positive hits are cached; failed lookups are never negatively cached so
     /// a transient bundle mount or copy race recovers on the next probe.
-    private static func resolveResourcesState() -> (dir: String?, error: PathError?) {
+    private static func resolveResourcesState() -> String? {
         resourcesLock.lock()
         defer { resourcesLock.unlock() }
 
         if let cached = _resourcesDir {
-            return (cached, nil)
+            return cached
         }
 
         let outcome = resolveResourcesDirectoryWithSearchedPaths(
@@ -149,29 +138,19 @@ public enum PathResolver {
         )
         if let resolved = outcome.resolved {
             _resourcesDir = resolved
-            _lastResourcesDirError = nil
-            return (resolved, nil)
+            return resolved
         }
 
         let error = PathError.resourcesNotFound(searchedPaths: outcome.searchedPaths)
-        _lastResourcesDirError = error
         if let errorDescription = error.errorDescription {
             let logger = Logger(subsystem: "app.macdns", category: "PathResolver")
             logger.error("Failed to locate resources: \(errorDescription, privacy: .public)")
         }
-        return (nil, error)
+        return nil
     }
 
     private static var resourcesDir: String {
-        resolveResourcesState().dir ?? "/nonexistent/resources"
-    }
-
-    public static var resourcesAvailable: Bool {
-        resolveResourcesState().dir != nil
-    }
-
-    public static var resourcesError: PathError? {
-        resolveResourcesState().error
+        resolveResourcesState() ?? "/nonexistent/resources"
     }
 
     public static var resolverDylib: String {

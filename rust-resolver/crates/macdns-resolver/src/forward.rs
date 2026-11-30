@@ -25,7 +25,9 @@ impl ForwardResolver {
     /// addresses are dropped and the usable ones still serve. Only when
     /// nothing usable is left does this fail, which leaves the caller on its
     /// existing no-servers path (bypass) instead of a silent black hole.
-    pub fn new(servers: &[String]) -> Result<Self, String> {
+    /// Tests build one without a session scope.
+    #[cfg(test)]
+    pub(crate) fn new(servers: &[String]) -> Result<Self, String> {
         Self::build(servers, 53)?.into_resolver(None)
     }
 
@@ -117,8 +119,9 @@ pub(crate) fn set_test_probe_port(port: u16) {
 /// both show a working resolver. Timeouts, SERVFAIL and REFUSED do not, so a
 /// WAN outage keeps the public DoH path and its serve-stale answers.
 /// It uses the same transport and options as live forwarding and bypasses
-/// every resolver cache.
-pub async fn probe_network_dns(servers: &[String]) -> Result<(), String> {
+/// every resolver cache. Tests probe without a session scope.
+#[cfg(test)]
+pub(crate) async fn probe_network_dns(servers: &[String]) -> Result<(), String> {
     probe_network_dns_inner(servers, None).await
 }
 

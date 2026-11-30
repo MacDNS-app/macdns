@@ -5,7 +5,7 @@
     "conformance module in rust-resolver/crates/macdns-resolver/src/domain_name.rs.",
     "owners: DNSPolicySemanticPolicy.canonicalName / domain_name::canonicalize.",
     "owners.role: override (override owner) or forwardZone (forward-zone apex).",
-    "targets: DNSPolicySemanticPolicy.targetNameRejection / hickory Name::from_str.",
+    "targets: domain_canonicalize with role rdata_target / hickory Name::from_str.",
     "forwardTargets: DNSResolverAddressParser / zones::validate_forward_target.",
     "Contract both suites assert: whenever swift.accept is true, rust.accept must",
     "be true and the canonical forms must be identical. Swift is allowed to be",

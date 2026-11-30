@@ -16,26 +16,9 @@ final class ProxyControlProtocolTests: XCTestCase {
     }
 
     func testStateReportBypassRoundTrips() throws {
-        let report = ProxyControlStateReport(state: "bypass", reason: "starting")
+        let report = ProxyControlStateReport(state: "bypass", reason: "starting", providerVersion: nil)
         let data = try JSONEncoder().encode(report)
         let back = try JSONDecoder().decode(ProxyControlStateReport.self, from: data)
         XCTAssertEqual(report, back)
-    }
-
-    func testInterceptingReportHasNoReason() {
-        let report = ProxyInterceptionState.intercepting(sessionID: "abcd").toReport()
-        XCTAssertEqual(report.state, "intercepting")
-        XCTAssertNil(report.reason)
-    }
-
-    func testBypassReasonRoundTripsThroughReport() {
-        let state = ProxyInterceptionState.bypass(.probeFailed)
-        let back = ProxyInterceptionState(report: state.toReport())
-        XCTAssertEqual(back, state)
-    }
-
-    func testUnknownReasonStringIsRejected() {
-        let report = ProxyControlStateReport(state: "bypass", reason: "bogus")
-        XCTAssertNil(ProxyInterceptionState(report: report))
     }
 }

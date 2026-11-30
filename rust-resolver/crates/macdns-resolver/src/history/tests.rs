@@ -13,6 +13,18 @@ const DAY0: i64 = 1_762_473_600;
 /// 12:17:05 UTC on `DAY0`.
 const NOW: i64 = DAY0 + 12 * 3600 + 17 * 60 + 5;
 
+/// Commits every recorded event, waiting up to 2 s for the writer. Without a
+/// running writer there is nothing to commit.
+fn flushed(history: &History) -> bool {
+    if !history.writer_running() {
+        return true;
+    }
+    matches!(
+        history.begin_flush_wait(Duration::from_secs(2)),
+        FlushWaitOutcome::Completed { ok: true }
+    )
+}
+
 fn event(ts: i64, name: &str, route: Route, rcode: u16) -> LookupEvent {
     LookupEvent {
         ts,
@@ -484,7 +496,7 @@ fn running(dir: &TempDir) -> (History, PathBuf) {
     history
         .configure(Some(path.clone()), true, 30, 0, 7)
         .expect("valid settings");
-    assert!(history.flush(), "the writer applied the settings");
+    assert!(flushed(&history), "the writer applied the settings");
     (history, path)
 }
 
@@ -525,7 +537,7 @@ fn history_enable_never_waits_for_the_writer_and_stays_on() {
     let writer = Writer::new(Arc::clone(&history.shared), events, controls);
     std::thread::spawn(move || writer.run());
     history.record(event(unix_now(), "late.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
     let status = ask_history(&history, r#"{"kind":"status"}"#);
     assert_eq!(status["status"], "ok", "{status}");
     assert_eq!(status["enabled"], true);
@@ -573,13 +585,13 @@ fn history_store_that_cannot_open_is_retried_by_a_later_lookup() {
     history
         .configure(Some(path.clone()), true, 30, 0, 7)
         .unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     let unavailable = ask_history(&history, r#"{"kind":"status"}"#);
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
 
     history.record(event(unix_now(), "retried.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     let status = ask_history(&history, r#"{"kind":"status"}"#);
     assert_eq!(status["status"], "ok", "{status}");
@@ -646,7 +658,7 @@ fn history_recorded_events_reach_the_log_after_flush() {
     let dir = TempDir::new().unwrap();
     let (history, _) = running(&dir);
     history.record(event(unix_now(), "Recorded.Example.", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     let log = ask_history(
         &history,
@@ -671,10 +683,10 @@ fn history_disable_keeps_the_files_and_stops_recording() {
     let dir = TempDir::new().unwrap();
     let (history, path) = running(&dir);
     history.record(event(unix_now(), "kept.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     history.configure(None, false, 30, 0, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     assert!(path.exists());
     assert!(any_file_contains(&path, "kept.example"));
@@ -686,7 +698,7 @@ fn history_disable_keeps_the_files_and_stops_recording() {
     );
 
     history.configure(None, true, 30, 0, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     let log = ask_history(
         &history,
         r#"{"kind":"log","result":"all","query":"","limit":10,"beforeId":null}"#,
@@ -724,9 +736,9 @@ fn history_clear_while_off_deletes_the_files() {
     let dir = TempDir::new().unwrap();
     let (history, path) = running(&dir);
     history.record(event(unix_now(), "secret-host.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
     history.configure(None, false, 30, 0, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert!(path.exists());
 
     assert!(history.clear());
@@ -757,12 +769,12 @@ fn history_lookups_lost_while_the_store_cannot_open_are_counted() {
     history
         .configure(Some(path.clone()), true, 30, 0, 7)
         .unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     for _ in 0..3 {
         history.record(event(unix_now(), "lost.example", Route::Cache, 0));
     }
-    assert!(history.flush());
+    assert!(flushed(&history));
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(history.shared.dropped.load(Ordering::Relaxed), 3);
@@ -773,7 +785,7 @@ fn history_clear_removes_old_lookups_from_the_files_and_keeps_recording() {
     let dir = TempDir::new().unwrap();
     let (history, path) = running(&dir);
     history.record(event(unix_now(), "secret-host.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert!(any_file_contains(&path, "secret-host.example"));
 
     assert!(history.clear());
@@ -787,7 +799,7 @@ fn history_clear_removes_old_lookups_from_the_files_and_keeps_recording() {
     assert!(history.popular().is_empty());
 
     history.record(event(unix_now(), "after-clear.example", Route::Cache, 0));
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert_eq!(
         ask_history(&history, log_request)["entries"][0]["name"],
         "after-clear.example"
@@ -823,11 +835,11 @@ fn history_popular_set_is_published_when_configured() {
     history
         .configure(Some(path.clone()), true, 30, 0, 7)
         .unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert!(history.popular().is_empty(), "count 0 publishes nothing");
 
     history.configure(None, true, 30, 100, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert!(history.popular().contains(&CacheKey {
         name: "popular.example".to_owned(),
         qtype: 1,
@@ -854,7 +866,7 @@ fn history_shorter_retention_purges_when_applied() {
     history
         .configure(Some(path.clone()), true, 30, 0, 7)
         .unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert_eq!(
         names_in(&path, "hourly"),
         [
@@ -865,14 +877,14 @@ fn history_shorter_retention_purges_when_applied() {
     );
 
     history.configure(None, true, 14, 0, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert_eq!(
         names_in(&path, "hourly"),
         ["ten-days.example", "three-days.example"]
     );
 
     history.configure(None, true, 7, 0, 7).unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
     assert_eq!(names_in(&path, "hourly"), ["three-days.example"]);
     assert_eq!(names_in(&path, "names"), ["three-days.example"]);
     assert_eq!(names_in(&path, "lookups"), ["three-days.example"]);
@@ -921,7 +933,7 @@ fn history_unavailable_store_answers_unavailable_and_keeps_going() {
     history
         .configure(Some(blocker.join("query-history.sqlite")), true, 30, 0, 7)
         .unwrap();
-    assert!(history.flush());
+    assert!(flushed(&history));
 
     // Lookups still reach the writer, so a later one can open the store.
     history.record(event(NOW, "a.example", Route::Cache, 0));

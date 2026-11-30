@@ -16,11 +16,7 @@ use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
 use serde_json::{json, Value};
 
 pub(crate) const DOMAIN_CANONICALIZE: OpSpec = doc_less("domain_canonicalize", canonicalize);
-pub(crate) const DOMAIN_CLAIMS_SUBNAMES: OpSpec =
-    doc_less("domain_claims_subnames", claims_subnames);
 pub(crate) const ADDRESS_INSPECT: OpSpec = doc_less("address_inspect", inspect);
-pub(crate) const ADDRESS_PARSE_DHCP_OPTION6: OpSpec =
-    doc_less("address_parse_dhcp_option6", parse_dhcp_option6);
 pub(crate) const ADDRESS_MERGE_SERVERS: OpSpec = doc_less("address_merge_servers", merge_servers);
 
 const fn doc_less(name: &'static str, run: fn(&OpRequest<'_>) -> Result<Value, OpError>) -> OpSpec {
@@ -57,12 +53,6 @@ fn canonicalize(request: &OpRequest<'_>) -> Result<Value, OpError> {
     Ok(json!({ "canonical": canonical, "error": error }))
 }
 
-fn claims_subnames(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["apex"])?;
-    let apex = op_meta::string(request.meta, "apex")?;
-    Ok(json!({ "claims_subnames": domain_name::claims_subnames(apex) }))
-}
-
 fn inspect(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["value"])?;
     let value = op_meta::string(request.meta, "value")?;
@@ -73,12 +63,6 @@ fn inspect(request: &OpRequest<'_>) -> Result<Value, OpError> {
         "unusable_kind": kind.map(|kind| kind.as_str()),
         "usable_forward_target": ip.is_some() && kind.is_none(),
     }))
-}
-
-fn parse_dhcp_option6(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["option6_b64"])?;
-    let option6 = decode_option6(op_meta::string(request.meta, "option6_b64")?)?;
-    Ok(json!({ "servers": address::ipv4_addresses_from_dhcp_option6(&option6) }))
 }
 
 fn merge_servers(request: &OpRequest<'_>) -> Result<Value, OpError> {

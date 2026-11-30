@@ -38,14 +38,14 @@ private final class CallRecorder: @unchecked Sendable {
     }
 }
 
-private final class GatedRefreshResolver: BlocklistResolverBackend {
+private final class GatedRefreshResolver: SessionlessBlocklistBackend {
     let refreshes = CallRecorder()
 
     func configureBlocklist(settingsPath: String) -> Bool {
         true
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         refreshes.record()
         return .unchanged
     }

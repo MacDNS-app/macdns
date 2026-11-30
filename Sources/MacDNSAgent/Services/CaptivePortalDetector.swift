@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-import Shared
 
 // MARK: - Configuration
 
@@ -74,7 +73,6 @@ private enum HTTPProbeResult {
 
 enum CaptivePortalRecheckTrigger: String, Equatable {
     case serviceStart = "service-start"
-    case manual
     case wake
     case networkConfiguration = "network-configuration"
 }

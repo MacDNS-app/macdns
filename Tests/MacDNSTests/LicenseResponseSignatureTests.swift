@@ -822,3 +822,14 @@ extension Result {
         }
     }
 }
+
+extension LicenseResponseVerifier {
+    /// The `Date` header Keygen sends for `date`, to build signed responses.
+    static func httpDateString(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.string(from: date)
+    }
+}

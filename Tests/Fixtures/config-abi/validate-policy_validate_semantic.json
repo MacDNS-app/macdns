@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DNSPolicyStructuralPolicy.validateAndNormalize, then DNSPolicySemanticPolicy.rejection, the order every writer applies.",
+    "Swift: DNSPolicyStructuralPolicy.validate, then DNSPolicySemanticPolicy.rejection, the order every writer applies.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "policy_validate_semantic",

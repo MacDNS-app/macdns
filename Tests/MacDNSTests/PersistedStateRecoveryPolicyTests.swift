@@ -52,130 +52,104 @@ final class ConfigSchemaPolicyTests: XCTestCase {
             .malformed
         )
     }
-
-    func testWritableStampsTheVersionAndKeepsEveryField() throws {
-        let writable = try XCTUnwrap(
-            ConfigSchemaPolicy.writable([
-                "isEnabled": true,
-                "fieldFromANewerBuild": "keep-me",
-            ])
-        )
-
-        XCTAssertEqual(writable["isEnabled"] as? Bool, true)
-        XCTAssertEqual(writable["fieldFromANewerBuild"] as? String, "keep-me")
-        XCTAssertNil(writable["blockDohDotEnabled"])
-        XCTAssertEqual(
-            writable["schemaVersion"] as? Int,
-            ConfigSchemaPolicy.currentVersion
-        )
-    }
-
-    func testIncompatibleAndMalformedStateIsNeverRewritten() {
-        for version in [
-            ConfigSchemaPolicy.currentVersion + 1, "1", ConfigSchemaPolicy.currentVersion - 1,
-        ] as [Any] {
-            XCTAssertNil(ConfigSchemaPolicy.writable(["schemaVersion": version]))
-        }
-    }
 }
 
+/// What the Agent's launch does with `state.json`: the core's
+/// `bootstrap_state`, run on a file in a temporary directory.
 final class PersistedStateRecoveryPolicyTests: XCTestCase {
-    func testMissingStateCreatesDefaults() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(for: .missing),
-            .createDefaults
-        )
+    func testMissingStateCreatesDefaults() throws {
+        XCTAssertEqual(try bootstrap(nil), .createDefaults)
     }
 
-    func testUnreadableStateIsLeftUntouched() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(
-                for: .ioFailure("permission denied")
-            ),
-            .refuseUnreadable(reason: "permission denied")
-        )
-    }
+    func testUnreadableStateIsLeftUntouched() throws {
+        let directory = try temporaryDirectory()
+        let stateFile = directory.appendingPathComponent("state.json")
+        try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: false)
 
-    func testSyntacticallyBrokenStateIsQuarantinedAndReplaced() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(for: .invalid("truncated JSON")),
-            .quarantineThenCreateDefaults(
-                quarantineName: "state.json.quarantine-0",
-                reason: "truncated JSON"
-            )
-        )
-    }
+        let decision = try PersistedStateRecoveryPolicy.bootstrap(stateFile: stateFile, timestamp: 0).get()
 
-    func testStructurallyInvalidStateIsQuarantinedUnderItsOwnRevision() {
-        let decision = PersistedStateRecoveryPolicy.decision(
-            for: .valid([
-                "configRevision": 7,
-                "dnsOverrides": ["not-a-dictionary"],
-            ])
-        )
-
-        guard
-            case .quarantineThenCreateDefaults(let quarantineName, _) = decision
-        else {
-            return XCTFail("expected quarantine, got \(decision)")
+        guard case .refuseUnreadable = decision else {
+            return XCTFail("expected refuseUnreadable, got \(decision)")
         }
-        XCTAssertEqual(quarantineName, "state.json.quarantine-7")
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stateFile.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
     }
 
-    func testQuarantineNamesNeverOverwriteAnEarlierQuarantine() {
-        let decision = PersistedStateRecoveryPolicy.decision(
-            for: .invalid("truncated JSON"),
+    func testSyntacticallyBrokenStateIsQuarantinedAndReplaced() throws {
+        XCTAssertEqual(try quarantineName(after: bootstrap(#"{"isEnabled": tr"#)), "state.json.quarantine-0")
+    }
+
+    func testStructurallyInvalidStateIsQuarantinedUnderItsOwnRevision() throws {
+        let decision = try bootstrap(#"{"configRevision": 7, "dnsOverrides": ["not-a-dictionary"]}"#)
+
+        XCTAssertEqual(try quarantineName(after: decision), "state.json.quarantine-7")
+    }
+
+    func testQuarantineNamesNeverOverwriteAnEarlierQuarantine() throws {
+        let decision = try bootstrap(
+            #"{"isEnabled": tr"#,
             existingNames: ["state.json.quarantine-0", "state.json.quarantine-0-2"]
         )
 
-        guard
-            case .quarantineThenCreateDefaults(let quarantineName, _) = decision
-        else {
-            return XCTFail("expected quarantine, got \(decision)")
+        XCTAssertEqual(try quarantineName(after: decision), "state.json.quarantine-0-3")
+    }
+
+    func testNewerSchemaIsPreservedInsteadOfQuarantined() throws {
+        let newer = ConfigSchemaPolicy.currentVersion + 1
+        XCTAssertEqual(
+            try bootstrap(#"{"schemaVersion": \#(newer), "dnsOverrides": ["not-a-dictionary"]}"#),
+            .refuseIncompatible(version: newer)
+        )
+    }
+
+    func testValidStateIsKeptWithOrWithoutTheVersion() throws {
+        XCTAssertEqual(
+            try bootstrap(#"{"schemaVersion": \#(ConfigSchemaPolicy.currentVersion), "isEnabled": true}"#),
+            .useExisting
+        )
+        XCTAssertEqual(try bootstrap(#"{"isEnabled": true}"#), .useExisting)
+    }
+
+    func testVersionBelowCurrentIsQuarantined() throws {
+        let decision = try bootstrap(
+            #"{"configRevision": 3, "schemaVersion": \#(ConfigSchemaPolicy.currentVersion - 1)}"#
+        )
+
+        XCTAssertEqual(try quarantineName(after: decision), "state.json.quarantine-3")
+    }
+
+    /// Runs the launch bootstrap on a `state.json` holding `contents`, or on
+    /// none, beside empty files named `existingNames`.
+    private func bootstrap(
+        _ contents: String?,
+        existingNames: [String] = []
+    ) throws -> PersistedStateRecovery {
+        let directory = try temporaryDirectory()
+        let stateFile = directory.appendingPathComponent("state.json")
+        if let contents {
+            try Data(contents.utf8).write(to: stateFile)
         }
-        XCTAssertEqual(quarantineName, "state.json.quarantine-0-3")
+        for name in existingNames {
+            try Data().write(to: directory.appendingPathComponent(name))
+        }
+        return try PersistedStateRecoveryPolicy.bootstrap(stateFile: stateFile, timestamp: 0).get()
     }
 
-    func testNewerSchemaIsPreservedInsteadOfQuarantined() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(
-                for: .valid([
-                    "schemaVersion": ConfigSchemaPolicy.currentVersion + 1,
-                    "dnsOverrides": ["not-a-dictionary"],
-                ])
-            ),
-            .refuseIncompatible(version: ConfigSchemaPolicy.currentVersion + 1)
-        )
+    private func quarantineName(after decision: PersistedStateRecovery) throws -> String {
+        guard case .quarantineThenCreateDefaults(let quarantineName, _) = decision else {
+            throw NSError(
+                domain: "PersistedStateRecoveryPolicyTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "expected quarantine, got \(decision)"])
+        }
+        return quarantineName
     }
 
-    func testValidStateIsKeptWithOrWithoutTheVersion() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(
-                for: .valid([
-                    "schemaVersion": ConfigSchemaPolicy.currentVersion,
-                    "isEnabled": true,
-                ])
-            ),
-            .useExisting
-        )
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(for: .valid(["isEnabled": true])),
-            .useExisting
-        )
-    }
-
-    func testVersionBelowCurrentIsQuarantined() {
-        XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(
-                for: .valid([
-                    "configRevision": 3,
-                    "schemaVersion": ConfigSchemaPolicy.currentVersion - 1,
-                ])
-            ),
-            .quarantineThenCreateDefaults(
-                quarantineName: "state.json.quarantine-3",
-                reason: "unreadable schemaVersion"
-            )
-        )
+    private func temporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macdns-recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
     }
 }

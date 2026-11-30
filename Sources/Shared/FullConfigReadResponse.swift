@@ -46,17 +46,6 @@ public struct FullConfigReadResponse: Codable, Equatable, Sendable {
         self.canonicalDocumentBase64 = canonicalDocumentBase64
     }
 
-    /// `nil` when `config` is not JSON-serializable.
-    public static func loaded(_ config: [String: Any]) -> FullConfigReadResponse? {
-        guard
-            FullConfigPayloadPolicy.isValidPayload(config),
-            let configJSON = try? JSONSerialization.data(withJSONObject: config)
-        else {
-            return nil
-        }
-        return FullConfigReadResponse(status: .loaded, configJSON: configJSON)
-    }
-
     public var config: [String: Any]? {
         guard status == .loaded, let configJSON else { return nil }
         return StateDocumentDecoder.object(from: configJSON)

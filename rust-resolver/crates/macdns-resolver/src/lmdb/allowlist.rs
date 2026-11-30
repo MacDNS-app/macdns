@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 use super::containment::{
-    open_trusted_blocklists_root, stat_at_nofollow, EntryKind, FileId, VerifiedDirChain,
-    VerifiedEnvIdentity,
+    stat_at_nofollow, EntryKind, FileId, VerifiedDirChain, VerifiedEnvIdentity,
 };
 use super::{BlocklistError, DomainName, Result};
 use heed::types::{Bytes, Unit};
 use heed::{CommitOrAbort, Database, EnvOpenOptions};
 use std::ffi::OsStr;
-use std::path::{Component, Path};
+use std::path::Path;
 
 /// Allowed domains. The allowlist takes precedence over every blocklist.
 pub struct AllowlistDb {
@@ -18,22 +17,6 @@ pub struct AllowlistDb {
 }
 
 impl AllowlistDb {
-    /// [`AllowlistDb::open_verified`] with the parent of `path` as the
-    /// trusted root, created when missing.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        let (Some(parent), Some(Component::Normal(env_name))) =
-            (path.parent(), path.components().next_back())
-        else {
-            return Err(BlocklistError::Containment(format!(
-                "allowlist path {} must end in a plain name",
-                path.display()
-            )));
-        };
-        let root = open_trusted_blocklists_root(parent, true)?;
-        Self::open_verified(&root, env_name).map(|(db, _)| db)
-    }
-
     /// Opens or creates the env directory `env_name` inside `root` and returns
     /// it with the identity it was opened at.
     ///
@@ -90,15 +73,6 @@ impl AllowlistDb {
         Ok((Self { env, db }, identity))
     }
 
-    #[cfg(test)]
-    pub fn add_domain(&self, domain: &DomainName) -> Result<()> {
-        let mut wtxn = self.env.write_txn()?;
-        let key = domain.as_key_bytes();
-        self.db.put(&mut wtxn, &key, &())?;
-        wtxn.commit()?;
-        Ok(())
-    }
-
     /// Replace the entire allowlist in a single write transaction.
     ///
     /// Either every domain is committed or the previous contents remain
@@ -110,13 +84,6 @@ impl AllowlistDb {
             let key = domain.as_key_bytes();
             self.db.put(&mut wtxn, &key, &())?;
         }
-        wtxn.commit()?;
-        Ok(())
-    }
-
-    pub fn clear(&self) -> Result<()> {
-        let mut wtxn = self.env.write_txn()?;
-        self.db.clear(&mut wtxn)?;
         wtxn.commit()?;
         Ok(())
     }
@@ -148,13 +115,6 @@ impl AllowlistDb {
         Ok(None)
     }
 
-    /// Exact match only, without the parent walk.
-    pub fn contains(&self, domain: &DomainName) -> Result<bool> {
-        let rtxn = self.env.read_txn()?;
-        let key = domain.as_key_bytes();
-        Ok(self.db.get(&rtxn, &key)?.is_some())
-    }
-
     pub fn list_domains(&self) -> Result<Vec<String>> {
         let rtxn = self.env.read_txn()?;
         let mut domains = Vec::new();
@@ -169,16 +129,6 @@ impl AllowlistDb {
         }
 
         Ok(domains)
-    }
-
-    pub fn is_empty(&self) -> Result<bool> {
-        let rtxn = self.env.read_txn()?;
-        Ok(self.db.len(&rtxn)? == 0)
-    }
-
-    pub fn count(&self) -> Result<u64> {
-        let rtxn = self.env.read_txn()?;
-        Ok(self.db.len(&rtxn)?)
     }
 }
 
@@ -199,83 +149,59 @@ fn existing_regular(dir: &VerifiedDirChain, name: &str) -> Result<Option<FileId>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lmdb::containment::open_trusted_blocklists_root;
     use tempfile::TempDir;
+
+    /// The allowlist env as production opens it: `allowlist.db` inside the
+    /// trusted `blocklists/` root.
+    fn open(temp: &TempDir) -> AllowlistDb {
+        let root = open_trusted_blocklists_root(&temp.path().join("blocklists"), true).unwrap();
+        AllowlistDb::open_verified(&root, OsStr::new("allowlist.db"))
+            .unwrap()
+            .0
+    }
+
+    fn names(domains: &[&str]) -> Vec<DomainName> {
+        domains
+            .iter()
+            .map(|domain| DomainName::new(domain).unwrap())
+            .collect()
+    }
+
+    fn sorted_domains(db: &AllowlistDb) -> Vec<String> {
+        let mut domains = db.list_domains().unwrap();
+        domains.sort();
+        domains
+    }
 
     #[test]
     fn replace_domains_commits_full_set_atomically() {
         let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
+        let db = open(&temp);
+        db.replace_domains(&names(&["stale.example"])).unwrap();
 
-        db.add_domain(&DomainName::new("stale.example").unwrap())
+        db.replace_domains(&names(&["first.example", "second.example"]))
             .unwrap();
 
-        let replacement = vec![
-            DomainName::new("first.example").unwrap(),
-            DomainName::new("second.example").unwrap(),
-        ];
-        db.replace_domains(&replacement).unwrap();
-
-        assert!(!db
-            .contains(&DomainName::new("stale.example").unwrap())
-            .unwrap());
-        assert!(db
-            .contains(&DomainName::new("first.example").unwrap())
-            .unwrap());
-        assert!(db
-            .contains(&DomainName::new("second.example").unwrap())
-            .unwrap());
-        assert_eq!(db.count().unwrap(), 2);
+        assert_eq!(sorted_domains(&db), ["first.example", "second.example"]);
     }
 
     #[test]
     fn replace_domains_with_empty_set_clears_allowlist() {
         let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
+        let db = open(&temp);
+        db.replace_domains(&names(&["stale.example"])).unwrap();
 
-        db.add_domain(&DomainName::new("stale.example").unwrap())
-            .unwrap();
         db.replace_domains(&[]).unwrap();
 
-        assert!(db.is_empty().unwrap());
-    }
-
-    #[test]
-    fn test_add_and_contains() {
-        let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        let domain = DomainName::new("example.com").unwrap();
-
-        assert!(!db.contains(&domain).unwrap());
-
-        db.add_domain(&domain).unwrap();
-
-        assert!(db.contains(&domain).unwrap());
-    }
-
-    #[test]
-    fn test_clear() {
-        let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        db.add_domain(&DomainName::new("example.com").unwrap())
-            .unwrap();
-        db.add_domain(&DomainName::new("example.org").unwrap())
-            .unwrap();
-
-        assert_eq!(db.count().unwrap(), 2);
-
-        db.clear().unwrap();
-        assert_eq!(db.count().unwrap(), 0);
+        assert!(db.list_domains().unwrap().is_empty());
     }
 
     #[test]
     fn test_parent_domain_allow() {
         let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        db.add_domain(&DomainName::new("example.com").unwrap())
-            .unwrap();
+        let db = open(&temp);
+        db.replace_domains(&names(&["example.com"])).unwrap();
 
         let child = DomainName::new("www.example.com").unwrap();
         assert!(db.check_with_parents(&child).unwrap().is_some());
@@ -287,11 +213,8 @@ mod tests {
     #[test]
     fn test_single_label_allow_matches_exact_name_only() {
         let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        db.add_domain(&DomainName::new("intranet").unwrap())
-            .unwrap();
-        db.add_domain(&DomainName::new("com").unwrap()).unwrap();
+        let db = open(&temp);
+        db.replace_domains(&names(&["intranet", "com"])).unwrap();
 
         let intranet = DomainName::new("intranet").unwrap();
         assert_eq!(
@@ -309,29 +232,10 @@ mod tests {
     #[test]
     fn test_list_domains() {
         let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        db.add_domain(&DomainName::new("example.com").unwrap())
-            .unwrap();
-        db.add_domain(&DomainName::new("example.org").unwrap())
+        let db = open(&temp);
+        db.replace_domains(&names(&["example.com", "example.org"]))
             .unwrap();
 
-        let domains = db.list_domains().unwrap();
-        assert_eq!(domains.len(), 2);
-        assert!(domains.contains(&"example.com".to_string()));
-        assert!(domains.contains(&"example.org".to_string()));
-    }
-
-    #[test]
-    fn test_is_empty() {
-        let temp = TempDir::new().unwrap();
-        let db = AllowlistDb::open(temp.path()).unwrap();
-
-        assert!(db.is_empty().unwrap());
-
-        db.add_domain(&DomainName::new("example.com").unwrap())
-            .unwrap();
-
-        assert!(!db.is_empty().unwrap());
+        assert_eq!(sorted_domains(&db), ["example.com", "example.org"]);
     }
 }

@@ -32,11 +32,6 @@ extension DNSProxyHealthInputs {
 enum DNSProxyHealthDecision: Equatable {
     case intercept(sessionID: String)
     case bypass(ProxyInterceptionReason)
-
-    var shouldBypass: Bool {
-        if case .bypass = self { return true }
-        return false
-    }
 }
 
 /// Pure decision: interception requires an installed session, a ready resolver,

@@ -67,43 +67,6 @@
       ]
     },
     {
-      "name": "revision readback",
-      "steps": [
-        {
-          "meta": {
-            "op": "extract_persisted_revision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "revision": 9
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          }
-        }
-      ]
-    },
-    {
-      "name": "recovery decision",
-      "steps": [
-        {
-          "meta": {
-            "op": "recovery_decision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "decision": "refuse_incompatible",
-            "quarantine_name": null,
-            "reason": null,
-            "version": 2
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          }
-        }
-      ]
-    },
-    {
       "name": "bootstrap",
       "steps": [
         {

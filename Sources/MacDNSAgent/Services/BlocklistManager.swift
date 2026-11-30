@@ -5,12 +5,6 @@ import Foundation
 import Shared
 
 protocol BlocklistResolverBackend: AnyObject {
-    /// Seams for a backend without sessions. `settingsPath` is the
-    /// `state.json` the category selection is read from.
-    func configureBlocklist(settingsPath: String) -> Bool
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult
-    func reloadBlocklist() -> Bool
-
     /// Whether the resolver runtime is up. Loading the category selection and
     /// reloading LMDB work while it is down. Downloading lists does not,
     /// because the refresh runs on the resolver's Tokio runtime.
@@ -38,46 +32,6 @@ protocol BlocklistResolverBackend: AnyObject {
     func coreAdmissionSession(_ session: UInt64) -> UInt64?
 }
 
-extension BlocklistResolverBackend {
-    func isRunning() -> Bool { true }
-    func lifecycleState() -> ResolverLifecycleState {
-        isRunning() ? .serving : .stopped
-    }
-    /// A backend without sessions serves one fixed session while it runs, so
-    /// its state and generation stay the consistent pair
-    /// `BlocklistManager.admittedSession()` requires.
-    func currentSessionGeneration() -> UInt64 { isRunning() ? 1 : 0 }
-
-    func configureBlocklist(
-        stateFile: String,
-        blocklistsDir _: String?,
-        expectedSession _: UInt64
-    ) -> ResolverModule.SessionBlocklistApplyResult {
-        configureBlocklist(settingsPath: stateFile) ? .applied : .failed
-    }
-
-    func reloadBlocklist(
-        stateFile _: String?,
-        blocklistsDir _: String?,
-        expectedSession _: UInt64
-    ) -> ResolverModule.SessionBlocklistApplyResult {
-        reloadBlocklist() ? .applied : .failed
-    }
-
-    func forceBlocklistUpdateResult(
-        expectedSession _: UInt64
-    ) -> ResolverModule.SessionBlocklistUpdateResult {
-        switch forceBlocklistUpdateResult() {
-        case .changed: return .changed
-        case .unchanged: return .unchanged
-        case .loadedStale: return .loadedStale
-        case .failed: return .failed
-        }
-    }
-
-    func coreAdmissionSession(_: UInt64) -> UInt64? { nil }
-}
-
 extension ResolverModule: BlocklistResolverBackend {
     func coreAdmissionSession(_ session: UInt64) -> UInt64? { session }
 }
@@ -91,11 +45,6 @@ enum BlocklistSettingsMutation {
     case sessionRetired
     /// The transform declined, or the write was refused or failed.
     case notWritten
-
-    var previous: BlocklistSettings? {
-        if case .replaced(let previous) = self { return previous }
-        return nil
-    }
 }
 
 /// Persistence seam for blocklist settings. Every mutation is a read-modify-write
@@ -115,16 +64,6 @@ protocol BlocklistSettingsStore: AnyObject {
         lastUpdatedPolicy: StateFileStore.BlocklistLastUpdatedPolicy,
         _ transform: (BlocklistSettings) -> BlocklistSettings?
     ) -> BlocklistSettingsMutation
-}
-
-extension BlocklistSettingsStore {
-    /// Writes exactly what `transform` returns, `last_updated` included.
-    /// Returns the settings it replaced, or nil when nothing was written.
-    func mutate(
-        _ transform: (BlocklistSettings) -> BlocklistSettings?
-    ) -> BlocklistSettings? {
-        mutate(expectedSession: nil, lastUpdatedPolicy: .replace, transform).previous
-    }
 }
 
 /// Blocklist settings live only in the `blocklist` fragment of `state.json`,
@@ -596,29 +535,6 @@ final class BlocklistManager: @unchecked Sendable {
             AgentLogger.shared.error("Blocklist settings rolled back: the resolver could not reload them")
             _ = rollback(from: newSettings, to: oldSettings, expectedSession: expectedSession)
             completion(false)
-        }
-    }
-
-    @discardableResult
-    func rollback(to previousSettings: BlocklistSettings) -> Bool {
-        guard let sessionGeneration = admittedSession() else {
-            AgentLogger.shared.info("Blocklist rollback skipped: resolver session is draining or changing")
-            return false
-        }
-        switch store.mutate(
-            expectedSession: resolver.coreAdmissionSession(sessionGeneration),
-            lastUpdatedPolicy: .replace,
-            { _ in previousSettings }
-        ) {
-        case .replaced:
-            return reconfigureAfterRollback(expectedSession: sessionGeneration)
-        case .sessionRetired:
-            AgentLogger.shared.info(
-                "Blocklist rollback skipped: resolver session \(sessionGeneration) retired while it waited"
-            )
-            return false
-        case .notWritten:
-            return false
         }
     }
 

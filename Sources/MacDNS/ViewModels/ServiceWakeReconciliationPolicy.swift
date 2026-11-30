@@ -84,10 +84,6 @@ struct AgentRuntimeState: Equatable {
             proxyControlUnreachable: snapshot.proxyControlUnreachable
         )
     }
-
-    var providerIntercepting: Bool {
-        proxyInterceptionState == "intercepting"
-    }
 }
 
 /// Decides whether the running DNS Proxy provider is an outdated build still
@@ -258,10 +254,6 @@ struct ServiceWakeReconciliationPolicy {
             && !isStoppingDNS
     }
 
-    func agentRespondingUpdate(forXPCSucceeded succeeded: Bool) -> Bool? {
-        generationPolicy.agentRespondingUpdate(forXPCSucceeded: succeeded)
-    }
-
     var shouldEnableProxy: Bool {
         shouldApply
             && runtimeDNSDesired
@@ -284,10 +276,5 @@ struct ServiceWakeReconciliationPolicy {
             return authoritativeFilterEnabled ? .none : .enable
         }
         return authoritativeFilterEnabled ? .disable : .none
-    }
-
-    var resolverModeText: String {
-        RuntimeStatePresentationPolicy.presentation(for: runtimeState)
-            .resolverMode
     }
 }

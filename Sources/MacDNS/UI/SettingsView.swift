@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import AppKit
-import Shared
 import SwiftUI
 
 struct SettingsView: View {

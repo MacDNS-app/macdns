@@ -346,16 +346,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         return previous == pending ? .unchanged : .apply(pending)
     }
 
-    /// The settings to apply, `nil` when nothing changes or the core gives
-    /// no usable verdict. Kept for the frozen history tests until 1D.
-    static func historySettingsChange(
-        old: [String: Any],
-        new: [String: Any]
-    ) -> QueryHistorySettings? {
-        guard case .apply(let settings) = historySettingsOutcome(old: old, new: new) else { return nil }
-        return settings
-    }
-
     /// Replay current state.json overrides and forward zones into the Rust
     /// module. Called on start and whenever the module is running and state
     /// changes.
@@ -854,11 +844,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// waits, monitor teardown, maintenance stop, and final drain confirmation.
     /// Returns `true` only when teardown completes before `deadline` and the
     /// resolver is confirmed `Stopped (0)`.
-    @discardableResult
-    func shutdownServices(terminationBudget: TimeInterval = 15) -> Bool {
-        Self.shutdownServices(of: { self }, terminationBudget: terminationBudget)
-    }
-
+    ///
     /// Resolves the agent inside the termination budget, so a signal that
     /// arrives while `MacDNSAgent.shared` is still being constructed (for
     /// example blocked on `state.json.lock` in `bootstrapRequiredFiles()`)
@@ -997,16 +983,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// Replies `true` only when the resolver is confirmed stopped. The reply
     /// reports resolver teardown. The DNS Proxy extension has no
     /// acknowledgement channel and is never implied by this result.
-    func stopResolver(withReply reply: @escaping (Bool) -> Void) {
-        reply(stopAllServices(force: false))
-    }
-
     func stopResolverForce(force: Bool, withReply reply: @escaping (Bool) -> Void) {
         reply(stopAllServices(force: force))
-    }
-
-    func isServicesRunning(withReply reply: @escaping (Bool) -> Void) {
-        reply(ResolverModule.shared.isRunning())
     }
 
     func getRuntimeState(withReply reply: @escaping (Data?) -> Void) {
@@ -1125,41 +1103,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
     }
 
-    /// Classifies a document Foundation already decoded, the way
-    /// `loadFullConfigForMutation` does. Such a document carries no exact
-    /// numbers, so the answer has no exact metadata either.
-    static func fullConfigReadResponse(
-        for load: StateFileLoadResult,
-        dylib: CoreDylib = .shared
-    ) -> FullConfigReadResponse {
-        let config: [String: Any]
-        switch load {
-        case .missing:
-            config = FullConfigNormalizationPolicy.defaults()
-        case .valid(let state):
-            if case .incompatible = ConfigSchemaPolicy.compatibility(of: state) {
-                return FullConfigReadResponse(status: .incompatibleSchema)
-            }
-            switch FullConfigNormalizationPolicy.normalization(state, dylib: dylib) {
-            case .success(let normalized):
-                config = normalized
-            case .failure(.rejected):
-                return FullConfigReadResponse(status: .invalid)
-            case .failure(.unavailable):
-                // The file may be valid. The App waits and retries, as for
-                // a file it cannot read, instead of showing it as invalid.
-                return FullConfigReadResponse(status: .ioFailure)
-            }
-        case .invalid:
-            return FullConfigReadResponse(status: .invalid)
-        case .ioFailure:
-            return FullConfigReadResponse(status: .ioFailure)
-        }
-        return FullConfigReadResponse.loaded(
-            BlocklistSettingsTransactionPolicy.configWithoutSettings(config)
-        ) ?? FullConfigReadResponse(status: .invalid)
-    }
-
     func saveFullConfig(config: [String: Any], withReply reply: @escaping (Data?) -> Void) {
         configSaveQueue.async { [weak self] in
             guard let self = self else {
@@ -1197,7 +1140,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// classified against the persisted revision.
     ///
     /// A payload `JSONSerialization` cannot encode raises an Objective-C
-    /// `NSInvalidArgumentException` inside `writeFullConfigAtomically` that no
+    /// `NSInvalidArgumentException` inside the save that no
     /// Swift `catch` can intercept, killing the agent with SIGABRT. A policy the
     /// resolver would refuse commits permanently while the resolver is stopped,
     /// because the runtime apply that would have rejected it is skipped.
@@ -1239,17 +1182,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             return .rejected(reason: reason)
         case .unavailable(let reason):
             return .unavailable(reason: "DNS policy not validated: \(reason)")
-        }
-    }
-
-    /// Checks that need the merged document: a payload that sends only some of
-    /// the history keys is judged together with the persisted ones.
-    static func normalizedConfigRejection(for fullConfig: [String: Any]) -> String? {
-        do {
-            _ = try QueryHistorySettings(config: fullConfig)
-            return nil
-        } catch {
-            return error.localizedDescription
         }
     }
 
@@ -1348,7 +1280,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             }
         }
         return Self.performFullConfigTransaction(
-            classification: .accept(nextRevision: nextRevision),
+            nextRevision: nextRevision,
             persistedRevision: persistedRevision,
             oldConfig: oldConfig,
             fullConfig: fullConfig,
@@ -1405,7 +1337,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         /// Restores `state.json`, the allowlist and, while the resolver runs,
         /// its options and the previous policy snapshot. `nil` when the core
         /// rejected the persisted policy, which leaves nothing to republish.
-        let rollback: (_ config: [String: Any], _ previousPolicy: Data?) -> Bool
+        let rollback: (_ previousPolicy: Data?) -> Bool
         let didCommit: () -> Void
     }
 
@@ -1415,7 +1347,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     }
 
     static func performFullConfigTransaction(
-        classification: ConfigSaveRequestClassification,
+        nextRevision transactionRevision: ConfigRevision,
         persistedRevision: ConfigRevision,
         oldConfig: [String: Any],
         fullConfig: [String: Any],
@@ -1426,26 +1358,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         applyZonesAndOverrides: (Data) -> Bool,
         reloadBlocklist: () -> Bool
     ) -> FullConfigSaveResponse {
-        let transactionRevision: ConfigRevision
         var acceptedConfig = fullConfig
-        switch classification {
-        case .idempotentSuccess:
-            return FullConfigSaveResponse(
-                status: .alreadyCommitted,
-                authoritativeRevision: persistedRevision
-            )
-        case .conflict:
-            AgentLogger.shared.warning(
-                "Configuration save rejected: expected revision \(ConfigRevisionPolicy.revision(from: fullConfig)), current \(persistedRevision)"
-            )
-            return FullConfigSaveResponse(
-                status: .conflict,
-                authoritativeRevision: persistedRevision
-            )
-        case .accept(let nextRevision):
-            transactionRevision = nextRevision
-            acceptedConfig["configRevision"] = nextRevision
-        }
+        acceptedConfig["configRevision"] = transactionRevision
 
         let context: FullConfigTransactionContext
         switch prepareAccepted(acceptedConfig) {
@@ -1497,17 +1411,13 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             return refusedWithoutWrite
         }
 
-        let rollbackConfig = AgentConfigRevisionPolicy.rollbackConfig(
-            restoring: oldConfig,
-            consumedRevision: transactionRevision
-        )
         var rollbackResult: Bool?
 
         func rollbackOnce() -> Bool {
             if let rollbackResult {
                 return rollbackResult
             }
-            let result = context.rollback(rollbackConfig, previousPolicy)
+            let result = context.rollback(previousPolicy)
             rollbackResult = result
             return result
         }
@@ -1670,9 +1580,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     }
                     return true
                 },
-                rollback: { rollbackConfig, previousPolicy in
+                rollback: { previousPolicy in
                     self.rollbackFullConfig(
-                        rollbackConfig: rollbackConfig,
                         transactionID: transactionID,
                         previousPolicy: previousPolicy,
                         previousAllowlist: previousAllowlist,
@@ -1812,7 +1721,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
 
     @discardableResult
     private func rollbackFullConfig(
-        rollbackConfig: [String: Any],
         transactionID: String,
         previousPolicy: Data?,
         previousAllowlist: AgentAllowlistConfigClassification,
@@ -2077,9 +1985,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// which it logs. Serialized with saves on `configSaveQueue`.
     func syncAllowlistToLMDB() {
         configSaveQueue.sync {
-            if ResolverModule.shared.syncAllowlistFromState(stateFile) {
-                environment.allowlistManager.invalidateCache()
-            }
+            _ = ResolverModule.shared.syncAllowlistFromState(stateFile)
         }
     }
 
@@ -3422,45 +3328,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         reply("\(statusString)|\(modeString)")
     }
 
-    func getResolverMode(withReply reply: @escaping (String) -> Void) {
-        let isResolverRunning = ResolverModule.shared.isRunning()
-        let (isCaptivePortalBypass, forwarding) = lifecycleLock.withLock {
-            (captivePortalBypassEnabled, isInForwardingMode)
-        }
-
-        let mode: String
-        if isCaptivePortalBypass {
-            mode = "Bypass (Captive Portal)"
-        } else if forwarding {
-            mode = "Forwarding (Network Compatibility)"
-        } else if isResolverRunning {
-            mode = "Normal (via local DNS)"
-        } else {
-            mode = "Bypass (local DNS stopped)"
-        }
-        reply(mode)
-    }
-
-    func recheckCaptivePortal(withReply reply: @escaping (Bool) -> Void) {
-        guard
-            let callbackLifecycleGeneration = lifecycleLock.withLock({
-                acceptsNetworkCallbacks ? lifecycleGeneration : nil
-            })
-        else {
-            reply(false)
-            return
-        }
-        guard environment.networkAndWakeMonitor.isConnected else {
-            reply(false)
-            return
-        }
-        enqueueCaptivePortalRecheck(
-            trigger: .manual,
-            callbackLifecycleGeneration: callbackLifecycleGeneration
-        )
-        reply(true)
-    }
-
     /// Records the user's approval for a full bypass on the currently attached
     /// network. The approval only permits the transition. The detector still has
     /// to suspect a portal for it to be used, and it dies with the window, the
@@ -3547,7 +3414,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     // MARK: - Cache Management
 
     /// The user-facing flush resets everything one resolver session holds:
-    /// answers, the cache dump, provider connections and forward/stub
+    /// answers, the cache dump, provider connections and forward-zone
     /// resolvers. `flushCache()` waits out a restart in progress and does all
     /// of it on the session that restart brings up, so the reply never
     /// precedes the eviction. It is a single call on purpose: following it
@@ -3594,13 +3461,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
     }
 
-    func deactivateLicense(withReply reply: @escaping (Bool) -> Void) {
-        Task {
-            let success = await environment.licenseAdmission.deactivateLicense()
-            reply(success)
-        }
-    }
-
     func validateLicense(withReply reply: @escaping (Data?) -> Void) {
         Task {
             let info = await environment.licenseAdmission.validateLicense()
@@ -3618,23 +3478,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
         Task {
             let info = await UpdateChecker.shared.getCachedUpdateInfo()
-            let data = try? JSONEncoder().encode(info)
-            reply(data)
-        }
-    }
-
-    func checkForUpdatesNow(withReply reply: @escaping (Data?) -> Void) {
-        guard environment.updateCheckerEnabled else {
-            reply(nil)
-            return
-        }
-        Task {
-            // Agent-originated network start, so it waits for network-ready like
-            // every other one. No system notification, because the user is
-            // already in the App.
-            let info = await NetworkReadyWorkGate.shared.run {
-                await UpdateChecker.shared.checkForUpdates(notifyApp: false)
-            }
             let data = try? JSONEncoder().encode(info)
             reply(data)
         }
@@ -3874,29 +3717,6 @@ enum FullConfigNormalizationPolicy {
             let reason = (data["reason"] as? String).map { ": \($0)" } ?? ""
             return .failure(.unavailable(reason: "\(op) gave no verdict\(reason)"))
         }
-    }
-}
-
-/// Field precedence for a configuration mutation: what the caller sent, then
-/// what is already persisted, then the shipped defaults.
-///
-/// Starting from defaults would turn every field a caller omitted into a silent
-/// reset, and would drop top-level fields written by a newer build, so a
-/// downgrade-then-upgrade round trip would lose them permanently.
-enum FullConfigMutationMergePolicy {
-    static func merged(
-        candidate: [String: Any],
-        persisted: [String: Any],
-        defaults: [String: Any]
-    ) -> [String: Any] {
-        var merged = persisted
-        for (key, value) in candidate {
-            merged[key] = value
-        }
-        for (key, value) in defaults where merged[key] == nil {
-            merged[key] = value
-        }
-        return merged
     }
 }
 

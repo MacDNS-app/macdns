@@ -177,23 +177,6 @@ impl HttpDownloader {
         write_file_atomic_under_dir(&base, OsStr::new(METADATA_FILE), json.as_bytes())
     }
 
-    #[cfg(test)]
-    pub fn load_metadata(&self, db_path: &Path) -> Result<Option<FileMetadata>> {
-        match super::paths::open_base_parent(db_path, false) {
-            Ok((dir, base_name)) => Ok(self.load_metadata_in(&dir, &base_name)),
-            Err(BlocklistError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn save_metadata(&self, db_path: &Path, metadata: &FileMetadata) -> Result<()> {
-        let (dir, base_name) = super::paths::open_base_parent(db_path, true)?;
-        self.save_metadata_in(&dir, &base_name, metadata)
-    }
-
     /// Async download with ETag cache. Callers must `.await` this on the
     /// ambient Tokio runtime.
     ///
@@ -321,10 +304,10 @@ mod tests {
         )
         .unwrap();
 
-        let downloader = HttpDownloader::new().unwrap();
-        let metadata = downloader
-            .load_metadata(&db_path)
+        let (dir, base_name) = super::super::containment::test_support::base_parent(&db_path);
+        let metadata = HttpDownloader::new()
             .unwrap()
+            .load_metadata_in(&dir, &base_name)
             .expect("legacy .info must still parse");
 
         assert_eq!(metadata.sha256.as_deref(), Some("deadbeef"));

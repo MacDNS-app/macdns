@@ -984,10 +984,6 @@ impl LatencyWindow {
         (sum / s.len() as u128) as u64
     }
 
-    pub fn len(&self) -> usize {
-        self.samples.lock().map(|s| s.len()).unwrap_or(0)
-    }
-
     pub fn is_empty(&self) -> bool {
         self.samples.lock().map(|s| s.is_empty()).unwrap_or(true)
     }
@@ -1037,10 +1033,6 @@ impl Provider {
             .map(|c| c.latency.mean_or_zero())
             .min()
             .unwrap_or(0)
-    }
-
-    pub fn latency_sample_count(&self) -> usize {
-        self.conns.iter().map(|c| c.latency.len()).sum()
     }
 
     /// Records a success only if the slot is still at the generation the
@@ -1290,10 +1282,6 @@ impl Provider {
             many => many[rng().random_range(0..many.len())],
         };
         Some((idx, best_us, min_inflight))
-    }
-
-    pub fn conn_count(&self) -> usize {
-        self.conns.len()
     }
 
     /// One loop per provider, started by `ProviderPool::spawn_keepalive` and
@@ -2467,12 +2455,6 @@ impl ProviderPool {
         &self.providers
     }
 
-    pub fn sorted_by_latency(&self) -> Vec<Arc<Provider>> {
-        let mut v = self.providers.clone();
-        v.sort_by_key(|p| p.latency_us());
-        v
-    }
-
     pub fn provider_ids_canonical_order(&self) -> Vec<DoHProviderId> {
         self.providers.iter().map(|p| p.id).collect()
     }
@@ -2726,15 +2708,25 @@ mod tests {
         }};
     }
 
+    fn window_len(window: &LatencyWindow) -> usize {
+        window.samples.lock().unwrap().len()
+    }
+
+    fn sorted_by_latency(pool: &ProviderPool) -> Vec<Arc<Provider>> {
+        let mut providers = pool.all().to_vec();
+        providers.sort_by_key(|p| p.latency_us());
+        providers
+    }
+
     #[test]
     fn cold_start_has_no_latency_bias() {
         let _guard = ConfigGuard::default();
         let pool = ProviderPool::new();
         for p in pool.all() {
             assert_eq!(p.latency_us(), 0);
-            assert_eq!(p.latency_sample_count(), 0);
+            assert!(p.conns.iter().all(|c| c.latency.is_empty()));
         }
-        let sorted = pool.sorted_by_latency();
+        let sorted = sorted_by_latency(&pool);
         assert_eq!(sorted[0].name, "Cloudflare");
         assert_eq!(sorted[1].name, "Google");
         assert_eq!(sorted[2].name, "Quad9");
@@ -2793,7 +2785,7 @@ mod tests {
                 record_success_now!(p, 0, us);
             }
         }
-        let sorted = pool.sorted_by_latency();
+        let sorted = sorted_by_latency(&pool);
         assert_eq!(sorted[0].name, "Quad9");
         assert_eq!(sorted[1].name, "Cloudflare");
         assert_eq!(sorted[2].name, "Google");
@@ -2805,7 +2797,7 @@ mod tests {
         for i in 0..(LATENCY_WINDOW_SIZE + 5) {
             w.push(i as u64 * 1_000);
         }
-        assert_eq!(w.len(), LATENCY_WINDOW_SIZE);
+        assert_eq!(window_len(&w), LATENCY_WINDOW_SIZE);
         let baseline_sum: u64 = (0..LATENCY_WINDOW_SIZE as u64).map(|v| v * 1_000).sum();
         let baseline_mean = baseline_sum / LATENCY_WINDOW_SIZE as u64;
         assert!(
@@ -2818,7 +2810,7 @@ mod tests {
     fn empty_window_reports_zero() {
         let w = LatencyWindow::new();
         assert_eq!(w.mean_or_zero(), 0);
-        assert_eq!(w.len(), 0);
+        assert_eq!(window_len(&w), 0);
     }
 
     #[test]
@@ -2905,7 +2897,7 @@ mod tests {
         let pool = ProviderPool::new();
         for p in pool.all() {
             assert_eq!(
-                p.conn_count(),
+                p.conns.len(),
                 CONNS_PER_ENDPOINT * 4,
                 "provider {} must ship {} × 4 conns",
                 p.name,
@@ -3470,7 +3462,7 @@ mod tests {
         force_all_ready(&p);
         // Equal inflight, so the fastest sample (conn 5) decides.
         for _ in 0..5 {
-            for i in 0..p.conn_count() {
+            for i in 0..p.conns.len() {
                 let us = if i == 5 { 5_000 } else { 50_000 };
                 record_success_now!(p, i, us);
             }
@@ -3493,7 +3485,7 @@ mod tests {
         assert_eq!(p.conns[0].state(), ConnState::Warming);
         record_success_now!(p, 0, 12_345);
         assert_eq!(p.conns[0].state(), ConnState::Ready);
-        assert_eq!(p.conns[0].latency.len(), 1);
+        assert_eq!(window_len(&p.conns[0].latency), 1);
     }
 
     #[test]
@@ -3511,10 +3503,10 @@ mod tests {
         assert_eq!(p.conns[0].rebuild_if(stale_gen), RebuildOutcome::Rebuilt);
         pool.family_gates
             .record_failure_at(target.provider_id, family, target.ip, now_secs());
-        let len_before = p.conns[0].latency.len();
+        let len_before = window_len(&p.conns[0].latency);
         p.record_success(0, 12_345, stale_gen);
         assert!(
-            p.conns[0].latency.is_empty() && p.conns[0].latency.len() == len_before,
+            p.conns[0].latency.is_empty() && window_len(&p.conns[0].latency) == len_before,
             "stale-gen success must NOT push latency",
         );
         assert_eq!(
@@ -3903,7 +3895,7 @@ mod tests {
         let p = pool.all()[0].clone();
         force_all_ready(&p);
 
-        for i in 0..p.conn_count() {
+        for i in 0..p.conns.len() {
             let us = if i == 0 { 1_000 } else { 50_000 };
             record_success_now!(p, i, us);
         }
@@ -4008,7 +4000,7 @@ mod tests {
             .position(|c| c.family() == AddressFamily::V6)
             .unwrap();
         for _ in 0..5 {
-            for i in 0..p.conn_count() {
+            for i in 0..p.conns.len() {
                 let us = if i == v6_idx { 5_000 } else { 50_000 };
                 record_success_now!(p, i, us);
             }
@@ -4036,7 +4028,7 @@ mod tests {
             .position(|c| c.family() != p.conns[primary_idx].family())
             .unwrap();
 
-        for i in 0..p.conn_count() {
+        for i in 0..p.conns.len() {
             let us = if i == cooling_idx { 1_000 } else { 50_000 };
             record_success_now!(p, i, us);
         }
@@ -4063,7 +4055,7 @@ mod tests {
         let penalty_us = PROVIDER_TIMEOUT.as_micros() as u64;
         // Every v6 conn slow, every v4 conn except primary 0 fast.
         for _ in 0..LATENCY_WINDOW_SIZE {
-            for i in 0..p.conn_count() {
+            for i in 0..p.conns.len() {
                 let us = match p.conns[i].family() {
                     AddressFamily::V4 if i == 0 => 5_000,
                     AddressFamily::V4 => 10_000,
@@ -4233,7 +4225,7 @@ mod tests {
         let p = pool.all()[0].clone();
         record_success_now!(p, 0, 25_000);
         record_success_now!(p, 0, 35_000);
-        assert_eq!(p.conns[0].latency.len(), 2);
+        assert_eq!(window_len(&p.conns[0].latency), 2);
         for conn in p.conns.iter().skip(1) {
             assert!(conn.latency.is_empty());
         }

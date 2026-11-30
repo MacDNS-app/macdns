@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DNSPolicySemanticPolicy.canonicalName (override_owner, forward_zone) and targetNameRejection (rdata_target).",
+    "Swift: DNSPolicySemanticPolicy.canonicalName (override_owner, forward_zone). rdata_target has no production Swift caller (characterization tests only).",
     "Includes every owner and target vector of Tests/Fixtures/domain-name-conformance.json; its 5 approved divergent vectors carry `approved`.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],

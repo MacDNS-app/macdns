@@ -362,8 +362,6 @@ pub type StampOutcome = MutateOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MutateRefusal {
-    /// The fragment sent is not in the grammar of the module docs.
-    InvalidFragment(String),
     /// A timestamp that is not a finite number.
     InvalidTimestamp,
     /// The stamp has no usable fragment to stamp: the file holds none, a
@@ -382,7 +380,7 @@ pub enum MutateRefusal {
 impl MutateRefusal {
     fn status(&self) -> &'static str {
         match self {
-            Self::InvalidFragment(_) | Self::InvalidTimestamp => "invalid_argument",
+            Self::InvalidTimestamp => "invalid_argument",
             Self::NoUsableFragment => "no_usable_fragment",
             Self::InvalidState(_) => "invalid_state",
             Self::IncompatibleSchema => "incompatible_schema",
@@ -395,8 +393,7 @@ impl MutateRefusal {
 
     fn reason(&self) -> Option<&str> {
         match self {
-            Self::InvalidFragment(reason)
-            | Self::InvalidState(reason)
+            Self::InvalidState(reason)
             | Self::FileTooLarge(reason)
             | Self::BlocklistTooLarge(reason)
             | Self::Io(reason) => Some(reason),
@@ -420,33 +417,6 @@ impl From<Refusal> for MutateRefusal {
             Refusal::Conflict => Self::InvalidState("revision conflict".to_owned()),
         }
     }
-}
-
-/// An Agent edit: `fragment` replaces the persisted `blocklist`, with the
-/// `last_updated` `policy` names, and the revision moves on by one. A file
-/// that already holds the result is left alone. A missing `state.json` gets
-/// one holding only the fragment, a missing directory is never created.
-/// `timestamp` is the `timestamp` the file is stamped with.
-pub fn mutate(
-    state_path: &Path,
-    fragment: &RawJsonValue,
-    policy: LastUpdatedPolicy,
-    timestamp: f64,
-) -> MutateOutcome {
-    let Some(timestamp) = finite_number(timestamp) else {
-        return MutateOutcome::Refused(MutateRefusal::InvalidTimestamp);
-    };
-    if decode_fragment(fragment).is_none() {
-        return MutateOutcome::Refused(MutateRefusal::InvalidFragment(
-            "the fragment is not blocklist settings".to_owned(),
-        ));
-    }
-    write_fragment(
-        state_path,
-        Some(fragment),
-        LastUpdated::Policy(policy),
-        &timestamp,
-    )
 }
 
 /// The completion of a refresh: `last_updated = cf_time` on the persisted

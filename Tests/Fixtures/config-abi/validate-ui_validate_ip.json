@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DomainValidator.validateIPv4 (ipv4), validateIPv6 (ipv6) and validateIP (forward_target).",
+    "Swift: DomainValidator.validateIP (forward_target). ipv4 and ipv6 have no production Swift caller (characterization tests only).",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "ui_validate_ip",

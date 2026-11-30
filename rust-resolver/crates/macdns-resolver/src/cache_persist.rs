@@ -49,25 +49,6 @@ struct Snapshot {
     entries: Vec<SerializedEntry>,
 }
 
-/// Serializes the live cache to `path`. Iterates the moka cache, skips
-/// already-expired entries (nothing to restore from them), and writes the
-/// postcard payload to a temp file before `rename`-ing over `path` so a
-/// crash mid-write never leaves a truncated dump. Returns the number of
-/// entries written, which callers log to show whether the snapshot preserves
-/// data between restarts.
-pub async fn snapshot_to_path(cache: &DnsCache, path: &Path) -> std::io::Result<usize> {
-    cache.flush_pending().await;
-    snapshot_to_path_sync(cache, path)
-}
-
-pub(crate) fn snapshot_to_path_sync(cache: &DnsCache, path: &Path) -> std::io::Result<usize> {
-    snapshot_to_path_sync_guarded(cache, path, "dump.tmp", |tmp, target| {
-        std::fs::rename(tmp, target)?;
-        Ok(true)
-    })
-    .map(|n| n.unwrap_or(0))
-}
-
 /// Serializes the cache into a unique temp file and hands publication to the
 /// caller.
 ///
@@ -369,6 +350,17 @@ pub fn remove_dump(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The snapshot as `dns_snapshot_cache` writes it, published with a
+    /// plain rename instead of the session's epoch check.
+    async fn snapshot_to_path(cache: &DnsCache, path: &Path) -> std::io::Result<usize> {
+        cache.flush_pending().await;
+        snapshot_to_path_sync_guarded(cache, path, "dump.tmp", |tmp, target| {
+            std::fs::rename(tmp, target)?;
+            Ok(true)
+        })
+        .map(|n| n.unwrap_or(0))
+    }
     use hickory_proto::rr::{Name, RData, Record, RecordType};
     use std::path::Path;
     use std::str::FromStr;

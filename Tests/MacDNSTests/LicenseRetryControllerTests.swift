@@ -16,8 +16,14 @@ final class LicenseRetryControllerTests: XCTestCase {
         await controller.waitForCompletion()
 
         XCTAssertEqual(attempts.value, 50)
-        let isArmed = await controller.isArmed
-        XCTAssertFalse(isArmed)
+
+        // The finished loop is disarmed: the next failure starts a new one.
+        await controller.arm {
+            _ = attempts.increment()
+            return true
+        }
+        await controller.waitForCompletion()
+        XCTAssertEqual(attempts.value, 51)
     }
 
     /// A failed attempt that did not ask for another retry reached a verdict,

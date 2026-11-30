@@ -39,7 +39,7 @@ impl LocalZones {
     }
 
     /// Walks the domain upward through the captive-protected built-in
-    /// subset only. Called after explicit user forward/stub routes but before
+    /// subset only. Called after explicit user forward routes but before
     /// blanket captive forwarding. `.onion` and RFC 1918 reverses never
     /// legitimately resolve through a hotspot, so handing them to the portal
     /// resolver would leak private names for no compatibility gain.
@@ -49,7 +49,7 @@ impl LocalZones {
 
     /// Walks the domain upward through the full built-in special-use
     /// table (protected subset included). Called as a last-resort policy
-    /// after forward/stub and captive resolution so user routing and portal
+    /// after forward and captive resolution so user routing and portal
     /// compatibility for the same suffix take precedence. When nothing else
     /// handled the query, the built-in zone answers it and the public hedge
     /// never sees the name.
@@ -172,7 +172,7 @@ fn seed_built_in_zones(protected: &mut HashSet<String>, yielding: &mut HashSet<S
     ];
     const ZONES: &[&str] = &[
         // Special-use names (excluding `localhost`, see above). They stay
-        // behind user forward/stub/captive routes in the pipeline.
+        // behind user forward/captive routes in the pipeline.
         "invalid",
         "test",
         "local",

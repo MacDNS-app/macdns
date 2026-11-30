@@ -323,10 +323,6 @@ impl CachedEntry {
             .store(cache_clock_secs(), Ordering::Relaxed);
     }
 
-    pub fn last_used_age_secs(&self) -> u64 {
-        cache_clock_secs().saturating_sub(self.last_used_secs.load(Ordering::Relaxed))
-    }
-
     pub fn preserve_usage_from(&mut self, old: &CachedEntry) {
         self.last_used_secs = old.last_used_secs.clone();
     }
@@ -570,6 +566,7 @@ impl DnsCache {
     /// Returns `false` without touching the cache when the effective TTL is
     /// 0. RFC 2181 §8 makes a zero TTL "use once, never cache", and an
     /// answer-less positive response has no RRset worth keeping.
+    #[cfg(test)]
     pub async fn insert(&self, key: CacheKey, entry: CachedEntry, ttl_secs: u32) -> bool {
         self.insert_returning_state(key, entry, ttl_secs)
             .await
@@ -779,17 +776,12 @@ impl DnsCache {
         true
     }
 
-    /// Returns true when a cached NXDOMAIN apex strictly covers `name`.
-    /// Matching is label-aligned: `b.c.example.` is covered by
-    /// `example.` only if the trailing labels line up exactly. Reverse-
-    /// zone or confusingly-suffixed names never match by accident.
-    pub async fn nxdomain_apex_covers(&self, name: &str) -> bool {
-        self.nxdomain_apex_coverage(name).await.is_some()
-    }
-
-    /// Mirror of `nxdomain_apex_covers` that also surfaces the remaining TTL
-    /// and the retained denial proof of the covering apex entry. Used by the
-    /// RFC 8020 synthesis path so a descendant answer carries the original
+    /// The cached NXDOMAIN apex that strictly covers `name`, with the
+    /// remaining TTL and the retained denial proof of that entry. Matching is
+    /// label-aligned: `b.c.example.` is covered by `example.` only if the
+    /// trailing labels line up exactly, so reverse-zone or
+    /// confusingly-suffixed names never match by accident. Used by the RFC
+    /// 8020 synthesis path so a descendant answer carries the original
     /// authority section aged down to what is left of it, instead of a
     /// fabricated SOA that no validator can check.
     pub async fn nxdomain_apex_coverage(&self, name: &str) -> Option<NxdomainApexCoverage> {
@@ -1130,7 +1122,10 @@ mod tests {
                 )
                 .await
         );
-        assert!(!cache.nxdomain_apex_covers("child.example.com").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("child.example.com")
+            .await
+            .is_some());
     }
 
     #[tokio::test]
@@ -1629,10 +1624,22 @@ mod tests {
     async fn nxdomain_apex_covers_subname() {
         let cache = DnsCache::new(1_048_576);
         cache.insert_nxdomain_apex("gone.example.").await;
-        assert!(cache.nxdomain_apex_covers("foo.gone.example.").await);
-        assert!(cache.nxdomain_apex_covers("a.b.gone.example.").await);
-        assert!(!cache.nxdomain_apex_covers("other.example.").await);
-        assert!(!cache.nxdomain_apex_covers("gone.example.other.").await);
+        assert!(cache
+            .nxdomain_apex_coverage("foo.gone.example.")
+            .await
+            .is_some());
+        assert!(cache
+            .nxdomain_apex_coverage("a.b.gone.example.")
+            .await
+            .is_some());
+        assert!(!cache
+            .nxdomain_apex_coverage("other.example.")
+            .await
+            .is_some());
+        assert!(!cache
+            .nxdomain_apex_coverage("gone.example.other.")
+            .await
+            .is_some());
     }
 
     #[tokio::test]
@@ -1646,7 +1653,10 @@ mod tests {
             )
             .await;
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-        assert!(!cache.nxdomain_apex_covers("x.fleeting.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.fleeting.example.")
+            .await
+            .is_some());
     }
 
     #[tokio::test]
@@ -1718,7 +1728,10 @@ mod tests {
                 .await
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// An RFC 8020 cut denies every descendant of a name without asking
@@ -1733,7 +1746,10 @@ mod tests {
                 .await
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// The retained proof is what a DO=1 client needs to verify a synthesized
@@ -1979,7 +1995,10 @@ mod tests {
             "a partially retained NSEC3 denial must not become a cut",
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// A cut denies every descendant of a name without asking upstream. If the
@@ -2008,7 +2027,10 @@ mod tests {
             "a signed denial whose proof does not fit the budget must not become a cut",
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// An unsigned zone denies with the SOA alone. The DNSSEC refusal must not
@@ -2066,7 +2088,10 @@ mod tests {
                 .await
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// The budget still truncates on the path that does install a cut. A
@@ -2126,7 +2151,10 @@ mod tests {
                 .await
         );
 
-        assert!(!cache.nxdomain_apex_covers("x.gone.example.").await);
+        assert!(!cache
+            .nxdomain_apex_coverage("x.gone.example.")
+            .await
+            .is_some());
     }
 
     /// `clear` is the only zone-wide invalidation the resolver has. The
@@ -2146,14 +2174,20 @@ mod tests {
         cache.insert_nxdomain_apex("gone.company.internal.").await;
         assert!(cache.get(&positive).await.is_some());
         assert!(cache.get(&negative).await.is_some());
-        assert!(cache.nxdomain_apex_covers("x.gone.company.internal.").await);
+        assert!(cache
+            .nxdomain_apex_coverage("x.gone.company.internal.")
+            .await
+            .is_some());
 
         cache.clear().await;
 
         assert!(cache.get(&positive).await.is_none());
         assert!(cache.get(&negative).await.is_none());
         assert!(
-            !cache.nxdomain_apex_covers("x.gone.company.internal.").await,
+            !cache
+                .nxdomain_apex_coverage("x.gone.company.internal.")
+                .await
+                .is_some(),
             "clear must drop RFC 8020 synthetic NXDOMAIN coverage too"
         );
         assert!(
@@ -2168,7 +2202,10 @@ mod tests {
             "a fresh insert after clear must be visible"
         );
         cache.insert_nxdomain_apex("gone.company.internal.").await;
-        assert!(cache.nxdomain_apex_covers("x.gone.company.internal.").await);
+        assert!(cache
+            .nxdomain_apex_coverage("x.gone.company.internal.")
+            .await
+            .is_some());
     }
 
     fn big_txt_entry(name: &str, approx_bytes: usize) -> CachedEntry {

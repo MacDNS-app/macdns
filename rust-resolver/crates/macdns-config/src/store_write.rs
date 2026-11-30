@@ -285,52 +285,6 @@ fn held<T>(mutex: &Mutex<Held<T>>) -> MutexGuard<'_, Held<T>> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// ---- write_atomic --------------------------------------------------------------
-
-pub(crate) const WRITE_ATOMIC: OpSpec = OpSpec {
-    name: "write_atomic",
-    doc1: DocUse::Required,
-    doc2: DocUse::Unused,
-    run: run_write_atomic,
-};
-
-/// Replaces `state.json` with `doc1` as it is, every number as `doc1` spells
-/// it ([`state_file::file_text`]), under the limits every writer applies: an
-/// existing file above 16 MiB is kept, and a `blocklist` fragment above its
-/// limits is refused.
-fn run_write_atomic(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["state_path"])?;
-    let path = state_path(request.meta)?;
-    let document = doc1(request)?;
-    Ok(match write_document(path, &document) {
-        Ok(()) => json!({"status": "written", "reason": null}),
-        Err(refusal) => written_failure(&refusal),
-    })
-}
-
-fn write_document(path: &Path, document: &JsonObject) -> Result<(), Refusal> {
-    let text = state_file::file_text(&RawJsonValue::Object(document.clone())).ok_or_else(|| {
-        Refusal::FileTooLarge(format!(
-            "the new state.json would exceed {MAX_STATE_FILE_BYTES} bytes"
-        ))
-    })?;
-    if let Some(fragment) = document.get(BLOCKLIST_KEY) {
-        check_blocklist(fragment)?;
-    }
-    let _guard = lock(path, false).map_err(|error| Refusal::Io(error.to_string()))?;
-    match state_file::read_raw(path) {
-        Ok(_) => {}
-        Err(StateRead::TooLarge(bytes)) => {
-            return Err(Refusal::FileTooLarge(too_large_reason(bytes)))
-        }
-        Err(StateRead::Io(reason) | StateRead::Invalid(reason)) => return Err(Refusal::Io(reason)),
-        Err(StateRead::Missing | StateRead::Valid(_)) => {
-            unreachable!("read_raw reports a missing file as Ok(None)")
-        }
-    }
-    write(path, &text)
-}
-
 /// `{status, reason}` of a write that did not happen. A size refusal needs no
 /// reason beyond its status.
 fn written_failure(refusal: &Refusal) -> Value {
@@ -664,29 +618,6 @@ fn run_discard_tx(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["tx_id"])?;
     held(&TRANSACTIONS).remove(op_meta::string(request.meta, "tx_id")?);
     Ok(json!({"status": "discarded"}))
-}
-
-// ---- rollback_config -----------------------------------------------------------
-
-pub(crate) const ROLLBACK_CONFIG: OpSpec = OpSpec {
-    name: "rollback_config",
-    doc1: DocUse::Required,
-    doc2: DocUse::Unused,
-    run: run_rollback_config,
-};
-
-/// The previous document at the revision the failed save consumed, so a
-/// retry of that save is a conflict instead of a silent overwrite.
-fn run_rollback_config(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &["consumed_revision"])?;
-    let consumed = integer(request.meta, "consumed_revision")?;
-    let mut document = doc1(request)?;
-    document.set(REVISION_KEY, revision_value(consumed));
-    let text = answer_text(&document).ok_or_else(|| OpError::InvalidArgument {
-        part: crate::abi::Part::Doc1,
-        message: format!("doc1 exceeds {MAX_DOC_BYTES} bytes once written out"),
-    })?;
-    Ok(json!({"document_b64": crate::base64::encode(text.as_bytes())}))
 }
 
 #[cfg(test)]

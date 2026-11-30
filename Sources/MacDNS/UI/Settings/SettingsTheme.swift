@@ -6,8 +6,6 @@ import Shared
 import SwiftUI
 
 extension Color {
-    static let brand = Color(nsColor: NSColor(srgbRed: 0x0D / 255, green: 0x61 / 255, blue: 0xAF / 255, alpha: 1))
-
     /// Brand blue for controls and text. Lighter in dark appearance to keep contrast.
     static let brandControl = dynamic(light: 0x0D61AF, dark: 0x4C9BE8)
     /// Brand blue for small text such as badges, lighter still in dark appearance.

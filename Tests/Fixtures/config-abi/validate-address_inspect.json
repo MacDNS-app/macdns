@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DNSResolverAddressParser.isIPAddress, unusableForwardTargetKind, isUsableForwardTarget.",
+    "Swift: DNSResolverAddressParser.isUsableForwardTarget, which reads only usable_forward_target.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "address_inspect",

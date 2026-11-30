@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 //! The `dns_config_store_json` ops over [`crate::normalization`]:
-//! `normalize_full_config`, `strip_blocklist`, `validate_history_settings`
+//! `normalize_full_config`, `validate_history_settings`
 //! and `validate_allowlist`. They read only their documents, never a file.
 //! Shapes: `Tests/Fixtures/config-abi/README.md`.
 
@@ -18,13 +18,6 @@ pub(crate) const NORMALIZE_FULL_CONFIG: OpSpec = OpSpec {
     doc1: DocUse::Required,
     doc2: DocUse::Optional,
     run: run_normalize,
-};
-
-pub(crate) const STRIP_BLOCKLIST: OpSpec = OpSpec {
-    name: "strip_blocklist",
-    doc1: DocUse::Required,
-    doc2: DocUse::Unused,
-    run: run_strip,
 };
 
 pub(crate) const VALIDATE_HISTORY_SETTINGS: OpSpec = OpSpec {
@@ -65,16 +58,6 @@ fn run_normalize(request: &OpRequest<'_>) -> Result<Value, OpError> {
             "reason": rejection.0,
         })),
     }
-}
-
-/// `{document_b64}`.
-fn run_strip(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    crate::op_meta::expect_fields(request.meta, &[])?;
-    let document = object(request.doc1, Part::Doc1)?;
-    Ok(match encoded(normalization::strip_blocklist(document)) {
-        Some(document) => json!({ "document_b64": document }),
-        None => too_large(),
-    })
 }
 
 /// `{error: null, settings: {...}}` or `{error, settings: null}`.
@@ -181,18 +164,10 @@ mod tests {
         }
     }
 
-    /// Gate 8: a number neither op changes leaves with the text it came in,
+    /// Gate 8: a number the op does not change leaves with the text it came in,
     /// so a short exponent never turns into a too-large answer.
     #[test]
     fn unchanged_numbers_keep_their_lexeme() {
-        let stripped = document(&store(
-            "strip_blocklist",
-            r#"{"k":1e4,"x":7.100,"blocklist":{}}"#,
-        ));
-        assert_eq!(stripped, r#"{"k":1e4,"x":7.100}"#);
-        let stripped = document(&store("strip_blocklist", r#"{"k":1e-135000000}"#));
-        assert_eq!(stripped, r#"{"k":1e-135000000}"#);
-
         let data = store("normalize_full_config", r#"{"k":1e4,"x":7.100}"#);
         assert_eq!(data["status"], json!("normalized"), "{data}");
         let normalized = document(&data);

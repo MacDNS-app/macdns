@@ -73,11 +73,6 @@ public final class CoreDylib: @unchecked Sendable {
         lock.withLock { loadedPath }
     }
 
-    /// Most recent load error, if the last `ensureLoaded()` attempt failed.
-    public var lastError: CoreDylibError? {
-        lock.withLock { _lastError }
-    }
-
     /// Idempotently loads `libmacdns_resolver.dylib` and returns the cached
     /// handle. A failed load never caches a broken handle.
     public func ensureLoaded() -> Result<UnsafeMutableRawPointer, CoreDylibError> {
@@ -110,32 +105,6 @@ public final class CoreDylib: @unchecked Sendable {
         loadedPath = resolvedPath
         _lastError = nil
         return .success(loaded)
-    }
-
-    /// Convenience wrapper returning the cached `dlopen` handle or `nil` on error.
-    public func loadHandle() -> UnsafeMutableRawPointer? {
-        switch ensureLoaded() {
-        case .success(let h):
-            return h
-        case .failure:
-            return nil
-        }
-    }
-
-    /// Resolves a raw symbol pointer from the loaded dylib, loading it first if needed.
-    public func rawSymbol(_ name: String) -> UnsafeMutableRawPointer? {
-        guard case .success(let h) = ensureLoaded() else {
-            return nil
-        }
-        return dlsym(h, name)
-    }
-
-    /// Resolves a typed symbol from the loaded dylib, loading it first if needed.
-    public func symbol<T>(_ name: String, as type: T.Type = T.self) -> T? {
-        guard let ptr = rawSymbol(name) else {
-            return nil
-        }
-        return unsafeBitCast(ptr, to: T.self)
     }
 
     private static func resolveLibraryPath() -> Result<String, CoreDylibError> {

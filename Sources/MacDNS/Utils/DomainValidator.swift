@@ -23,23 +23,6 @@ struct DomainValidator {
         }
     }
 
-    // MARK: - Reserved TLDs
-
-    /// TLDs reserved for local, testing and internal use. Single-label
-    /// wildcards (*.tld), and single-label names outside override owners, are
-    /// allowed only for these. Like `PolicyMetadata`, a core that cannot list
-    /// them stops the process.
-    static var reservedTLDs: Set<String> {
-        let op = "ui_reserved_tlds"
-        switch ConfigOp.run(["op": op]).flatMap({ ConfigOp.strings($0, "tlds", op: op) }) {
-        case .success(let tlds):
-            return Set(tlds)
-        case .failure(let error):
-            // Deliberate: a bundle whose core cannot answer is damaged, like a missing linked framework.
-            preconditionFailure("reserved TLDs unavailable: \(error.localizedDescription)")
-        }
-    }
-
     // MARK: - Domains
 
     /// A leading `*.` makes `domain` a wildcard.
@@ -72,30 +55,18 @@ struct DomainValidator {
         bind(domain, validateForwardZone(domain), to: &errorBinding)
     }
 
-    static func isValid(_ domain: String, allowsSingleLabelHost: Bool = false) -> Bool {
-        if case .success = validate(domain, allowsSingleLabelHost: allowsSingleLabelHost) { return true }
-        return false
-    }
-
     /// Canonical wire form used for duplicate detection: trailing root dot
     /// removed, labels lowercased and IDN labels encoded the way the resolver
-    /// encodes them, so `münchen.de` and `xn--mnchen-3ya.de` collide. Nil when
-    /// a label cannot be encoded or the core cannot answer.
-    static func canonicalHost(_ domain: String) -> String? {
-        try? inspect(domain, allowsSingleLabelHost: true).get().canonicalHost
-    }
-
-    /// `canonicalHost`, or the lowercased input when it cannot be encoded.
-    /// When the core cannot answer, the lowercased input as well: plain ASCII
-    /// names still match their own records, and adding a record is refused by
-    /// `validate` anyway.
+    /// encodes them, so `münchen.de` and `xn--mnchen-3ya.de` collide. The
+    /// lowercased input when a label cannot be encoded or the core cannot
+    /// answer: plain ASCII names still match their own records, and adding a
+    /// record is refused by `validate` anyway.
     static func comparableDomain(_ domain: String) -> String {
         (try? inspect(domain, allowsSingleLabelHost: true).get().comparableDomain) ?? domain.lowercased()
     }
 
     private struct DomainInspection {
         let error: String?
-        let canonicalHost: String?
         let comparableDomain: String
     }
 
@@ -112,7 +83,6 @@ struct DomainValidator {
                 }
                 return DomainInspection(
                     error: try ConfigOp.nullableString(data, "error", op: op).get(),
-                    canonicalHost: try ConfigOp.nullableString(data, "canonical_host", op: op).get(),
                     comparableDomain: comparable
                 )
             }
@@ -121,14 +91,6 @@ struct DomainValidator {
     }
 
     // MARK: - IP Addresses
-
-    static func validateIPv4(_ ip: String) -> Result<Void, ValidationError> {
-        validateIP(ip, family: "ipv4")
-    }
-
-    static func validateIPv6(_ ip: String) -> Result<Void, ValidationError> {
-        validateIP(ip, family: "ipv6")
-    }
 
     /// An address usable as a DNS forward target. An unspecified, IPv4
     /// broadcast or multicast address is refused. Loopback and host-owned

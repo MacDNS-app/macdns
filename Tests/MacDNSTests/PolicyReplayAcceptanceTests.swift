@@ -205,7 +205,7 @@ final class PolicyReplayAcceptanceTests: XCTestCase {
         assertSavedPolicyAnswers(fresh: "rejected-restarted", phase: "restart after rejected save")
 
         let stopped = expectation(description: "final stop")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             stopped.fulfill()
         }
@@ -310,7 +310,7 @@ final class PolicyReplayAcceptanceTests: XCTestCase {
     private func restartResolver(_ agent: MacDNSAgent) throws {
         var ok = false
         let stopped = expectation(description: "agent stopped")
-        agent.stopResolver {
+        agent.stopResolverForce(force: false) {
             ok = $0
             stopped.fulfill()
         }

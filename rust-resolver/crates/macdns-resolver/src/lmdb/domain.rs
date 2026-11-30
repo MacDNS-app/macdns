@@ -95,10 +95,6 @@ impl DomainName {
         domain.split('.').rev().collect::<Vec<_>>().join(".")
     }
 
-    pub fn as_reversed(&self) -> String {
-        Self::reverse(&self.original)
-    }
-
     pub fn as_original(&self) -> &str {
         &self.original
     }
@@ -107,25 +103,8 @@ impl DomainName {
         Self::reverse(&self.original).into_bytes()
     }
 
-    #[cfg(test)]
-    pub fn is_subdomain_of(&self, parent: &DomainName) -> bool {
-        let self_reversed = Self::reverse(&self.original);
-        let parent_reversed = Self::reverse(&parent.original);
-        if self_reversed.len() <= parent_reversed.len() {
-            return false;
-        }
-
-        self_reversed.starts_with(&parent_reversed)
-            && self_reversed.as_bytes()[parent_reversed.len()] == b'.'
-    }
-
     pub fn labels(&self) -> Vec<&str> {
         self.original.split('.').collect()
-    }
-
-    #[cfg(test)]
-    pub fn label_count(&self) -> usize {
-        self.original.split('.').count()
     }
 }
 
@@ -195,18 +174,7 @@ mod tests {
     fn test_domain_name() {
         let domain = DomainName::new("www.example.com").unwrap();
         assert_eq!(domain.as_original(), "www.example.com");
-        assert_eq!(domain.as_reversed(), "com.example.www");
-    }
-
-    #[test]
-    fn test_subdomain_check() {
-        let parent = DomainName::new("example.com").unwrap();
-        let child = DomainName::new("www.example.com").unwrap();
-        let other = DomainName::new("example.org").unwrap();
-
-        assert!(child.is_subdomain_of(&parent));
-        assert!(!parent.is_subdomain_of(&child));
-        assert!(!other.is_subdomain_of(&parent));
+        assert_eq!(domain.as_key_bytes(), b"com.example.www");
     }
 
     #[test]
@@ -218,10 +186,8 @@ mod tests {
     }
 
     #[test]
-    fn test_label_count() {
+    fn test_labels() {
         let domain = DomainName::new("www.example.com").unwrap();
-        assert_eq!(domain.label_count(), 3);
-
         let labels = domain.labels();
         assert_eq!(labels, vec!["www", "example", "com"]);
     }
@@ -230,11 +196,11 @@ mod tests {
     fn test_wildcard_domains() {
         let domain = DomainName::new("*.example.com").unwrap();
         assert_eq!(domain.as_original(), "example.com");
-        assert_eq!(domain.as_reversed(), "com.example");
+        assert_eq!(domain.as_key_bytes(), b"com.example");
 
         let domain2 = DomainName::new("*.ads.example.com").unwrap();
         assert_eq!(domain2.as_original(), "ads.example.com");
-        assert_eq!(domain2.as_reversed(), "com.example.ads");
+        assert_eq!(domain2.as_key_bytes(), b"com.example.ads");
     }
 
     #[test]

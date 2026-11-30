@@ -145,6 +145,16 @@ fn mutate_op(dir: &TempDir, policy: &str, fragment: &str) -> Value {
     )
 }
 
+/// An Agent edit as `blocklist_mutate` writes it, stamped at 800000000.
+fn mutate(state_path: &Path, fragment: &RawJsonValue, policy: LastUpdatedPolicy) -> MutateOutcome {
+    write_fragment(
+        state_path,
+        Some(fragment),
+        LastUpdated::Policy(policy),
+        &RawNumber::from(800_000_000),
+    )
+}
+
 // ---- read --------------------------------------------------------------------
 
 #[test]
@@ -383,12 +393,7 @@ fn preserve_persisted_keeps_the_refresh_time_the_file_holds() {
         &[category_text("ads", "null", true)],
         r#","last_updated":1"#,
     ));
-    let outcome = mutate(
-        &dir.state(),
-        &sent,
-        LastUpdatedPolicy::PreservePersisted,
-        8e8,
-    );
+    let outcome = mutate(&dir.state(), &sent, LastUpdatedPolicy::PreservePersisted);
     assert!(
         matches!(outcome, MutateOutcome::Written { revision: 5, .. }),
         "{outcome:?}"
@@ -408,12 +413,7 @@ fn preserve_persisted_keeps_the_refresh_time_the_file_holds() {
     );
 
     dir.write_state(&format!(r#"{{"blocklist":{}}}"#, fragment_text(&[], "")));
-    mutate(
-        &dir.state(),
-        &sent,
-        LastUpdatedPolicy::PreservePersisted,
-        8e8,
-    );
+    mutate(&dir.state(), &sent, LastUpdatedPolicy::PreservePersisted);
     assert!(
         same(
             &dir.fragment().unwrap(),
@@ -431,11 +431,11 @@ fn replace_writes_the_refresh_time_it_was_sent() {
         fragment_text(&[], r#","last_updated":5"#)
     ));
     let without = value(&fragment_text(&[], ""));
-    mutate(&dir.state(), &without, LastUpdatedPolicy::Replace, 8e8);
+    mutate(&dir.state(), &without, LastUpdatedPolicy::Replace);
     assert!(same(&dir.fragment().unwrap(), &fragment_text(&[], "")));
 
     let with = value(&fragment_text(&[], r#","last_updated":7.10"#));
-    mutate(&dir.state(), &with, LastUpdatedPolicy::Replace, 8e8);
+    mutate(&dir.state(), &with, LastUpdatedPolicy::Replace);
     assert!(same(
         &dir.fragment().unwrap(),
         &fragment_text(&[], r#","last_updated":7.1"#)
@@ -451,12 +451,7 @@ fn an_edit_the_file_already_holds_writes_nothing() {
     );
     dir.write_state(&text);
     let sent = value(&fragment_text(&[category_text("ads", "null", true)], ""));
-    let outcome = mutate(
-        &dir.state(),
-        &sent,
-        LastUpdatedPolicy::PreservePersisted,
-        8e8,
-    );
+    let outcome = mutate(&dir.state(), &sent, LastUpdatedPolicy::PreservePersisted);
     assert!(matches!(
         outcome,
         MutateOutcome::Unchanged {
@@ -475,7 +470,6 @@ fn an_edit_keeps_every_other_key_and_pins_none() {
         &dir.state(),
         &value(&fragment_text(&[], "")),
         LastUpdatedPolicy::PreservePersisted,
-        8e8,
     );
     assert!(matches!(
         outcome,
@@ -512,7 +506,7 @@ fn an_edit_keeps_every_other_key_and_pins_none() {
 fn an_edit_without_state_json_writes_only_the_fragment_and_never_a_directory() {
     let dir = TempDir::new("mutate-missing");
     let fragment = value(&fragment_text(&[], ""));
-    let outcome = mutate(&dir.state(), &fragment, LastUpdatedPolicy::Replace, 8e8);
+    let outcome = mutate(&dir.state(), &fragment, LastUpdatedPolicy::Replace);
     assert!(matches!(
         outcome,
         MutateOutcome::Written { revision: 1, .. }
@@ -524,7 +518,6 @@ fn an_edit_without_state_json_writes_only_the_fragment_and_never_a_directory() {
         &missing.join("state.json"),
         &fragment,
         LastUpdatedPolicy::Replace,
-        8e8,
     );
     assert!(matches!(
         outcome,
@@ -564,7 +557,7 @@ fn an_edit_refuses_what_it_cannot_write_and_leaves_the_file() {
     ];
     for (label, state, fragment) in cases {
         dir.write_state(&state);
-        let outcome = mutate(&dir.state(), &fragment, LastUpdatedPolicy::Replace, 8e8);
+        let outcome = mutate(&dir.state(), &fragment, LastUpdatedPolicy::Replace);
         assert!(
             matches!(outcome, MutateOutcome::Refused(_)),
             "{label}: {outcome:?}"
@@ -576,7 +569,7 @@ fn an_edit_refuses_what_it_cannot_write_and_leaves_the_file() {
     file.set_len(state_file::MAX_STATE_FILE_BYTES + 1)
         .expect("grow");
     drop(file);
-    let outcome = mutate(&dir.state(), &small, LastUpdatedPolicy::Replace, 8e8);
+    let outcome = mutate(&dir.state(), &small, LastUpdatedPolicy::Replace);
     assert!(matches!(
         outcome,
         MutateOutcome::Refused(MutateRefusal::FileTooLarge(_))
@@ -584,15 +577,6 @@ fn an_edit_refuses_what_it_cannot_write_and_leaves_the_file() {
     assert_eq!(
         std::fs::metadata(dir.state()).unwrap().len(),
         state_file::MAX_STATE_FILE_BYTES + 1
-    );
-
-    assert!(matches!(
-        mutate(&dir.state(), &value("[]"), LastUpdatedPolicy::Replace, 8e8),
-        MutateOutcome::Refused(MutateRefusal::InvalidFragment(_))
-    ));
-    assert_eq!(
-        mutate(&dir.state(), &small, LastUpdatedPolicy::Replace, f64::NAN),
-        MutateOutcome::Refused(MutateRefusal::InvalidTimestamp)
     );
 }
 
@@ -605,7 +589,6 @@ fn an_edit_accepts_a_state_above_two_mebibytes() {
         &dir.state(),
         &value(&fragment_text(&[], "")),
         LastUpdatedPolicy::Replace,
-        8e8,
     );
     assert!(
         matches!(outcome, MutateOutcome::Written { revision: 3, .. }),

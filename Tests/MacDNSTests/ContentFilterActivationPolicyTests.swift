@@ -81,88 +81,8 @@ final class ContentFilterActivationPolicyTests: XCTestCase {
                 servicesRunning: true,
                 dnsProxyEnabled: true,
                 captiveMode: .scopedForwarding,
-                licenseValid: true,
-                filterEnabled: true
+                licenseValid: true
             ).shouldKeepEnabled
-        )
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .scopedForwarding,
-                licenseValid: true,
-                filterEnabled: true
-            ).shouldDisableEnabledFilter
-        )
-    }
-
-    func testDisablesEnabledFilterWhenDNSProtectionIsNotActive() {
-        XCTAssertTrue(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: false,
-                captiveMode: .none,
-                licenseValid: true,
-                filterEnabled: true
-            ).shouldDisableEnabledFilter
-        )
-    }
-
-    func testDoesNotDisableFilterWhenAlreadyDisabled() {
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: false,
-                captiveMode: .none,
-                licenseValid: true,
-                filterEnabled: false
-            ).shouldDisableEnabledFilter
-        )
-    }
-
-    func testEnablesDisabledFilterWhenDNSProtectionIsFullyActive() {
-        XCTAssertTrue(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: true,
-                filterEnabled: false
-            ).shouldEnableDisabledFilter
-        )
-    }
-
-    func testDoesNotEnableFilterWhenAlreadyEnabledOrProtectionInactive() {
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: true,
-                filterEnabled: true
-            ).shouldEnableDisabledFilter
-        )
-
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: false,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: true,
-                filterEnabled: false
-            ).shouldEnableDisabledFilter
         )
     }
 

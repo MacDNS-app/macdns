@@ -72,7 +72,7 @@ Not applied — these routes are operator-configured, resolve before the public 
 inserted into the shared cache:
 
 - **DNS overrides** (exact and wildcard), answered locally from `state.json`
-- **Forward zones and stub zones**, resolved through the zone's own resolver
+- **Forward zones**, resolved through the zone's own resolver
 - **Captive-portal forwarding**, while the portal route is active
 - **User local zones** and built-in RFC 6303/6761/6762 special-use handling
 
@@ -207,6 +207,6 @@ Wiring that copy still requires:
 2. A forward-zone regression test asserting that a private answer from a configured forward zone is
    returned unfiltered. It cannot live in `lib.rs`: forward targets are dialed on port 53
    (`NameServerConfig::udp_and_tcp(ip)` in `zones.rs`), which an unprivileged test cannot bind. It
-   belongs in `query.rs`'s `stub_state` harness, driving a `PrePublicRoute::ForwardZone` answer that
+   belongs in `query.rs`'s `route_test_state` harness, driving a `PrePublicRoute::ForwardZone` answer that
    carries `10.0.0.5` and asserting the record survives. The override half of the remediation is
    already covered end-to-end (see above).

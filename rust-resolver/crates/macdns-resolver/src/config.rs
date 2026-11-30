@@ -16,14 +16,6 @@ pub enum DoHProviderId {
 }
 
 impl DoHProviderId {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Cloudflare => "cloudflare",
-            Self::Google => "google",
-            Self::Quad9 => "quad9",
-        }
-    }
-
     pub fn parse_raw(raw: &str) -> Option<Self> {
         match raw {
             "cloudflare" => Some(Self::Cloudflare),
@@ -198,16 +190,16 @@ mod policy_metadata_tests {
     /// resolver parses must be those.
     #[test]
     fn provider_ids_and_dispatch_values_match_policy_metadata() {
-        let order: Vec<&str> = canonical_provider_order()
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        assert_eq!(order, DOH_PROVIDER_IDS);
-        let defaults: Vec<&str> = default_provider_ids()
-            .iter()
-            .map(|id| id.as_str())
-            .collect();
-        assert_eq!(defaults, DOH_DEFAULT_PROVIDER_IDS);
+        let parsed = |ids: &[&str]| -> Vec<DoHProviderId> {
+            ids.iter()
+                .map(|id| DoHProviderId::parse_raw(id).expect("a provider id the resolver parses"))
+                .collect()
+        };
+        assert_eq!(
+            canonical_provider_order().to_vec(),
+            parsed(&DOH_PROVIDER_IDS)
+        );
+        assert_eq!(default_provider_ids(), parsed(&DOH_DEFAULT_PROVIDER_IDS));
         let expected = [
             DispatchMode::Parallel,
             DispatchMode::StaggeredParallel,

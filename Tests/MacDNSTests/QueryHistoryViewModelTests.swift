@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-import Shared
+@testable import Shared
 import XCTest
 
 @testable import MacDNS
@@ -22,7 +22,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
             changed,
             QueryHistorySettings(enabled: true, retentionDays: 7, popularCount: 500, popularDays: 7)
         )
-        XCTAssertEqual(try QueryHistorySettings(config: changed.stateDictionary), changed)
+        XCTAssertEqual(try QueryHistorySettings(persisted: changed.stateDictionary), changed)
     }
 
     func testLoweringRetentionKeepsALookBackThatStillFits() {
@@ -46,7 +46,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
                 for newRetention in QueryHistorySettings.retentionDayChoices {
                     let changed = settings.withRetentionDays(newRetention)
                     XCTAssertEqual(
-                        try QueryHistorySettings(config: changed.stateDictionary), changed,
+                        try QueryHistorySettings(persisted: changed.stateDictionary), changed,
                         "\(retention)/\(days) -> \(newRetention)")
                     XCTAssertEqual(changed.retentionDays, newRetention)
                     XCTAssertEqual(changed.popularCount, 250)

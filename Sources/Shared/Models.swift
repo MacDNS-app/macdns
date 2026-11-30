@@ -126,17 +126,6 @@ public struct DNSOverride: Identifiable, Codable, Equatable {
             && lhs.qtype.utf8.elementsEqual(rhs.qtype.utf8)
     }
 
-    public var isWildcard: Bool {
-        domain.hasPrefix("*.")
-    }
-
-    public var baseDomain: String {
-        if domain.hasPrefix("*.") {
-            return String(domain.dropFirst(2))
-        }
-        return domain
-    }
-
     public static func valuePlaceholder(for qtype: String) -> String {
         switch qtype {
         case "A": return "192.0.2.1"
@@ -148,117 +137,6 @@ public struct DNSOverride: Identifiable, Codable, Equatable {
         case "NS": return "ns1.example.com"
         default: return "value"
         }
-    }
-}
-
-// MARK: - Configuration State Model
-public struct ConfigState: Codable, Equatable {
-    public var dnssecEnabled: Bool
-    public var logQueriesEnabled: Bool
-    public var logRepliesEnabled: Bool
-    public var prefetchEnabled: Bool
-    public var serveExpiredEnabled: Bool
-    public var blockDohDotEnabled: Bool
-    public var dohProviders: [DoHProviderID]
-    public var dohDispatchMode: DoHDispatchMode
-    public var dnsAnswerRefinementEnabled: Bool
-    public var queryHistoryEnabled: Bool
-    public var queryHistoryRetentionDays: Int
-    public var popularPrefetchCount: Int
-    public var popularPrefetchDays: Int
-
-    private enum CodingKeys: String, CodingKey {
-        case dnssecEnabled
-        case logQueriesEnabled
-        case logRepliesEnabled
-        case prefetchEnabled
-        case serveExpiredEnabled
-        case blockDohDotEnabled
-        case dohProviders
-        case dohDispatchMode
-        case dnsAnswerRefinementEnabled
-        case queryHistoryEnabled
-        case queryHistoryRetentionDays
-        case popularPrefetchCount
-        case popularPrefetchDays
-    }
-
-    public init(
-        dnssecEnabled: Bool = true,
-        logQueriesEnabled: Bool = false,
-        logRepliesEnabled: Bool = false,
-        prefetchEnabled: Bool = true,
-        serveExpiredEnabled: Bool = true,
-        blockDohDotEnabled: Bool = false,
-        dohProviders: [DoHProviderID] = DoHProviderID.defaultProviders,
-        dohDispatchMode: DoHDispatchMode = DoHDispatchMode.defaultMode,
-        dnsAnswerRefinementEnabled: Bool = true,
-        queryHistoryEnabled: Bool = QueryHistorySettings.default.enabled,
-        queryHistoryRetentionDays: Int = QueryHistorySettings.default.retentionDays,
-        popularPrefetchCount: Int = QueryHistorySettings.default.popularCount,
-        popularPrefetchDays: Int = QueryHistorySettings.default.popularDays
-    ) {
-        self.dnssecEnabled = dnssecEnabled
-        self.logQueriesEnabled = logQueriesEnabled
-        self.logRepliesEnabled = logRepliesEnabled
-        self.prefetchEnabled = prefetchEnabled
-        self.serveExpiredEnabled = serveExpiredEnabled
-        self.blockDohDotEnabled = blockDohDotEnabled
-        self.dohProviders = DoHProviderID.canonicalized(dohProviders.map(\.rawValue))
-        self.dohDispatchMode = dohDispatchMode
-        self.dnsAnswerRefinementEnabled = dnsAnswerRefinementEnabled
-        self.queryHistoryEnabled = queryHistoryEnabled
-        self.queryHistoryRetentionDays = queryHistoryRetentionDays
-        self.popularPrefetchCount = popularPrefetchCount
-        self.popularPrefetchDays = popularPrefetchDays
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        dnssecEnabled = try container.decodeIfPresent(Bool.self, forKey: .dnssecEnabled) ?? true
-        logQueriesEnabled = try container.decodeIfPresent(Bool.self, forKey: .logQueriesEnabled) ?? false
-        logRepliesEnabled = try container.decodeIfPresent(Bool.self, forKey: .logRepliesEnabled) ?? false
-        prefetchEnabled = try container.decodeIfPresent(Bool.self, forKey: .prefetchEnabled) ?? true
-        serveExpiredEnabled = try container.decodeIfPresent(Bool.self, forKey: .serveExpiredEnabled) ?? true
-        blockDohDotEnabled = try container.decodeIfPresent(Bool.self, forKey: .blockDohDotEnabled) ?? false
-
-        let rawProviders = try container.decodeIfPresent([String].self, forKey: .dohProviders)
-        dohProviders = DoHProviderID.canonicalized(rawProviders ?? DoHProviderID.defaultProviders.map(\.rawValue))
-
-        let rawMode = try container.decodeIfPresent(String.self, forKey: .dohDispatchMode)
-        dohDispatchMode = rawMode.flatMap(DoHDispatchMode.init(rawValue:)) ?? .defaultMode
-        dnsAnswerRefinementEnabled =
-            try container.decodeIfPresent(Bool.self, forKey: .dnsAnswerRefinementEnabled) ?? true
-        let history = QueryHistorySettings.default
-        queryHistoryEnabled =
-            try container.decodeIfPresent(Bool.self, forKey: .queryHistoryEnabled) ?? history.enabled
-        queryHistoryRetentionDays =
-            try container.decodeIfPresent(Int.self, forKey: .queryHistoryRetentionDays) ?? history.retentionDays
-        popularPrefetchCount =
-            try container.decodeIfPresent(Int.self, forKey: .popularPrefetchCount) ?? history.popularCount
-        popularPrefetchDays =
-            try container.decodeIfPresent(Int.self, forKey: .popularPrefetchDays) ?? history.popularDays
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(dnssecEnabled, forKey: .dnssecEnabled)
-        try container.encode(logQueriesEnabled, forKey: .logQueriesEnabled)
-        try container.encode(logRepliesEnabled, forKey: .logRepliesEnabled)
-        try container.encode(prefetchEnabled, forKey: .prefetchEnabled)
-        try container.encode(serveExpiredEnabled, forKey: .serveExpiredEnabled)
-        try container.encode(blockDohDotEnabled, forKey: .blockDohDotEnabled)
-        try container.encode(dohProviders.map(\.rawValue), forKey: .dohProviders)
-        try container.encode(dohDispatchMode.rawValue, forKey: .dohDispatchMode)
-        try container.encode(dnsAnswerRefinementEnabled, forKey: .dnsAnswerRefinementEnabled)
-        try container.encode(queryHistoryEnabled, forKey: .queryHistoryEnabled)
-        try container.encode(queryHistoryRetentionDays, forKey: .queryHistoryRetentionDays)
-        try container.encode(popularPrefetchCount, forKey: .popularPrefetchCount)
-        try container.encode(popularPrefetchDays, forKey: .popularPrefetchDays)
-    }
-
-    public static var `default`: ConfigState {
-        return ConfigState()
     }
 }
 
@@ -694,19 +572,6 @@ public enum JSONCoding {
 // MARK: - Dictionary Parsing Extensions
 
 extension ForwardZone {
-    /// Parses the XPC/`state.json` dictionary form. Nil when a required field
-    /// is missing. A missing or malformed `id` gets a fresh UUID.
-    public init?(from dict: [String: Any]) {
-        guard let domain = dict["domain"] as? String,
-            let forwardIP = dict["forwardIP"] as? String
-        else { return nil }
-
-        let id = (dict["id"] as? String).flatMap { UUID(uuidString: $0) } ?? UUID()
-        let enabled = dict["enabled"] as? Bool ?? true
-
-        self.init(id: id, domain: domain, forwardIP: forwardIP, enabled: enabled)
-    }
-
     public func toDictionary() -> [String: Any] {
         return [
             "id": id.uuidString,
@@ -715,27 +580,9 @@ extension ForwardZone {
             "enabled": enabled,
         ]
     }
-
-    public static func parseArray(_ dicts: [[String: Any]]) -> [ForwardZone] {
-        return dicts.compactMap { ForwardZone(from: $0) }
-    }
 }
 
 extension DNSOverride {
-    /// Parses the XPC/`state.json` dictionary form. Nil when a required field
-    /// is missing. A missing or malformed `id` gets a fresh UUID.
-    public init?(from dict: [String: Any]) {
-        guard let domain = dict["domain"] as? String,
-            let value = dict["value"] as? String,
-            let qtype = dict["qtype"] as? String
-        else { return nil }
-
-        let id = (dict["id"] as? String).flatMap { UUID(uuidString: $0) } ?? UUID()
-        let enabled = dict["enabled"] as? Bool ?? true
-
-        self.init(id: id, domain: domain, value: value, qtype: qtype, enabled: enabled)
-    }
-
     public func toDictionary() -> [String: Any] {
         return [
             "id": id.uuidString,
@@ -744,10 +591,6 @@ extension DNSOverride {
             "qtype": qtype,
             "enabled": enabled,
         ]
-    }
-
-    public static func parseArray(_ dicts: [[String: Any]]) -> [DNSOverride] {
-        return dicts.compactMap { DNSOverride(from: $0) }
     }
 }
 

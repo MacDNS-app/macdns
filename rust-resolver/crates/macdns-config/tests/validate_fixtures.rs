@@ -8,10 +8,9 @@
 //! the protocol fixtures.
 
 use macdns_config::address::{
-    ipv4_addresses_from_dhcp_option6, is_ip_address, is_usable_forward_target, server_addresses,
-    unusable_forward_target_kind,
+    is_usable_forward_target, parse_ip_address, server_addresses, unusable_kind,
 };
-use macdns_config::domain_name::{canonicalize, claims_subnames, validate_rdata_target, NameRole};
+use macdns_config::domain_name::{canonicalize, validate_rdata_target, NameRole};
 use serde_json::{json, Value};
 
 const FIXTURES: &str = concat!(
@@ -106,30 +105,14 @@ fn domain_canonicalize() {
 }
 
 #[test]
-fn domain_claims_subnames() {
-    check(
-        "domain_claims_subnames",
-        |meta| json!({"claims_subnames": claims_subnames(string(meta, "apex"))}),
-    );
-}
-
-#[test]
 fn address_inspect() {
     check("address_inspect", |meta| {
         let value = string(meta, "value");
         json!({
-            "is_ip_address": is_ip_address(value),
-            "unusable_kind": unusable_forward_target_kind(value).map(|kind| kind.as_str()),
+            "is_ip_address": parse_ip_address(value).is_some(),
+            "unusable_kind": parse_ip_address(value).and_then(unusable_kind).map(|kind| kind.as_str()),
             "usable_forward_target": is_usable_forward_target(value),
         })
-    });
-}
-
-#[test]
-fn address_parse_dhcp_option6() {
-    check("address_parse_dhcp_option6", |meta| {
-        let option6 = base64(string(meta, "option6_b64"));
-        json!({"servers": ipv4_addresses_from_dhcp_option6(&option6)})
     });
 }
 

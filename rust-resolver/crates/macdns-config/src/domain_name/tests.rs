@@ -836,21 +836,21 @@ mod conformance {
 
     #[test]
     fn forward_target_vectors_match_the_address_parser() {
-        use crate::address::{
-            is_ip_address, is_usable_forward_target, unusable_forward_target_kind,
-        };
+        use crate::address::{is_usable_forward_target, parse_ip_address, unusable_kind};
         let vectors = vectors();
         let forward_targets = vectors["forwardTargets"].as_array().unwrap();
         assert!(!forward_targets.is_empty());
         for case in forward_targets {
             let input = case["input"].as_str().unwrap();
             assert_eq!(
-                is_ip_address(input),
+                parse_ip_address(input).is_some(),
                 case["isAddress"].as_bool().unwrap(),
                 "{input}"
             );
             assert_eq!(
-                unusable_forward_target_kind(input).map(|kind| kind.as_str()),
+                parse_ip_address(input)
+                    .and_then(unusable_kind)
+                    .map(|kind| kind.as_str()),
                 case["kind"].as_str(),
                 "{input}"
             );

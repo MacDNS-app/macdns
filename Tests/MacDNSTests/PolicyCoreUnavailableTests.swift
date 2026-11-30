@@ -54,23 +54,11 @@ final class PolicyCoreUnavailableTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testTheStateIsValidWhenTheCoreRuns() {
+    func testTheStateIsValidWhenTheCoreRuns() throws {
         XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(for: .valid(Self.state)),
+            try PersistedStateRecoveryPolicy.bootstrap(stateFile: writeState(), timestamp: 0).get(),
             .useExisting
         )
-    }
-
-    func testRecoveryRefusesInsteadOfQuarantining() {
-        guard
-            case .refuseUnreadable(let reason) = PersistedStateRecoveryPolicy.decision(
-                for: .valid(Self.state),
-                dylib: unavailable
-            )
-        else {
-            return XCTFail("a policy the core could not judge must not be quarantined")
-        }
-        XCTAssertTrue(reason.contains("configuration core unavailable"), reason)
     }
 
     func testAgentBootstrapLeavesStateAndProjectionUntouched() throws {
@@ -95,10 +83,6 @@ final class PolicyCoreUnavailableTests: XCTestCase {
     /// The App waits and retries an I/O failure. `.invalid` would show a
     /// configuration error for a file that may be valid.
     func testAgentReadServesAnIOFailure() throws {
-        XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(for: .valid(Self.state), dylib: unavailable).status,
-            .ioFailure
-        )
         let stateFile = try writeState()
         XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: stateFile, dylib: unavailable).status, .ioFailure)
         XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: stateFile).status, .loaded)

@@ -47,10 +47,6 @@ pub fn parse_ip_address(value: &str) -> Option<IpAddr> {
     value.parse().ok()
 }
 
-pub fn is_ip_address(value: &str) -> bool {
-    parse_ip_address(value).is_some()
-}
-
 /// Why `ip` can never answer a DNS query, or `None` when it can. Loopback and
 /// host-owned addresses stay usable because a local resolver may legitimately
 /// listen on port 53.
@@ -63,12 +59,6 @@ pub fn unusable_kind(ip: IpAddr) -> Option<UnusableTargetKind> {
         IpAddr::V6(v6) if v6.is_multicast() => Some(UnusableTargetKind::Multicast),
         _ => None,
     }
-}
-
-/// Text form of [`unusable_kind`]. `None` both for a usable address and for
-/// text that is not an address at all, which [`is_ip_address`] tells apart.
-pub fn unusable_forward_target_kind(value: &str) -> Option<UnusableTargetKind> {
-    parse_ip_address(value).and_then(unusable_kind)
 }
 
 pub fn is_usable_forward_target(value: &str) -> bool {

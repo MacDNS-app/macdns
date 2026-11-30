@@ -889,10 +889,7 @@ async fn refresh_tick(state_path: &Path, blocklists_dir: &Path, generation: &Gen
         }
     };
 
-    if reload_applied
-        && should_emit_refresh_completed(changed, errors, true)
-        && generation.is_current()
-    {
+    if reload_applied && should_emit_refresh_completed(changed, errors) && generation.is_current() {
         record_refresh_completion(state_path, generation, "scheduler-tick").await;
     }
 }
@@ -1158,8 +1155,8 @@ fn retired_full_tif_cleanup_path(
     }
 }
 
-fn should_emit_refresh_completed(changed: bool, errors: usize, reload_ok: bool) -> bool {
-    changed && errors == 0 && reload_ok
+fn should_emit_refresh_completed(changed: bool, errors: usize) -> bool {
+    changed && errors == 0
 }
 
 #[cfg(test)]
@@ -1204,11 +1201,10 @@ mod tests {
     }
 
     #[test]
-    fn refresh_callback_requires_changed_files_and_clean_reload() {
-        assert!(should_emit_refresh_completed(true, 0, true));
-        assert!(!should_emit_refresh_completed(false, 0, true));
-        assert!(!should_emit_refresh_completed(true, 1, true));
-        assert!(!should_emit_refresh_completed(true, 0, false));
+    fn refresh_callback_requires_changed_files_without_errors() {
+        assert!(should_emit_refresh_completed(true, 0));
+        assert!(!should_emit_refresh_completed(false, 0));
+        assert!(!should_emit_refresh_completed(true, 1));
     }
 
     #[test]
@@ -1296,61 +1292,7 @@ mod tests {
     }
 
     fn publish_test_db(base_path: &Path, digest: &str) -> PathBuf {
-        let versioned_path = crate::lmdb::paths::versioned_db_path(base_path, digest);
-        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned_path).unwrap());
-        crate::lmdb::paths::publish_current_db_path(base_path, &versioned_path).unwrap();
-        versioned_path
-    }
-
-    #[test]
-    fn retired_cleanup_path_uses_configured_subdirectory() {
-        let temp = TempDir::new().unwrap();
-        let effective_dir = temp.path().join("configured");
-        std::fs::create_dir_all(&effective_dir).unwrap();
-
-        let retired = effective_dir.join("malware_security_tif.db");
-        publish_test_db(&retired, "123456789abcdef0123456789abcdef0");
-        publish_test_db(
-            &effective_dir.join("malware_security_tif-1.db"),
-            "23456789abcdef0123456789abcdef01",
-        );
-        publish_test_db(
-            &effective_dir.join("malware_security_tif-2.db"),
-            "3456789abcdef0123456789abcdef012",
-        );
-
-        let root_sentinel = temp.path().join("malware_security_tif.db");
-        publish_test_db(&root_sentinel, "456789abcdef0123456789abcdef0123");
-        let settings_path = temp.path().join("blocklist_settings.json");
-        std::fs::write(
-            &settings_path,
-            serde_json::json!({
-                "version": 1,
-                "enabled": true,
-                "db_base_path": effective_dir,
-                "categories": [{
-                    "name": "Malware & Security Ultimate",
-                    "identifier": "malware_security",
-                    "level": "tif",
-                    "action": "nxdomain",
-                    "enabled": true
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let translated =
-            settings::load_config_with_generation(&settings_path, temp.path()).unwrap();
-        let cleanup_path = retired_full_tif_cleanup_path(
-            0,
-            translated.full_tif_generation,
-            crate::blocklist::ReloadOutcome::Applied,
-            translated.retired_full_tif_path.as_deref(),
-        );
-
-        assert_eq!(cleanup_path, Some(retired.as_path()));
-        assert_ne!(cleanup_path, Some(root_sentinel.as_path()));
+        crate::lmdb::containment::test_support::publish_env(base_path, digest)
     }
 
     fn write_settings(path: &Path, db_base_path: &Path, identifier: &str, level: &str) {
@@ -2034,169 +1976,65 @@ mod tests {
         }
     }
 
-    /// The on-disk layout an older build reads after a downgrade. It mirrors
-    /// `Sources/Shared/PathResolver.swift` of that build and stays local to
-    /// this test, so it outlives the resolver's own path helpers.
-    struct LegacyLayout {
-        macdns_base: String,
-        blocklists: String,
-        allowlist_db: String,
-        blocklist_settings: String,
-    }
-
-    fn legacy_layout(home: &str) -> LegacyLayout {
-        let macdns_base = format!("{home}/Library/Application Support/MacDNS");
-        let blocklists = format!("{macdns_base}/blocklists");
-        LegacyLayout {
-            allowlist_db: format!("{blocklists}/allowlist.db"),
-            blocklist_settings: format!("{macdns_base}/blocklist_settings.json"),
-            macdns_base,
-            blocklists,
-        }
-    }
-
-    /// The `blocklist` fragment of `state.json` read with the grammar of
-    /// Swift's `BlocklistSettingsTransactionPolicy.persisted`: every key is
-    /// required except `last_updated`, booleans are JSON booleans, and unknown
-    /// keys are ignored.
-    fn decode_fragment_like_swift(
-        fragment: &serde_json::Value,
-        db_base_path: &str,
-    ) -> categories::MacdnsBlocklistSettings {
-        #[derive(serde::Deserialize)]
-        struct Fragment {
-            enabled: bool,
-            categories: Vec<Category>,
-            #[serde(default)]
-            #[allow(dead_code)]
-            last_updated: Option<f64>,
-        }
-        #[derive(serde::Deserialize)]
-        struct Category {
-            name: String,
-            identifier: String,
-            level: String,
-            action: String,
-            enabled: bool,
-        }
-        let decoded: Fragment =
-            serde_json::from_value(fragment.clone()).expect("fragment uses the Swift grammar");
-        categories::MacdnsBlocklistSettings {
-            version: categories::SCHEMA_VERSION,
-            enabled: decoded.enabled,
-            db_base_path: db_base_path.to_string(),
-            categories: decoded
-                .categories
-                .into_iter()
-                .map(|c| categories::MacdnsCategoryConfig {
-                    name: c.name,
-                    identifier: c.identifier,
-                    level: c.level,
-                    action: c.action,
-                    enabled: c.enabled,
-                })
-                .collect(),
-        }
-    }
-
-    /// After a downgrade the older build finds the layout it expects and
-    /// feeds its scheduler `blocklist_settings.json`, the projection the
-    /// Agent wrote from the `state.json` fragment with `db_base_path` added.
-    /// Both must give the scheduler the same config.
+    /// The scheduler's selection from the `state.json` fragment: enabled
+    /// categories resolve through `.current`, a pending one keeps its stable
+    /// path and a disabled one is left out.
     #[test]
-    fn downgrade_layout_and_fragment_feed_the_legacy_scheduler() {
-        let home = "/tmp/testhome";
-        assert_eq!(
-            legacy_layout(home).macdns_base,
-            "/tmp/testhome/Library/Application Support/MacDNS"
-        );
-        assert_eq!(
-            legacy_layout(home).blocklists,
-            "/tmp/testhome/Library/Application Support/MacDNS/blocklists"
-        );
-        assert_eq!(
-            legacy_layout(home).allowlist_db,
-            "/tmp/testhome/Library/Application Support/MacDNS/blocklists/allowlist.db"
-        );
-        assert_eq!(
-            legacy_layout(home).blocklist_settings,
-            "/tmp/testhome/Library/Application Support/MacDNS/blocklist_settings.json"
-        );
-
+    fn a_state_fragment_resolves_enabled_categories_through_current() {
         let temp = TempDir::new().unwrap();
-        let layout = legacy_layout(temp.path().to_str().unwrap());
-        let blocklists = PathBuf::from(&layout.blocklists);
+        let blocklists = temp.path().join("blocklists");
         std::fs::create_dir_all(&blocklists).unwrap();
         let published = publish_test_db(
             &blocklists.join("ads_tracking_multi.db"),
             "0123456789abcdef0123456789abcdef",
         );
-
-        let fragment = serde_json::json!({
-            "enabled": true,
-            "categories": [
-                {
-                    "name": "Ads & Tracking Normal",
-                    "identifier": "ads_tracking",
-                    "level": "multi",
-                    "action": "nxdomain",
-                    "enabled": true
-                },
-                {
-                    "name": "Gambling Pro",
-                    "identifier": "gambling",
-                    "level": "gambling",
-                    "action": "null",
-                    "enabled": true
-                },
-                {
-                    "name": "Adult Content",
-                    "identifier": "adult",
-                    "level": "nsfw",
-                    "action": "null",
-                    "enabled": false
-                }
-            ],
-            "last_updated": 786_000_000.5
-        });
-        let state_path = PathBuf::from(&layout.macdns_base).join("state.json");
+        let state_path = temp.path().join("state.json");
         std::fs::write(
             &state_path,
             serde_json::to_vec_pretty(&serde_json::json!({
                 "configRevision": 7,
                 "isEnabled": true,
-                "blocklist": fragment
+                "blocklist": {
+                    "enabled": true,
+                    "categories": [
+                        {
+                            "name": "Ads & Tracking Normal",
+                            "identifier": "ads_tracking",
+                            "level": "multi",
+                            "action": "nxdomain",
+                            "enabled": true
+                        },
+                        {
+                            "name": "Gambling Pro",
+                            "identifier": "gambling",
+                            "level": "gambling",
+                            "action": "null",
+                            "enabled": true
+                        },
+                        {
+                            "name": "Adult Content",
+                            "identifier": "adult",
+                            "level": "nsfw",
+                            "action": "null",
+                            "enabled": false
+                        }
+                    ],
+                    "last_updated": 786_000_000.5
+                }
             }))
             .unwrap(),
         )
         .unwrap();
 
-        // The projection as `JSONCoding.encoder` writes `BlocklistSettings`.
-        let mut projection = fragment.clone();
-        projection["db_base_path"] = serde_json::Value::String(layout.blocklists.clone());
-        let settings_path = PathBuf::from(&layout.blocklist_settings);
-        std::fs::write(
-            &settings_path,
-            serde_json::to_vec_pretty(&projection).unwrap(),
-        )
-        .unwrap();
-        let from_projection = settings::load_config(&settings_path, &blocklists).unwrap();
+        let translated = state_source::load_from_state(&state_path, &blocklists).unwrap();
 
-        let state: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-        let decoded = decode_fragment_like_swift(&state["blocklist"], &layout.blocklists);
-        let from_fragment = settings::translate(&decoded, &blocklists).unwrap();
-
-        assert_eq!(
-            serde_json::to_value(&from_fragment).unwrap(),
-            serde_json::to_value(&from_projection).unwrap()
-        );
-        let entries: Vec<_> = from_projection
+        let entries: Vec<_> = translated
+            .config
             .blocklists
             .iter()
             .map(|e| (e.tag.as_str(), e.db_path.clone(), e.action))
             .collect();
-        assert!(from_projection.enabled);
+        assert!(translated.config.enabled);
         assert_eq!(
             entries,
             vec![
@@ -2211,7 +2049,6 @@ mod tests {
                     crate::lmdb::BlockAction::Null
                 ),
             ],
-            "enabled categories resolve through `.current`, a pending one keeps its stable path, a disabled one is left out"
         );
     }
 
@@ -2640,7 +2477,6 @@ mod tests {
         let cfg_a = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![crate::lmdb::BlocklistEntry {
-                name: "ads_tracking".into(),
                 tag: "ads_tracking".into(),
                 db_path: db_a.clone(),
                 action: crate::lmdb::BlockAction::Null,

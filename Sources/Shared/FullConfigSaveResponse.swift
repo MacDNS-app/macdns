@@ -42,10 +42,6 @@ public struct FullConfigSaveResponse: Codable, Equatable, Sendable {
         self.rejectionReason = rejectionReason
     }
 
-    public var isPersisted: Bool {
-        status == .committed || status == .alreadyCommitted
-    }
-
     public func encoded() throws -> Data {
         try JSONEncoder().encode(self)
     }

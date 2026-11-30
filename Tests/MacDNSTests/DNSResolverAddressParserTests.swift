@@ -28,7 +28,7 @@ final class DNSResolverAddressParserTests: XCTestCase {
         let dhcpOption6 = Data([1, 1, 1, 1, 8, 8])
 
         XCTAssertEqual(
-            DNSResolverAddressParser.ipv4Addresses(fromDHCPOption6: dhcpOption6),
+            DNSResolverAddressParser.serverAddresses(globalDNS: nil, dhcpOption6: dhcpOption6),
             ["1.1.1.1"]
         )
     }
@@ -57,8 +57,9 @@ final class DNSResolverAddressParserTests: XCTestCase {
 
     func testDHCPOption6PaddingIsNotConfiguredAsAResolver() {
         XCTAssertEqual(
-            DNSResolverAddressParser.ipv4Addresses(
-                fromDHCPOption6: Data([0, 0, 0, 0, 0, 0, 0, 0])
+            DNSResolverAddressParser.serverAddresses(
+                globalDNS: nil,
+                dhcpOption6: Data([0, 0, 0, 0, 0, 0, 0, 0])
             ),
             []
         )

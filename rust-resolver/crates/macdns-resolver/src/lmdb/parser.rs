@@ -3,8 +3,7 @@
 
 use super::{BlocklistError, DomainName, Result};
 use log::warn;
-use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::io::BufRead;
 
 /// Caps memory use when a blocklist source is malicious or corrupted.
 const MAX_DOMAINS_PER_FILE: usize = 10_000_000;
@@ -30,27 +29,6 @@ impl DomainListParser {
         Self {
             skip_comments: true,
         }
-    }
-
-    pub fn parse_file(&self, path: impl AsRef<Path>) -> Result<Vec<DomainName>> {
-        let path = path.as_ref();
-        let source = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("<unknown>")
-            .to_string();
-        let file = std::fs::File::open(path)?;
-        let reader = BufReader::new(file);
-        self.parse_reader(reader, &source)
-    }
-
-    pub fn parse_reader<R: BufRead>(&self, reader: R, source: &str) -> Result<Vec<DomainName>> {
-        let mut domains = Vec::new();
-        self.parse_reader_in_batches(reader, source, 10_000, |batch| {
-            domains.extend_from_slice(batch);
-            Ok(())
-        })?;
-        Ok(domains)
     }
 
     pub fn parse_reader_in_batches<R, F>(
@@ -151,11 +129,6 @@ impl DomainListParser {
 
         None
     }
-
-    #[cfg(test)]
-    fn parse_line(&self, line: &str) -> Option<Result<DomainName>> {
-        self.extract_domain(line).map(DomainName::new)
-    }
 }
 
 /// Reads one `\n`-terminated line into `buf` (newline excluded) and returns
@@ -203,6 +176,19 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    fn parse_line(parser: &DomainListParser, line: &str) -> Option<Result<DomainName>> {
+        parser.extract_domain(line).map(DomainName::new)
+    }
+
+    fn parse_all<R: BufRead>(parser: &DomainListParser, reader: R) -> Result<Vec<DomainName>> {
+        let mut domains = Vec::new();
+        parser.parse_reader_in_batches(reader, "<test>", 10_000, |batch| {
+            domains.extend_from_slice(batch);
+            Ok(())
+        })?;
+        Ok(domains)
+    }
+
     #[test]
     fn test_parse_simple_list() {
         let list_content = r#"; Blocklist file
@@ -216,7 +202,7 @@ tracker.com CNAME .
 
         let cursor = Cursor::new(list_content);
         let parser = DomainListParser::new();
-        let domains = parser.parse_reader(cursor, "<test>").unwrap();
+        let domains = parse_all(&parser, cursor).unwrap();
 
         assert_eq!(domains.len(), 4);
         assert!(domains.iter().any(|d| d.as_original() == "example.com"));
@@ -229,27 +215,27 @@ tracker.com CNAME .
     fn test_parse_line() {
         let parser = DomainListParser::new();
 
-        let rpz_domain = parser.parse_line("example.com CNAME .");
+        let rpz_domain = parse_line(&parser, "example.com CNAME .");
         assert!(rpz_domain.is_some());
         assert_eq!(rpz_domain.unwrap().unwrap().as_original(), "example.com");
 
-        let rpz_wildcard = parser.parse_line("*.example.com CNAME .");
+        let rpz_wildcard = parse_line(&parser, "*.example.com CNAME .");
         assert!(rpz_wildcard.is_some());
         assert_eq!(rpz_wildcard.unwrap().unwrap().as_original(), "example.com");
 
-        let comment = parser.parse_line("; comment");
+        let comment = parse_line(&parser, "; comment");
         assert!(comment.is_none());
 
-        let empty = parser.parse_line("");
+        let empty = parse_line(&parser, "");
         assert!(empty.is_none());
 
-        let whitespace = parser.parse_line("   ");
+        let whitespace = parse_line(&parser, "   ");
         assert!(whitespace.is_none());
 
-        let soa = parser.parse_line("@ SOA localhost. root.localhost. 123 456 789");
+        let soa = parse_line(&parser, "@ SOA localhost. root.localhost. 123 456 789");
         assert!(soa.is_none());
 
-        let ttl = parser.parse_line("$TTL 300");
+        let ttl = parse_line(&parser, "$TTL 300");
         assert!(ttl.is_none());
     }
 
@@ -259,13 +245,13 @@ tracker.com CNAME .
         // through check_with_parents().
         let parser = DomainListParser::new();
 
-        let domain = parser.parse_line("doubleclick.net CNAME .");
+        let domain = parse_line(&parser, "doubleclick.net CNAME .");
         assert!(domain.is_some());
         let domain = domain.unwrap().unwrap();
         assert_eq!(domain.as_original(), "doubleclick.net");
 
         // Reversed for LMDB key
-        assert_eq!(domain.as_reversed(), "net.doubleclick");
+        assert_eq!(domain.as_key_bytes(), b"net.doubleclick");
     }
 
     #[test]
@@ -286,7 +272,7 @@ nugg.ad CNAME .
 
         let cursor = Cursor::new(rpz_content);
         let parser = DomainListParser::new();
-        let domains = parser.parse_reader(cursor, "<test>").unwrap();
+        let domains = parse_all(&parser, cursor).unwrap();
 
         // Should parse 6 domains (base domains, wildcards already stripped)
         assert_eq!(domains.len(), 6);
@@ -304,7 +290,7 @@ another.example CNAME .
 
         let cursor = Cursor::new(list_content);
         let parser = DomainListParser::new();
-        let domains = parser.parse_reader(cursor, "<test>").unwrap();
+        let domains = parse_all(&parser, cursor).unwrap();
 
         assert_eq!(domains.len(), 2);
         assert!(domains.iter().any(|d| d.as_original() == "valid.example"));
@@ -338,7 +324,7 @@ another.example CNAME .
         line.push('\n');
 
         let parser = DomainListParser::new();
-        let domains = parser.parse_reader(Cursor::new(line), "<test>").unwrap();
+        let domains = parse_all(&parser, Cursor::new(line)).unwrap();
 
         assert_eq!(domains.len(), 1);
         assert_eq!(domains[0].as_original(), "example.com");

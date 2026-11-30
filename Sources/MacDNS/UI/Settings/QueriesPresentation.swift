@@ -45,15 +45,6 @@ enum QueryOutcome: CaseIterable, Equatable {
         case .failed: return .historyFailed
         }
     }
-
-    var resultFilter: QueryHistoryResultFilter {
-        switch self {
-        case .answered: return .answered
-        case .blocked: return .blocked
-        case .notFound: return .notFound
-        case .failed: return .failed
-        }
-    }
 }
 
 extension QueryHistoryResultFilter {

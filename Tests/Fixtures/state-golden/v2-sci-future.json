@@ -81,50 +81,6 @@
       ]
     },
     {
-      "name": "revision readback",
-      "steps": [
-        {
-          "meta": {
-            "op": "extract_persisted_revision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "revision": 0
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          }
-        }
-      ]
-    },
-    {
-      "name": "recovery decision",
-      "steps": [
-        {
-          "meta": {
-            "op": "recovery_decision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "decision": "refuse_incompatible",
-            "quarantine_name": null,
-            "reason": null,
-            "version": 9223372036854775807
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          },
-          "note": "Decision 6: schemaVersion 92233720368547758e2 is exactly 9223372036854775800.",
-          "approved": {
-            "decision": "refuse_incompatible",
-            "quarantine_name": null,
-            "reason": null,
-            "version": 9223372036854775800
-          }
-        }
-      ]
-    },
-    {
       "name": "bootstrap",
       "steps": [
         {

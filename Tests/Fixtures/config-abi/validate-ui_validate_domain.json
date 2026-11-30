@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: DomainValidator.validate, canonicalHost and comparableDomain.",
+    "Swift: DomainValidator.validate and comparableDomain. canonical_host has no production Swift reader (characterization tests only).",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "ui_validate_domain",

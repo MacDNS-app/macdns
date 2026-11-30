@@ -34,22 +34,13 @@ final class HistoryPayloadFloatTests: XCTestCase {
         )
     }
 
-    func testDirectReadRefusesAFloatTheCoreWouldReadAsAnInteger() {
-        XCTAssertThrowsError(try QueryHistorySettings(config: [QueryHistorySettings.retentionDaysKey: 30.0])) {
-            XCTAssertEqual(
-                $0 as? QueryHistorySettings.ValidationError,
-                .wrongType(key: QueryHistorySettings.retentionDaysKey)
-            )
-        }
-    }
-
     /// A value with no JSON spelling is judged by the core in key order: the
     /// first wrong key is reported.
     func testTheFirstWrongKeyIsReported() {
         XCTAssertThrowsError(
-            try QueryHistorySettings(config: [
+            try QueryHistorySettings(persisted: [
                 QueryHistorySettings.enabledKey: "yes",
-                QueryHistorySettings.retentionDaysKey: 30.0,
+                QueryHistorySettings.retentionDaysKey: "30",
             ])
         ) {
             XCTAssertEqual($0 as? QueryHistorySettings.ValidationError, .wrongType(key: QueryHistorySettings.enabledKey))

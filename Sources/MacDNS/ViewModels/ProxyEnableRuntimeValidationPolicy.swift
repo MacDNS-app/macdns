@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import Shared
-
 /// Decides whether a freshly enabled DNS Proxy may stay enabled.
 ///
 /// Enabling the proxy awaits NetworkExtension preferences, and the Agent can

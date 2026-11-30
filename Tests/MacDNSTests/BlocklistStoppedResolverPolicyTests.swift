@@ -22,7 +22,7 @@ private final class RefreshRecorder: @unchecked Sendable {
 
 /// Stands in for a resolver whose Tokio runtime is down: the category selection
 /// still loads, but any forced refresh would fail with `runtime not started`.
-private final class StoppedResolver: BlocklistResolverBackend {
+private final class StoppedResolver: SessionlessBlocklistBackend {
     let refreshes = RefreshRecorder()
     let reloads = RefreshRecorder()
     private(set) var configureCallCount = 0
@@ -32,7 +32,7 @@ private final class StoppedResolver: BlocklistResolverBackend {
         return true
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         refreshes.record()
         return .failed
     }
@@ -47,17 +47,17 @@ private final class StoppedResolver: BlocklistResolverBackend {
 }
 
 /// A resolver with the runtime up whose forced refresh ends in `refreshResult`.
-private final class RunningResolver: BlocklistResolverBackend {
+private final class RunningResolver: SessionlessBlocklistBackend {
     let refreshes = RefreshRecorder()
-    private let refreshResult: ResolverModule.BlocklistUpdateResult
+    private let refreshResult: SessionlessBlocklistUpdateResult
 
-    init(refreshResult: ResolverModule.BlocklistUpdateResult) {
+    init(refreshResult: SessionlessBlocklistUpdateResult) {
         self.refreshResult = refreshResult
     }
 
     func configureBlocklist(settingsPath: String) -> Bool { true }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         refreshes.record()
         return refreshResult
     }
@@ -204,11 +204,12 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
     }
 
     func testForcedRefreshStatusCodesMapToResults() {
-        XCTAssertEqual(ResolverModule.blocklistUpdateResult(1), .changed)
-        XCTAssertEqual(ResolverModule.blocklistUpdateResult(0), .unchanged)
-        XCTAssertEqual(ResolverModule.blocklistUpdateResult(2), .loadedStale)
-        XCTAssertEqual(ResolverModule.blocklistUpdateResult(-1), .failed)
-        XCTAssertEqual(ResolverModule.blocklistUpdateResult(3), .failed, "an unknown code must not read as success")
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(1), .changed)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(0), .unchanged)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(2), .loadedStale)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(3), .sessionRetired)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(-1), .failed)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(4), .failed, "an unknown code must not read as success")
     }
 
     // MARK: - Helpers

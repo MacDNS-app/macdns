@@ -69,7 +69,7 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
         )
 
         XCTAssertNil(LicenseFailClosedPolicy.effectiveDeadline(for: claimed, proof: nil))
-        XCTAssertFalse(LicenseFailClosedPolicy.isWithinGracePeriod(claimed, proof: nil))
+        XCTAssertFalse(isWithinGracePeriod(claimed, proof: nil))
     }
 
     func testDeadlineIgnoresTheValidationTimeAndExpiryTheStateClaims() {
@@ -100,7 +100,7 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
         let proof = LicenseOfflineProof(validatedAt: Date(), expiresAt: nil)
 
         XCTAssertNil(LicenseFailClosedPolicy.effectiveDeadline(for: state, proof: proof))
-        XCTAssertFalse(LicenseFailClosedPolicy.isWithinGracePeriod(state, proof: proof))
+        XCTAssertFalse(isWithinGracePeriod(state, proof: proof))
         XCTAssertEqual(LicenseFailClosedPolicy.graceHoursRemaining(state, proof: proof), 0)
     }
 
@@ -151,7 +151,7 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
     func testGraceAllowedBeforeDeadline() {
         let proof = LicenseOfflineProof(validatedAt: Date(), expiresAt: nil)
 
-        XCTAssertTrue(LicenseFailClosedPolicy.isWithinGracePeriod(paid, proof: proof))
+        XCTAssertTrue(isWithinGracePeriod(paid, proof: proof))
     }
 
     func testGraceRejectedAfterLicenseExpiry() {
@@ -160,20 +160,20 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
             expiresAt: Date().addingTimeInterval(-1)
         )
 
-        XCTAssertFalse(LicenseFailClosedPolicy.isWithinGracePeriod(paid, proof: proof))
+        XCTAssertFalse(isWithinGracePeriod(paid, proof: proof))
     }
 
     func testGraceAllowedForTrialWithoutExpiry() {
         let proof = LicenseOfflineProof(validatedAt: Date(), expiresAt: nil)
 
-        XCTAssertTrue(LicenseFailClosedPolicy.isWithinGracePeriod(trial, proof: proof))
+        XCTAssertTrue(isWithinGracePeriod(trial, proof: proof))
     }
 
     func testGraceRejectedForNonRunnableStatus() {
         let state = LicenseState(licenseKey: "key", status: .expired)
         let proof = LicenseOfflineProof(validatedAt: Date(), expiresAt: nil)
 
-        XCTAssertFalse(LicenseFailClosedPolicy.isWithinGracePeriod(state, proof: proof))
+        XCTAssertFalse(isWithinGracePeriod(state, proof: proof))
     }
 
     // MARK: - Service Admission
@@ -189,7 +189,6 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
 
         XCTAssertTrue(allowed)
         XCTAssertTrue(state.isActive)
-        XCTAssertFalse(state.isTrialExpired)
         XCTAssertEqual(info.status, .trial)
         XCTAssertNil(info.expiresAt)
         XCTAssertTrue(info.isServiceAllowed)
@@ -336,5 +335,16 @@ final class LicenseFailClosedPolicyTests: XCTestCase {
                 path: directory.appendingPathComponent("license.json")
             )
         )
+    }
+
+    /// Whether `state` admits service offline at `now`: before the deadline
+    /// `effectiveDeadline` gives, which is how the Agent decides it.
+    private func isWithinGracePeriod(
+        _ state: LicenseState,
+        proof: LicenseOfflineProof?,
+        now: Date = Date()
+    ) -> Bool {
+        guard let deadline = LicenseFailClosedPolicy.effectiveDeadline(for: state, proof: proof) else { return false }
+        return now < deadline
     }
 }

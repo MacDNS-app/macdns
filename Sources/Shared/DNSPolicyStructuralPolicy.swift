@@ -46,8 +46,7 @@ public enum DNSPolicyStructuralFailure: Error, Equatable {
 }
 
 /// When the core cannot answer, no Swift copy of the rules decides instead.
-/// `validate` reports it as `.unavailable`. `validateAndNormalize` folds both
-/// failures into `nil` and serves only callers that refuse either way.
+/// `validate` reports it as `.unavailable`.
 public enum DNSPolicyStructuralPolicy {
     private struct Collection {
         let key: String
@@ -64,19 +63,6 @@ public enum DNSPolicyStructuralPolicy {
     )
     private static let meta: [String: Any] = ["op": "policy_validate_structural"]
     private static let logger = Logger(subsystem: "app.macdns", category: "DNSPolicyStructuralPolicy")
-
-    public static func validateAndNormalize(
-        _ candidate: [String: Any]
-    ) -> ValidatedDNSPolicyConfig? {
-        try? validate(candidate, dylib: .shared).get()
-    }
-
-    static func validateAndNormalize(
-        _ candidate: [String: Any],
-        dylib: CoreDylib
-    ) -> ValidatedDNSPolicyConfig? {
-        try? validate(candidate, dylib: dylib).get()
-    }
 
     public static func validate(
         _ candidate: [String: Any],
@@ -143,7 +129,7 @@ public enum DNSPolicyStructuralPolicy {
 
     /// The document `dns_apply_policy_snapshot` reads, built by
     /// `policy_build_runtime_snapshot` from the same projection as
-    /// `validateAndNormalize`: structural validation, then the enabled entries
+    /// `validate`: structural validation, then the enabled entries
     /// in document order with names as written. The bytes are the core's,
     /// handed on unchanged. The resolver runs the semantic rules when it
     /// applies them. `.rejected` carries the structural reason, `.unavailable`

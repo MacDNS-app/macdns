@@ -132,36 +132,6 @@ public enum DNSPolicySemanticPolicy {
         }
     }
 
-    /// The one gate for a name that appears in RDATA (CNAME, PTR, NS, MX).
-    /// Used by the App UI, the App's file fallback and the agent's save path
-    /// so the three cannot drift. Mirrors `domain_name::validate_rdata_target`.
-    public static func targetNameRejection(
-        _ value: String
-    ) -> DNSPolicySemanticRejection? {
-        targetNameRejection(value, dylib: .shared)
-    }
-
-    static func targetNameRejection(
-        _ value: String,
-        dylib: CoreDylib
-    ) -> DNSPolicySemanticRejection? {
-        let op = "domain_canonicalize"
-        switch run(["op": op, "name": value, "role": "rdata_target"], dylib: dylib) {
-        case .failure(let unavailable):
-            return unavailable
-        case .success(let data):
-            // `rdata_target` only validates, so `canonical` is always null.
-            switch (data["canonical"], data["error"]) {
-            case (is NSNull, is NSNull):
-                return nil
-            case (is NSNull, let reason as String):
-                return DNSPolicySemanticRejection(reason)
-            default:
-                return malformed(op)
-            }
-        }
-    }
-
     private static let logger = Logger(subsystem: "app.macdns", category: "DNSPolicySemanticPolicy")
 
     /// The `data` object of one op, or the rejection that stands in for it.

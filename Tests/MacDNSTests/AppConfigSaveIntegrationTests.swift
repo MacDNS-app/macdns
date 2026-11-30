@@ -81,7 +81,7 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             1
         )
         XCTAssertEqual(
-            try QueryHistorySettings(config: snapshot),
+            try QueryHistorySettings(persisted: snapshot),
             QueryHistorySettings(enabled: false, retentionDays: 14, popularCount: 500, popularDays: 14)
         )
         XCTAssertNil(snapshot["timestamp"])

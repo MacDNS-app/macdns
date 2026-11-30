@@ -327,7 +327,12 @@ final class BlockedQueryLogTests: XCTestCase {
         ResolverModule.setBlockedLineLogger(SamplerTap.shared)
 
         let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        let env = AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: port)
+        let networkReadyGate = IsolatedNetworkReadyGate(initiallyOpen: false)
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            networkReadyGate: networkReadyGate.workGate
+        )
         let agent = MacDNSAgent(environment: env)
         XCTAssertTrue(
             ResolverModule.shared.configureHistory(
@@ -357,7 +362,7 @@ final class BlockedQueryLogTests: XCTestCase {
         )
         let gateOpened = DispatchSemaphore(value: 0)
         Task {
-            await env.isolatedNetworkReadyGate?.open()
+            await networkReadyGate.open()
             gateOpened.signal()
         }
         XCTAssertEqual(gateOpened.wait(timeout: .now() + 5), .success)
@@ -403,7 +408,7 @@ final class BlockedQueryLogTests: XCTestCase {
         // The suppressed count must survive a resolver restart: the next line
         // the new session delivers reports it at INFO first.
         let restartStopped = expectation(description: "agent stopped for restart")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok, "the restart's Stop must confirm Stopped")
             restartStopped.fulfill()
         }
@@ -472,7 +477,7 @@ final class BlockedQueryLogTests: XCTestCase {
         XCTAssertEqual(probeEntries.map { Self.trimmed($0.name) }, ["\(probeLabel).blocked-test.example"])
 
         let stopped = expectation(description: "agent stopped")
-        agent.stopResolver { ok in
+        agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok, "hermetic Stop must confirm Stopped")
             stopped.fulfill()
         }

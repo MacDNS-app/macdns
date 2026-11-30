@@ -28,7 +28,7 @@ import XCTest
 /// `DNSPolicyStructuralFacadeTests`.
 final class ConfigABICharacterizationTests: XCTestCase {
     private static let facadeOps: Set<String> = [
-        "domain_canonicalize", "address_inspect", "address_parse_dhcp_option6", "address_merge_servers",
+        "domain_canonicalize", "address_inspect", "address_merge_servers",
         "policy_validate_semantic", "policy_build_runtime_snapshot",
         "ui_validate_domain", "ui_validate_ip", "ui_public_tld_warning", "ui_reserved_tlds",
         "policy_metadata", "canonicalize_doh_providers",
@@ -40,13 +40,7 @@ final class ConfigABICharacterizationTests: XCTestCase {
     }
 
     func testDomainCanonicalize() throws { try check("domain_canonicalize") }
-    func testDomainClaimsSubnamesHasNoSwiftImplementation() throws {
-        let fixture = try ConfigABIFixture.load("domain_claims_subnames")
-        XCTAssertEqual(fixture.baselineSource, "rust")
-        XCTAssertFalse(fixture.vectors.isEmpty)
-    }
     func testAddressInspect() throws { try check("address_inspect") }
-    func testAddressParseDHCPOption6() throws { try check("address_parse_dhcp_option6") }
     func testAddressMergeServers() throws { try check("address_merge_servers") }
     func testUIValidateDomain() throws { try check("ui_validate_domain") }
     func testUIValidateIP() throws { try check("ui_validate_ip") }
@@ -187,8 +181,7 @@ enum ConfigABISwiftOracle {
     }
 
     static let ops = [
-        "domain_canonicalize", "domain_claims_subnames", "address_inspect",
-        "address_parse_dhcp_option6", "address_merge_servers", "ui_validate_domain",
+        "domain_canonicalize", "address_inspect", "address_merge_servers", "ui_validate_domain",
         "ui_validate_ip", "ui_validate_override_value", "ui_public_tld_warning",
         "ui_reserved_tlds", "policy_metadata", "canonicalize_doh_providers",
         "policy_validate_structural", "policy_validate_semantic",
@@ -206,9 +199,6 @@ enum ConfigABISwiftOracle {
                 "unusable_kind": optional(DNSResolverAddressParser.unusableForwardTargetKind(value)),
                 "usable_forward_target": DNSResolverAddressParser.isUsableForwardTarget(value),
             ]
-        case "address_parse_dhcp_option6":
-            let option6 = try base64(meta, "option6_b64")
-            return ["servers": DNSResolverAddressParser.ipv4Addresses(fromDHCPOption6: option6)]
         case "address_merge_servers":
             return try mergeServers(meta)
         case "ui_validate_domain":

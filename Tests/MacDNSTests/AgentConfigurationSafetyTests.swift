@@ -47,7 +47,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         )
         let newerSettings = environment.settings(BlocklistTestSettings.malware)
         resolver.onFirstRejectedConfigure = {
-            _ = environment.manager.rollback(to: newerSettings)
+            _ = environment.store.mutate { _ in newerSettings }
         }
 
         let result = waitForBlocklistUpdate(
@@ -88,7 +88,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         )
         let newerSettings = environment.settings(BlocklistTestSettings.malware)
         resolver.onReload = {
-            _ = environment.manager.rollback(to: newerSettings)
+            _ = environment.store.mutate { _ in newerSettings }
         }
         var failedSettings = environment.settings(BlocklistTestSettings.ads)
         failedSettings.enabled = false
@@ -177,35 +177,39 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(recovery.events, [.stop, .bypass, .forcedStop])
     }
 
-    /// Admission validates the incoming payload. The merge must not be able to
-    /// hand `writeFile` policy that was never admitted. Structural
-    /// normalization always materializes both collections, so the candidate,
-    /// never the persisted document, decides them.
+    /// The core merges a payload over the persisted document and admits the
+    /// result. A payload that omits the policy collections clears them, so a
+    /// persisted entry the semantic admission refuses cannot ride into an
+    /// accepted save that only the payload was checked for.
     func testMergedMutationCannotResurrectPolicyAdmissionDidNotValidate() throws {
-        let persistedZone: [String: Any] = [
-            "id": UUID().uuidString,
-            "domain": "legacy.example",
-            "forwardIP": "10.0.0.53",
-            "enabled": true,
-        ]
         let persisted: [String: Any] = [
-            "configRevision": ConfigRevision(4),
-            "customZones": [persistedZone],
-            "dnsOverrides": [persistedZone],
+            "configRevision": 4,
+            "customZones": [[
+                "id": UUID().uuidString,
+                "domain": "legacy.example",
+                "forwardIP": "0.0.0.0",
+                "enabled": true,
+            ]],
+            "dnsOverrides": [[
+                "id": UUID().uuidString,
+                "domain": "legacy.example",
+                "qtype": "A",
+                "value": "not-an-address",
+                "enabled": true,
+            ]],
         ]
-        let candidate = try XCTUnwrap(
-            DNSPolicyStructuralPolicy.validateAndNormalize(["isEnabled": true])
-        ).normalizedConfig
+        XCTAssertNotNil(MacDNSAgent.fullConfigAdmissionRejection(for: persisted))
 
-        let merged = FullConfigMutationMergePolicy.merged(
-            candidate: candidate,
-            persisted: persisted,
-            defaults: [:]
+        let prepared = try PreparedSaveProbe.prepare(
+            incoming: ["configRevision": 4, "isEnabled": true],
+            persisted: persisted
         )
 
-        XCTAssertEqual((merged["customZones"] as? [[String: Any]])?.count, 0)
-        XCTAssertEqual((merged["dnsOverrides"] as? [[String: Any]])?.count, 0)
-        XCTAssertNil(MacDNSAgent.fullConfigAdmissionRejection(for: merged))
+        XCTAssertEqual(prepared.status, .accepted)
+        let accepted = try XCTUnwrap(prepared.acceptedDocument)
+        XCTAssertEqual((accepted["customZones"] as? [Any])?.count, 0)
+        XCTAssertEqual((accepted["dnsOverrides"] as? [Any])?.count, 0)
+        XCTAssertNil(MacDNSAgent.fullConfigAdmissionRejection(for: accepted))
     }
 
     func testCodeSignValidationBuildsParseableClientRequirement() {
@@ -222,74 +226,47 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertNotNil(requirement)
     }
 
+    /// A stale save is classified before any transaction opens, so nothing
+    /// is applied or written.
     func testStaleRevisionIsRejectedBeforeRuntimeApply() throws {
-        let harness = AcceptedFullConfigTransactionHarness(failure: .allowlist)
-        let persisted = harness.oldConfig
-        var incoming = harness.pendingConfig
-        incoming["configRevision"] = ConfigRevision(3)
-
-        let classification = try AgentConfigRevisionPolicy.classify(
-            incoming: incoming,
-            persisted: persisted
+        let prepared = try PreparedSaveProbe.prepare(
+            incoming: ["configRevision": 3, "isEnabled": true],
+            persisted: ["configRevision": 4, "isEnabled": false]
         )
 
-        XCTAssertEqual(classification, .conflict)
-
-        let response = performFullConfigTransaction(
-            using: harness,
-            classification: classification,
-            persistedRevision: 4,
-            oldConfig: persisted,
-            fullConfig: incoming
-        )
-
-        XCTAssertEqual(response.status, .conflict)
-        XCTAssertEqual(response.authoritativeRevision, 4)
-        assertNoFullConfigCollaboratorCalls(harness)
+        XCTAssertEqual(prepared.status, .conflict)
+        XCTAssertEqual(prepared.authoritativeRevision, 4)
+        XCTAssertNil(prepared.transactionID)
     }
 
     func testAcceptedSaveIncrementsRevisionExactlyOnce() throws {
-        let classification = try AgentConfigRevisionPolicy.classify(
+        let prepared = try PreparedSaveProbe.prepare(
             incoming: ["configRevision": 4, "isEnabled": true],
             persisted: ["configRevision": 4, "isEnabled": false]
         )
 
-        XCTAssertEqual(classification, .accept(nextRevision: 5))
+        XCTAssertEqual(prepared.status, .accepted)
+        XCTAssertEqual(prepared.nextRevision, 5)
     }
 
     func testIdenticalRetryReturnsAlreadyCommittedWithoutMutation() throws {
-        let harness = AcceptedFullConfigTransactionHarness(failure: .allowlist)
-        var incoming = harness.oldConfig
-        incoming["configRevision"] = ConfigRevision(4)
-        var persisted = harness.oldConfig
-        persisted["configRevision"] = ConfigRevision(5)
-        let classification = try AgentConfigRevisionPolicy.classify(
-            incoming: incoming,
-            persisted: persisted
+        let prepared = try PreparedSaveProbe.prepare(
+            incoming: ["configRevision": 4, "isEnabled": true],
+            persisted: ["configRevision": 5, "isEnabled": true]
         )
 
-        XCTAssertEqual(classification, .idempotentSuccess)
-
-        let response = performFullConfigTransaction(
-            using: harness,
-            classification: classification,
-            persistedRevision: 5,
-            oldConfig: persisted,
-            fullConfig: incoming
-        )
-
-        XCTAssertEqual(response.status, .alreadyCommitted)
-        XCTAssertEqual(response.authoritativeRevision, 5)
-        assertNoFullConfigCollaboratorCalls(harness)
+        XCTAssertEqual(prepared.status, .alreadyCommitted)
+        XCTAssertEqual(prepared.authoritativeRevision, 5)
+        XCTAssertNil(prepared.transactionID)
     }
 
     func testDifferentRetryAtConsumedRevisionIsRejected() throws {
-        let classification = try AgentConfigRevisionPolicy.classify(
+        let prepared = try PreparedSaveProbe.prepare(
             incoming: ["configRevision": 4, "isEnabled": false],
             persisted: ["configRevision": 5, "isEnabled": true]
         )
 
-        XCTAssertEqual(classification, .conflict)
+        XCTAssertEqual(prepared.status, .conflict)
     }
 
     func testAcceptedAllowlistFailureRollsBackConsumedRevision() throws {
@@ -396,7 +373,6 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(harness.backendBounceCallCount, 0)
         XCTAssertEqual(harness.rollbackCallCount, 0)
         XCTAssertEqual(harness.commitCallCount, 0)
-        XCTAssertNil(harness.rollbackConfig)
         XCTAssertEqual(harness.persistedDomain, "old.example")
     }
 
@@ -418,12 +394,21 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(harness.persistedDomain, "old.example")
     }
 
-    func testAgentOwnedMutationRefusesRevisionOverflow() {
-        XCTAssertNil(
-            AgentConfigRevisionPolicy.configForAgentOwnedMutation(
-                ["configRevision": ConfigRevision.max]
-            )
+    /// An Agent-owned write (blocklist settings) never wraps the revision.
+    func testAgentOwnedMutationRefusesRevisionOverflow() throws {
+        let environment = try blocklistEnvironment(
+            resolver: AcceptingBlocklistResolver(),
+            initialSettings: BlocklistTestSettings.disabled
         )
+        guard case .valid(var exhausted) = StateFileLock.load(stateFile: environment.stateFile) else {
+            return XCTFail("the environment must hold a valid state.json")
+        }
+        exhausted["configRevision"] = ConfigRevision.max
+        try JSONSerialization.data(withJSONObject: exhausted).write(to: environment.stateFile)
+        let before = try Data(contentsOf: environment.stateFile)
+
+        XCTAssertNil(environment.store.mutate { _ in environment.settings(BlocklistTestSettings.ads) })
+        XCTAssertEqual(try Data(contentsOf: environment.stateFile), before)
     }
 
     func testLifecycleGenerationPolicyRejectsConcurrentStop() {
@@ -493,6 +478,15 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         }
     }
 
+    private func acceptedDocument(
+        incoming: [String: Any],
+        persisted: [String: Any]?
+    ) throws -> [String: Any] {
+        let prepared = try PreparedSaveProbe.prepare(incoming: incoming, persisted: persisted)
+        XCTAssertEqual(prepared.status, .accepted, "\(prepared.detail ?? "")")
+        return try XCTUnwrap(prepared.acceptedDocument)
+    }
+
     private func waitForBlocklistUpdate(
         manager: BlocklistManager, settings: BlocklistSettings, reloadAfterUpdate: Bool = false
     ) -> Bool {
@@ -517,8 +511,6 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertNotEqual(response.status, .committed)
         XCTAssertEqual(response.authoritativeRevision, 5)
         XCTAssertEqual(response.rejectionReason, .runtimeApplyFailure)
-        let rollback = try XCTUnwrap(harness.rollbackConfig)
-        XCTAssertEqual(ConfigRevisionPolicy.revision(from: rollback), 5)
         XCTAssertEqual(harness.persistedDomain, "old.example")
         XCTAssertEqual(harness.allowlistDomain, "allowed.old.example")
         XCTAssertEqual(harness.zoneDomain, "zone.old.example")
@@ -540,13 +532,13 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
     private func performFullConfigTransaction(
         using harness: AcceptedFullConfigTransactionHarness,
-        classification: ConfigSaveRequestClassification = .accept(nextRevision: 5),
+        nextRevision: ConfigRevision = 5,
         persistedRevision: ConfigRevision = 4,
         oldConfig: [String: Any]? = nil,
         fullConfig: [String: Any]? = nil
     ) -> FullConfigSaveResponse {
         MacDNSAgent.performFullConfigTransaction(
-            classification: classification,
+            nextRevision: nextRevision,
             persistedRevision: persistedRevision,
             oldConfig: oldConfig ?? harness.oldConfig,
             fullConfig: fullConfig ?? harness.pendingConfig,
@@ -557,22 +549,6 @@ final class AgentConfigurationSafetyTests: XCTestCase {
             applyZonesAndOverrides: harness.applyZonesAndOverrides,
             reloadBlocklist: harness.reloadBlocklist
         )
-    }
-
-    private func assertNoFullConfigCollaboratorCalls(
-        _ harness: AcceptedFullConfigTransactionHarness
-    ) {
-        XCTAssertEqual(harness.prepareCallCount, 0)
-        XCTAssertEqual(harness.optionsCallCount, 0)
-        XCTAssertEqual(harness.policySnapshotCallCount, 0)
-        XCTAssertEqual(harness.fileWriteCallCount, 0)
-        XCTAssertEqual(harness.allowlistCallCount, 0)
-        XCTAssertEqual(harness.zonesAndOverridesCallCount, 0)
-        XCTAssertEqual(harness.blocklistCallCount, 0)
-        XCTAssertEqual(harness.backendBounceCallCount, 0)
-        XCTAssertEqual(harness.rollbackCallCount, 0)
-        XCTAssertEqual(harness.commitCallCount, 0)
-        XCTAssertEqual(harness.historyCallCount, 0)
     }
 
     func testConcurrentStopWaitsForTheInFlightStopBeforeAnswering() {
@@ -629,16 +605,41 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(waitCount, 1)
     }
 
-    func testMutationKeepsPersistedValuesForFieldsTheCallerOmitted() {
-        let merged = FullConfigMutationMergePolicy.merged(
-            candidate: ["isEnabled": true],
-            persisted: ["isEnabled": false, "blockDohDotEnabled": false],
-            defaults: ["isEnabled": false, "blockDohDotEnabled": true, "dnssecEnabled": true]
+    /// Field precedence of a save, as the core merges it: what the caller
+    /// sent, then what is persisted (unknown keys of a newer build included),
+    /// then the shipped defaults. Starting from the defaults would reset every
+    /// field a caller omitted.
+    func testMutationKeepsPersistedValuesForFieldsTheCallerOmitted() throws {
+        let accepted = try acceptedDocument(
+            incoming: ["configRevision": 4, "isEnabled": true, "fromNewerClient": 1],
+            persisted: ["configRevision": 4, "isEnabled": false, "blockDohDotEnabled": true, "fromNewerBuild": "keep-me"]
         )
 
-        XCTAssertEqual(merged["isEnabled"] as? Bool, true)
-        XCTAssertEqual(merged["blockDohDotEnabled"] as? Bool, false)
-        XCTAssertEqual(merged["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(accepted["isEnabled"] as? Bool, true)
+        XCTAssertEqual(accepted["blockDohDotEnabled"] as? Bool, true)
+        XCTAssertEqual(accepted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(accepted["fromNewerClient"] as? Int, 1)
+        XCTAssertEqual(accepted["fromNewerBuild"] as? String, "keep-me")
+    }
+
+    func testMutationLetsTheCallerOverrideEveryPersistedValue() throws {
+        let zone: [String: Any] = [
+            "id": UUID().uuidString, "domain": "corp.example", "forwardIP": "10.0.0.53", "enabled": true,
+        ]
+        let accepted = try acceptedDocument(
+            incoming: ["configRevision": 4, "isEnabled": false, "customZones": [[String: Any]]()],
+            persisted: ["configRevision": 4, "isEnabled": true, "customZones": [zone]]
+        )
+
+        XCTAssertEqual(accepted["isEnabled"] as? Bool, false)
+        XCTAssertEqual((accepted["customZones"] as? [Any])?.count, 0)
+    }
+
+    func testDefaultsApplyWhenThereIsNoPersistedState() throws {
+        let accepted = try acceptedDocument(incoming: ["configRevision": 0], persisted: nil)
+
+        XCTAssertEqual(accepted["isEnabled"] as? Bool, false)
+        XCTAssertEqual(accepted["blockDohDotEnabled"] as? Bool, false)
     }
 
     func testShippedDefaultsLeaveDoHBlockingOff() {
@@ -678,40 +679,6 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
             XCTAssertEqual(normalized["blockDohDotEnabled"] as? Bool, false)
         }
-    }
-
-    func testMutationPreservesUnknownTopLevelFieldsFromBothSides() {
-        let merged = FullConfigMutationMergePolicy.merged(
-            candidate: ["fromNewerClient": 1],
-            persisted: ["fromNewerBuild": "keep-me"],
-            defaults: ["isEnabled": false]
-        )
-
-        XCTAssertEqual(merged["fromNewerClient"] as? Int, 1)
-        XCTAssertEqual(merged["fromNewerBuild"] as? String, "keep-me")
-        XCTAssertEqual(merged["isEnabled"] as? Bool, false)
-    }
-
-    func testMutationLetsTheCallerOverrideEveryPersistedValue() {
-        let merged = FullConfigMutationMergePolicy.merged(
-            candidate: ["isEnabled": false, "customZones": [[String: Any]]()],
-            persisted: ["isEnabled": true, "customZones": [["id": "x"]]],
-            defaults: ["isEnabled": false, "customZones": [[String: Any]]()]
-        )
-
-        XCTAssertEqual(merged["isEnabled"] as? Bool, false)
-        XCTAssertEqual((merged["customZones"] as? [Any])?.count, 0)
-    }
-
-    func testDefaultsApplyWhenThereIsNoPersistedState() {
-        let merged = FullConfigMutationMergePolicy.merged(
-            candidate: [:],
-            persisted: [:],
-            defaults: ["isEnabled": false, "blockDohDotEnabled": true]
-        )
-
-        XCTAssertEqual(merged["isEnabled"] as? Bool, false)
-        XCTAssertEqual(merged["blockDohDotEnabled"] as? Bool, true)
     }
 
     func testAdmissionRejectsPayloadsJSONSerializationCannotEncode() {
@@ -979,12 +946,12 @@ private struct BlocklistTestEnvironment {
     }
 }
 
-private final class RejectingBlocklistResolver: BlocklistResolverBackend {
+private final class RejectingBlocklistResolver: SessionlessBlocklistBackend {
     func configureBlocklist(settingsPath: String) -> Bool {
         false
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         .unchanged
     }
 
@@ -994,7 +961,7 @@ private final class RejectingBlocklistResolver: BlocklistResolverBackend {
 
 }
 
-private final class InterleavedRejectingBlocklistResolver: BlocklistResolverBackend {
+private final class InterleavedRejectingBlocklistResolver: SessionlessBlocklistBackend {
     var onFirstRejectedConfigure: (() -> Void)?
     private var configureCallCount = 0
 
@@ -1006,7 +973,7 @@ private final class InterleavedRejectingBlocklistResolver: BlocklistResolverBack
         return false
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         .unchanged
     }
 
@@ -1016,12 +983,12 @@ private final class InterleavedRejectingBlocklistResolver: BlocklistResolverBack
 
 }
 
-private final class AcceptingBlocklistResolver: BlocklistResolverBackend {
+private final class AcceptingBlocklistResolver: SessionlessBlocklistBackend {
     func configureBlocklist(settingsPath: String) -> Bool {
         true
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         .unchanged
     }
 
@@ -1031,14 +998,14 @@ private final class AcceptingBlocklistResolver: BlocklistResolverBackend {
 
 }
 
-private final class ReloadFailingBlocklistResolver: BlocklistResolverBackend {
+private final class ReloadFailingBlocklistResolver: SessionlessBlocklistBackend {
     var onReload: (() -> Void)?
 
     func configureBlocklist(settingsPath: String) -> Bool {
         true
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         .unchanged
     }
 
@@ -1049,7 +1016,7 @@ private final class ReloadFailingBlocklistResolver: BlocklistResolverBackend {
 
 }
 
-private final class CountingBlocklistResolver: BlocklistResolverBackend {
+private final class CountingBlocklistResolver: SessionlessBlocklistBackend {
     private(set) var configureCallCount = 0
 
     func configureBlocklist(settingsPath: String) -> Bool {
@@ -1057,7 +1024,7 @@ private final class CountingBlocklistResolver: BlocklistResolverBackend {
         return true
     }
 
-    func forceBlocklistUpdateResult() -> ResolverModule.BlocklistUpdateResult {
+    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
         .unchanged
     }
 
@@ -1106,7 +1073,6 @@ private final class AcceptedFullConfigTransactionHarness {
     private(set) var dnssecEnabled = true
     private(set) var historySettings = AcceptedFullConfigTransactionHarness.oldHistory
     private(set) var blocklistState = BlocklistState.old
-    private(set) var rollbackConfig: [String: Any]?
     private(set) var prepareCallCount = 0
     private(set) var optionsCallCount = 0
     private(set) var policySnapshotCallCount = 0
@@ -1246,11 +1212,12 @@ private final class AcceptedFullConfigTransactionHarness {
         steps.append("commit")
     }
 
-    /// Restores the policy only from `previousPolicy`, as the Agent does.
-    func rollback(_ config: [String: Any], previousPolicy: Data?) -> Bool {
+    /// Writes back the persisted document, as the core's rollback write does,
+    /// and restores the policy only from `previousPolicy`, as the Agent does.
+    func rollback(previousPolicy: Data?) -> Bool {
         rollbackCallCount += 1
         steps.append("rollback")
-        rollbackConfig = config
+        let config = oldConfig
         persistedConfig = config
         persistedDomain = config["persistedDomain"] as? String ?? ""
         allowlistDomain = Self.allowlistDomain(from: config)

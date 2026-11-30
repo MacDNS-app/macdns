@@ -35,9 +35,6 @@ struct CachedDb {
     /// only while a fresh `fstatat` capture equals it, so reuse never opens
     /// `lock.mdb` and a manual or legacy in-place swap reopens instead.
     identity: VerifiedEnvIdentity,
-    /// The env directory's inode, the part of `identity` the cache tests read.
-    #[cfg(test)]
-    inode: u64,
 }
 
 static DB_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedDb>>> = OnceLock::new();
@@ -72,8 +69,6 @@ fn open_or_reuse_in(
         path,
         CachedDb {
             db: db.clone(),
-            #[cfg(test)]
-            inode: after.env.ino,
             identity: after,
         },
     );
@@ -156,13 +151,10 @@ pub(crate) fn verify_env_in(dir: &VerifiedDirChain, env_name: &OsStr) -> crate::
 }
 
 /// The verified directory holding `db_path` and the env's name inside it.
-///
-/// With `blocklists_dir`, `db_path` must lie under it and every component in
-/// between is opened with `O_NOFOLLOW`. Without it, the env's own parent is
-/// the trusted root, which still refuses a symlinked env, `data.mdb` or
-/// `lock.mdb`.
+/// `db_path` must lie under `blocklists_dir` and every component in between
+/// is opened with `O_NOFOLLOW`.
 fn env_location(
-    blocklists_dir: Option<&Path>,
+    blocklists_dir: &Path,
     db_path: &Path,
 ) -> crate::lmdb::Result<(VerifiedDirChain, OsString)> {
     let (Some(parent), Some(Component::Normal(env_name))) =
@@ -173,19 +165,14 @@ fn env_location(
             db_path.display()
         )));
     };
-    let chain = match blocklists_dir {
-        Some(root) => {
-            let rel = parent.strip_prefix(root).map_err(|_| {
-                BlocklistError::Containment(format!(
-                    "blocklist db path {} is outside {}",
-                    db_path.display(),
-                    root.display()
-                ))
-            })?;
-            open_trusted_blocklists_root(root, false)?.descend(rel, false)?
-        }
-        None => open_trusted_blocklists_root(parent, false)?,
-    };
+    let rel = parent.strip_prefix(blocklists_dir).map_err(|_| {
+        BlocklistError::Containment(format!(
+            "blocklist db path {} is outside {}",
+            db_path.display(),
+            blocklists_dir.display()
+        ))
+    })?;
+    let chain = open_trusted_blocklists_root(blocklists_dir, false)?.descend(rel, false)?;
     Ok((chain, env_name.to_os_string()))
 }
 
@@ -277,11 +264,6 @@ pub(crate) fn note_filtering_degraded(source: &str, err: &str) {
         source,
         err
     );
-}
-
-/// Total fail-open events on the filtering plane since process start.
-pub fn filtering_degraded_count() -> u64 {
-    FILTERING_DEGRADED.load(Ordering::Relaxed)
 }
 
 /// `AllowlistDb::open` sets up a write transaction, so retrying it on every
@@ -652,27 +634,13 @@ impl ReloadOutcome {
 
 /// Called by the scheduler on configure and refresh, and by the reload FFI.
 /// Each caller logs the outcome, because only the caller knows what follows.
-/// Each env's own parent is its trusted root. Callers that know the
-/// `blocklists/` directory use [`reload_from_config_in`].
-pub fn reload_from_config(cfg: &BlocklistConfig, source: &str) -> ReloadOutcome {
-    reload_from_config_under(cfg, None, source)
-}
-
-/// [`reload_from_config`] with `blocklists_dir` as the trusted root: every
-/// selected env must lie under it, and every directory in between is opened
-/// without following symlinks. An env outside it, or behind a symlink, counts
-/// as a database that failed to open.
+/// `blocklists_dir` is the trusted root: every selected env must lie under
+/// it, and every directory in between is opened without following symlinks.
+/// An env outside it, or behind a symlink, counts as a database that failed
+/// to open.
 pub(crate) fn reload_from_config_in(
     cfg: &BlocklistConfig,
     blocklists_dir: &Path,
-    source: &str,
-) -> ReloadOutcome {
-    reload_from_config_under(cfg, Some(blocklists_dir), source)
-}
-
-fn reload_from_config_under(
-    cfg: &BlocklistConfig,
-    blocklists_dir: Option<&Path>,
     source: &str,
 ) -> ReloadOutcome {
     let slot = BLOCKLIST.get_or_init(|| ArcSwap::from_pointee(MultiCategoryDb::new()));
@@ -734,11 +702,7 @@ fn prune_unused_cached_dbs() {
 
 /// Drops the cached handles whose env no longer has the identity they were
 /// opened at, so the build after it reopens them.
-fn drop_stale_cached_dbs(
-    cfg: &BlocklistConfig,
-    blocklists_dir: Option<&Path>,
-    source: &str,
-) -> usize {
+fn drop_stale_cached_dbs(cfg: &BlocklistConfig, blocklists_dir: &Path, source: &str) -> usize {
     if !cfg.enabled {
         return 0;
     }
@@ -775,14 +739,9 @@ struct BuildDbResult {
     missing: usize,
 }
 
-#[cfg(test)]
-fn build_db_from_config(cfg: &BlocklistConfig, source: &str) -> MultiCategoryDb {
-    build_db_from_config_with_stats(cfg, None, source).db
-}
-
 fn build_db_from_config_with_stats(
     cfg: &BlocklistConfig,
-    blocklists_dir: Option<&Path>,
+    blocklists_dir: &Path,
     source: &str,
 ) -> BuildDbResult {
     if !cfg.enabled {
@@ -995,7 +954,8 @@ static BLOCKED_DROP_LOG_ANCHOR: Mutex<Option<Instant>> = Mutex::new(None);
 const BLOCKED_DROP_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Observations dropped by a full telemetry queue since process start.
-pub fn blocked_events_dropped() -> u64 {
+#[cfg(test)]
+fn blocked_events_dropped() -> u64 {
     BLOCKED_DROPPED.load(Ordering::Relaxed)
 }
 
@@ -1244,6 +1204,26 @@ mod tests {
     use super::test_lock as lock;
     use super::*;
     use hickory_proto::rr::RecordType;
+
+    /// The directory holding every env `cfg` selects, the trusted root of
+    /// these tests.
+    fn shared_parent(cfg: &BlocklistConfig) -> PathBuf {
+        let parents: std::collections::HashSet<&Path> = cfg
+            .blocklists
+            .iter()
+            .map(|entry| entry.db_path.parent().unwrap())
+            .collect();
+        assert_eq!(parents.len(), 1, "the selected envs share one directory");
+        parents.into_iter().next().unwrap().to_path_buf()
+    }
+
+    fn reload_from_config(cfg: &BlocklistConfig, source: &str) -> ReloadOutcome {
+        reload_from_config_in(cfg, &shared_parent(cfg), source)
+    }
+
+    fn build_db_from_config(cfg: &BlocklistConfig, source: &str) -> MultiCategoryDb {
+        build_db_from_config_with_stats(cfg, &shared_parent(cfg), source).db
+    }
 
     #[test]
     fn decision_without_init_is_allow() {
@@ -1695,14 +1675,14 @@ mod tests {
             .expect("lazy open ok")
             .expect("returned handle");
         let name = crate::lmdb::DomainName::new("example.com").unwrap();
-        db.add_domain(&name).unwrap();
+        db.replace_domains(std::slice::from_ref(&name)).unwrap();
 
         let slot_view = allowlist_slot().load();
         let handle = slot_view
             .as_ref()
             .as_ref()
             .expect("allowlist slot populated");
-        assert!(handle.contains(&name).unwrap());
+        assert_eq!(handle.list_domains().unwrap(), ["example.com"]);
 
         // Startup path: Swift registered the path, but no UI allowlist call
         // opened the env before DNS queries arrived.
@@ -1710,13 +1690,12 @@ mod tests {
         drop(db);
         allowlist_slot().store(Arc::new(None));
         let block_dir = tmp.path().join("blocked.db");
-        let blocked = BlocklistDb::open_for_write(&block_dir).unwrap();
-        blocked.insert(&name).unwrap();
+        let blocked = crate::lmdb::containment::test_support::create_env(&block_dir).unwrap();
+        blocked.insert_batch(std::slice::from_ref(&name)).unwrap();
         drop(blocked);
         let cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![crate::lmdb::BlocklistEntry {
-                name: "Test".into(),
                 tag: "test".into(),
                 db_path: block_dir.clone(),
                 action: serde_json::from_str("\"null\"").unwrap(),
@@ -1753,13 +1732,13 @@ mod tests {
         set_allowlist_path(&corrupt);
 
         let block_dir = temp.join("blocked.db");
-        let db = BlocklistDb::open_for_write(&block_dir).unwrap();
-        db.insert(&DomainName::new(domain).unwrap()).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&block_dir).unwrap();
+        db.insert_batch(&[DomainName::new(domain).unwrap()])
+            .unwrap();
         drop(db);
         let cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![crate::lmdb::BlocklistEntry {
-                name: "Test".into(),
                 tag: "test".into(),
                 db_path: block_dir.clone(),
                 action: crate::lmdb::BlockAction::Nxdomain,
@@ -1850,10 +1829,9 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let db_dir = temp.path().join("category.db");
-        drop(BlocklistDb::open_for_write(&db_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&db_dir).unwrap());
 
         let entry = BlocklistEntry {
-            name: "Test".into(),
             tag: "test".into(),
             db_path: db_dir.clone(),
             action: BlockAction::Nxdomain,
@@ -1867,7 +1845,7 @@ mod tests {
             let cache = db_cache().lock().unwrap();
             cache
                 .get(&db_dir)
-                .map(|c| c.inode)
+                .map(|c| c.identity.env.ino)
                 .expect("first load cached")
         };
 
@@ -1876,7 +1854,7 @@ mod tests {
         let old = temp.path().join("category.db.old");
         std::fs::rename(&db_dir, &old).unwrap();
         let replacement = temp.path().join("category.db.new");
-        drop(BlocklistDb::open_for_write(&replacement).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&replacement).unwrap());
         std::fs::rename(&replacement, &db_dir).unwrap();
 
         // The inode changed, so the cache must not reuse the env.
@@ -1885,7 +1863,7 @@ mod tests {
             let cache = db_cache().lock().unwrap();
             cache
                 .get(&db_dir)
-                .map(|c| c.inode)
+                .map(|c| c.identity.env.ino)
                 .expect("second load cached")
         };
         assert_ne!(
@@ -1907,13 +1885,13 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_dir = temp.path().join("category.db");
         let entry = BlocklistEntry {
-            name: "Test".into(),
             tag: "old-tag".into(),
             db_path: db_dir.clone(),
             action: BlockAction::Nxdomain,
         };
-        let db = BlocklistDb::open_for_write(&db_dir).unwrap();
-        db.insert(&DomainName::new("ads.example").unwrap()).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_dir).unwrap();
+        db.insert_batch(&[DomainName::new("ads.example").unwrap()])
+            .unwrap();
         drop(db);
 
         let first_cfg = crate::lmdb::BlocklistConfig {
@@ -1930,7 +1908,6 @@ mod tests {
         let second_cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Test".into(),
                 tag: "new-tag".into(),
                 db_path: db_dir.clone(),
                 action: BlockAction::Localhost,
@@ -1957,13 +1934,13 @@ mod tests {
         let second_dir = temp.path().join("category.222.db");
 
         let create_db = |path: &Path, domain: &str| {
-            let db = BlocklistDb::open_for_write(path).unwrap();
-            db.insert(&DomainName::new(domain).unwrap()).unwrap();
+            let db = crate::lmdb::containment::test_support::create_env(path).unwrap();
+            db.insert_batch(&[DomainName::new(domain).unwrap()])
+                .unwrap();
         };
         let cfg = |path: &Path| crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Test".into(),
                 tag: "test".into(),
                 db_path: path.to_path_buf(),
                 action: BlockAction::Nxdomain,
@@ -2014,12 +1991,11 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let good_dir = temp.path().join("good.db");
-        drop(BlocklistDb::open_for_write(&good_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&good_dir).unwrap());
 
         let good_cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Good".into(),
                 tag: "good".into(),
                 db_path: good_dir.clone(),
                 action: BlockAction::Nxdomain,
@@ -2036,7 +2012,6 @@ mod tests {
         let bad_cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Bad".into(),
                 tag: "bad".into(),
                 db_path: bad_path,
                 action: BlockAction::Nxdomain,
@@ -2058,7 +2033,7 @@ mod tests {
         );
         for index in 0..3 {
             let candidate_dir = temp.path().join(format!("candidate-{index}.db"));
-            drop(BlocklistDb::open_for_write(&candidate_dir).unwrap());
+            drop(crate::lmdb::containment::test_support::create_env(&candidate_dir).unwrap());
             let mut candidate = bad_cfg.clone();
             let mut entry = good_cfg.blocklists[0].clone();
             entry.db_path = candidate_dir.clone();
@@ -2092,12 +2067,11 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let good_dir = temp.path().join("good.db");
-        drop(BlocklistDb::open_for_write(&good_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&good_dir).unwrap());
 
         let good_cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Good".into(),
                 tag: "good".into(),
                 db_path: good_dir.clone(),
                 action: BlockAction::Nxdomain,
@@ -2111,7 +2085,6 @@ mod tests {
         let missing_cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Missing".into(),
                 tag: "missing".into(),
                 db_path: temp.path().join("missing.db"),
                 action: BlockAction::Nxdomain,
@@ -2150,11 +2123,10 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let good_dir = temp.path().join("good.db");
         let pending_dir = temp.path().join("pending.db");
-        drop(BlocklistDb::open_for_write(&good_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&good_dir).unwrap());
         std::fs::create_dir_all(&pending_dir).unwrap();
 
         let entry = |name: &str, path: PathBuf| BlocklistEntry {
-            name: name.into(),
             tag: name.into(),
             db_path: path,
             action: BlockAction::Nxdomain,
@@ -2194,10 +2166,9 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let good_dir = temp.path().join("good.db");
-        drop(BlocklistDb::open_for_write(&good_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&good_dir).unwrap());
 
         let entry = |name: &str, path: PathBuf| BlocklistEntry {
-            name: name.into(),
             tag: name.into(),
             db_path: path,
             action: BlockAction::Nxdomain,
@@ -2243,12 +2214,11 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let db_dir = temp.path().join("stale.db");
-        drop(BlocklistDb::open_for_write(&db_dir).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&db_dir).unwrap());
 
         let cfg = crate::lmdb::BlocklistConfig {
             enabled: true,
             blocklists: vec![BlocklistEntry {
-                name: "Stale".into(),
                 tag: "stale".into(),
                 db_path: db_dir.clone(),
                 action: BlockAction::Nxdomain,
@@ -2381,7 +2351,8 @@ mod tests {
     /// An allowlist env outside the tree holding `ext.example`, with its
     /// `data.mdb` bytes once no handle is open on it.
     fn external_allowlist(path: &Path) -> Vec<u8> {
-        let db = AllowlistDb::open(path).unwrap();
+        let root = open_trusted_blocklists_root(path.parent().unwrap(), true).unwrap();
+        let (db, _) = AllowlistDb::open_verified(&root, path.file_name().unwrap()).unwrap();
         db.replace_domains(&names(&["ext.example"])).unwrap();
         drop(db);
         data_mdb(path)
@@ -2571,7 +2542,6 @@ mod tests {
 
     fn entry_at(db_path: &Path) -> crate::lmdb::BlocklistEntry {
         crate::lmdb::BlocklistEntry {
-            name: "Test".into(),
             tag: "test".into(),
             db_path: db_path.to_path_buf(),
             action: BlockAction::Nxdomain,
@@ -2586,8 +2556,9 @@ mod tests {
     }
 
     fn create_blocklist(path: &Path, domain: &str) {
-        let db = BlocklistDb::open_for_write(path).unwrap();
-        db.insert(&DomainName::new(domain).unwrap()).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(path).unwrap();
+        db.insert_batch(&[DomainName::new(domain).unwrap()])
+            .unwrap();
     }
 
     fn cached_handle(path: &Path) -> Arc<BlocklistDb> {

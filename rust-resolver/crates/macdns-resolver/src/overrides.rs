@@ -18,18 +18,12 @@ pub struct OverrideStore {
     map: DashMap<Key, Vec<RData>>,
     /// Names with at least one record under any qtype. Indexed alongside
     /// `wildcards` so resolve_zone's per-level "is this name claimed?" check
-    /// is O(1). Kept in sync through the qtype-count maps below.
+    /// is O(1). A store is built once and never loses a record, so `set` is
+    /// the only writer.
     names: DashMap<String, ()>,
     /// Wildcard apexes (without the leading `*.`) that have at least one
     /// record, for the same O(1) check.
     wildcards: DashMap<String, ()>,
-    /// Distinct qtypes per name. `set` increments on a fresh (name, qtype)
-    /// pair and `remove` decrements. At 0 the name leaves `names`, so the
-    /// index stays in lockstep with the map. Counting instead of iterating a
-    /// closed qtype set lets any hickory-known qtype work without touching
-    /// this struct.
-    name_qtype_count: DashMap<String, usize>,
-    wildcard_qtype_count: DashMap<String, usize>,
 }
 
 /// Zone resolution outcome for a queried name. The query pipeline uses
@@ -64,100 +58,25 @@ impl OverrideStore {
             map: DashMap::new(),
             names: DashMap::new(),
             wildcards: DashMap::new(),
-            name_qtype_count: DashMap::new(),
-            wildcard_qtype_count: DashMap::new(),
         }
     }
 
-    pub fn snapshot_copy(&self) -> Self {
-        let copy = Self::new();
-        for item in self.map.iter() {
-            copy.set(
-                &item.key().domain,
-                RecordType::from(item.key().qtype),
-                item.value().clone(),
-            );
-        }
-        copy
-    }
-
-    /// Inserts or replaces the record set for `(domain, qtype)`. When a name's
-    /// qtype count goes from 0 to 1, the names/wildcards index is updated so
-    /// resolve_zone keeps O(1) lookups whichever qtype is added. Mutations are
-    /// serialized so the map, counters and indexes cannot drift under
-    /// concurrent FFI calls.
+    /// Inserts or replaces the record set for `(domain, qtype)` and indexes
+    /// its name, so resolve_zone keeps O(1) lookups whichever qtype is added.
+    /// Mutations are serialized so the map and the indexes cannot drift.
     pub fn set(&self, domain: &str, qtype: RecordType, rdata: Vec<RData>) {
         let _guard = self.mutation_lock.lock().unwrap_or_else(|p| p.into_inner());
         let normalized = normalize(domain);
+        let (target_name, index) = match normalized.strip_prefix("*.") {
+            Some(apex) => (apex.to_string(), &self.wildcards),
+            None => (normalized.clone(), &self.names),
+        };
         let key = Key {
-            domain: normalized.clone(),
+            domain: normalized,
             qtype: u16::from(qtype),
         };
-        let inserted_new_qtype = !self.map.contains_key(&key);
         self.map.insert(key, rdata);
-        if !inserted_new_qtype {
-            return;
-        }
-        let (target_name, counts, index) = if let Some(apex) = normalized.strip_prefix("*.") {
-            (
-                apex.to_string(),
-                &self.wildcard_qtype_count,
-                &self.wildcards,
-            )
-        } else {
-            (normalized.clone(), &self.name_qtype_count, &self.names)
-        };
-        let new_count = {
-            let mut e = counts.entry(target_name.clone()).or_insert(0);
-            *e += 1;
-            *e
-        }; // RefMut dropped here before any further DashMap mutation
-        if new_count == 1 {
-            index.insert(target_name, ());
-        }
-    }
-
-    /// When a name's qtype count reaches 0, its names/wildcards index entry is
-    /// dropped so resolve_zone returns `ZoneMatch::None`. Takes the same
-    /// mutation lock as `set`, keeping counters and indexes in sync.
-    pub fn remove(&self, domain: &str, qtype: RecordType) {
-        let _guard = self.mutation_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let normalized = normalize(domain);
-        let key = Key {
-            domain: normalized.clone(),
-            qtype: u16::from(qtype),
-        };
-        let was_present = self.map.remove(&key).is_some();
-        if !was_present {
-            return;
-        }
-        let (target_name, counts, index) = if let Some(apex) = normalized.strip_prefix("*.") {
-            (
-                apex.to_string(),
-                &self.wildcard_qtype_count,
-                &self.wildcards,
-            )
-        } else {
-            (normalized.clone(), &self.name_qtype_count, &self.names)
-        };
-        let new_count = {
-            let mut e = counts.entry(target_name.clone()).or_insert(0);
-            *e = e.saturating_sub(1);
-            *e
-        };
-        if new_count == 0 {
-            counts.remove(&target_name);
-            index.remove(&target_name);
-        }
-    }
-
-    pub fn clear(&self) {
-        let _guard = self.mutation_lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.map.clear();
-        self.names.clear();
-        self.wildcards.clear();
-        self.name_qtype_count.clear();
-        self.wildcard_qtype_count.clear();
+        index.insert(target_name, ());
     }
 
     /// Strict exact lookup with no wildcard walk. The query pipeline calls it
@@ -267,14 +186,6 @@ mod tests {
         } else {
             panic!("wrong rdata")
         }
-    }
-
-    #[test]
-    fn remove_exact() {
-        let store = OverrideStore::new();
-        store.set("example.com", RecordType::A, vec![rdata_a("1.2.3.4")]);
-        store.remove("example.com", RecordType::A);
-        assert!(store.get_exact("example.com", RecordType::A).is_none());
     }
 
     #[test]
@@ -454,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn override_set_remove_keeps_index_in_sync() {
+    fn override_set_indexes_the_apex_for_every_qtype() {
         let store = OverrideStore::new();
         store.set("apex.test", RecordType::A, vec![rdata_a("1.2.3.4")]);
         store.set(
@@ -470,21 +381,15 @@ mod tests {
                 apex: "apex.test".to_string()
             }
         );
-        store.remove("apex.test", RecordType::A);
-        // AAAA remains, so the apex stays claimed.
         assert_eq!(
-            store.resolve_zone("apex.test"),
-            ZoneMatch::StaticApex {
-                apex: "apex.test".to_string()
-            }
+            store.get_exact("apex.test", RecordType::A),
+            Some(vec![rdata_a("1.2.3.4")])
         );
-        store.remove("apex.test", RecordType::AAAA);
-        // No qtypes left, so the apex is unclaimed.
-        assert_eq!(store.resolve_zone("apex.test"), ZoneMatch::None);
+        assert!(store.get_exact("apex.test", RecordType::AAAA).is_some());
     }
 
     #[test]
-    fn override_wildcard_index_in_sync() {
+    fn override_wildcard_indexes_its_apex() {
         let store = OverrideStore::new();
         store.set("*.zone.test", RecordType::A, vec![rdata_a("9.9.9.9")]);
         store.set(
@@ -498,10 +403,7 @@ mod tests {
                 apex: "zone.test".to_string()
             }
         );
-        store.remove("*.zone.test", RecordType::A);
-        store.remove("*.zone.test", RecordType::HTTPS);
-        // Both qtypes removed, so the wildcard apex is unclaimed.
-        assert_eq!(store.resolve_zone("any.zone.test"), ZoneMatch::None);
+        assert_eq!(store.resolve_zone("unrelated.test"), ZoneMatch::None);
     }
 
     // Parses a presentation-format value for the index-sync tests without

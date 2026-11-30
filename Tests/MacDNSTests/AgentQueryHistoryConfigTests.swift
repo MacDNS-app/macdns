@@ -39,7 +39,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
             ])
         )
 
-        XCTAssertEqual(try QueryHistorySettings(config: normalized), .default)
+        XCTAssertEqual(try QueryHistorySettings(persisted: normalized), .default)
     }
 
     func testSaveWithoutHistoryKeysKeepsThePersistedValues() throws {
@@ -48,7 +48,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            try QueryHistorySettings(config: normalized),
+            try QueryHistorySettings(persisted: normalized),
             QueryHistorySettings(enabled: false, retentionDays: 90, popularCount: 500, popularDays: 14)
         )
     }
@@ -58,7 +58,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
     func testSaveAcceptsAllowedHistorySettings() throws {
         let normalized = try XCTUnwrap(FullConfigNormalizationPolicy.normalized(custom))
 
-        XCTAssertNil(MacDNSAgent.normalizedConfigRejection(for: normalized))
+        XCTAssertNil(saveRejection(normalized))
     }
 
     func testSaveRejectsAValueOutsideItsSetWithTheReason() throws {
@@ -67,7 +67,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            MacDNSAgent.normalizedConfigRejection(for: normalized),
+            saveRejection(normalized),
             "popularPrefetchCount 300 is not one of 0, 100, 250, 500, 1000, 2000"
         )
     }
@@ -83,7 +83,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            MacDNSAgent.normalizedConfigRejection(for: normalized),
+            saveRejection(normalized),
             "popularPrefetchDays 30 is longer than queryHistoryRetentionDays 7"
         )
     }
@@ -94,7 +94,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         )
 
         XCTAssertEqual(
-            MacDNSAgent.normalizedConfigRejection(for: normalized),
+            saveRejection(normalized),
             "queryHistoryEnabled has the wrong type"
         )
     }
@@ -182,8 +182,8 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
     // MARK: - Save
 
     func testSaveWithUnchangedHistoryKeysLeavesHistoryAlone() {
-        XCTAssertNil(MacDNSAgent.historySettingsChange(old: custom, new: custom))
-        XCTAssertNil(MacDNSAgent.historySettingsChange(old: [:], new: QueryHistorySettings.default.stateDictionary))
+        XCTAssertNil(settingsToApply(old: custom, new: custom))
+        XCTAssertNil(settingsToApply(old: [:], new: QueryHistorySettings.default.stateDictionary))
     }
 
     func testSaveThatChangesAHistoryKeyAppliesTheNewSettings() {
@@ -191,7 +191,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         turnedOff["queryHistoryEnabled"] = false
 
         XCTAssertEqual(
-            MacDNSAgent.historySettingsChange(old: [:], new: turnedOff),
+            settingsToApply(old: [:], new: turnedOff),
             QueryHistorySettings(enabled: false, retentionDays: 30, popularCount: 0, popularDays: 7)
         )
     }
@@ -200,7 +200,7 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
     /// valid save must configure it.
     func testSaveOverABadPersistedValueAppliesTheNewSettings() {
         XCTAssertEqual(
-            MacDNSAgent.historySettingsChange(
+            settingsToApply(
                 old: ["queryHistoryRetentionDays": 8],
                 new: QueryHistorySettings.default.stateDictionary
             ),
@@ -277,5 +277,20 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
                 return XCTFail("expected a caller error, got \(response)")
             }
         }
+    }
+
+    /// Why a save of `normalized` over an empty `state.json` is refused, the
+    /// verdict `historySettingsOutcome` gives the save transaction.
+    private func saveRejection(_ normalized: [String: Any]) -> String? {
+        guard case .rejected(let reason) = MacDNSAgent.historySettingsOutcome(old: [:], new: normalized) else {
+            return nil
+        }
+        return reason
+    }
+
+    /// The settings a save of `new` over `old` applies, nil when it applies none.
+    private func settingsToApply(old: [String: Any], new: [String: Any]) -> QueryHistorySettings? {
+        guard case .apply(let settings) = MacDNSAgent.historySettingsOutcome(old: old, new: new) else { return nil }
+        return settings
     }
 }

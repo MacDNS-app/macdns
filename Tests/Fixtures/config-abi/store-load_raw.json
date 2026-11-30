@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Reads state.json under its lock unless assume_locked. Swift: StateFileLock.load / loadUnlocked, revision by ConfigRevisionPolicy.revision.",
+    "Reads state.json under its lock unless assume_locked. Swift: StateFileStore.loadRaw.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "load_raw",

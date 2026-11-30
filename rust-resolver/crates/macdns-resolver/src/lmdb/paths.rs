@@ -7,19 +7,13 @@
 //!
 //! Every function takes the [`VerifiedDirChain`] of that directory and works
 //! through its descriptor, so a symlink or a swapped directory is
-//! `Containment` and never redirects a read, delete or write. The path-based
-//! functions treat the parent of the base path as the trusted root and are
-//! wrappers for the frozen tests and for callers that only hold a path.
+//! `Containment` and never redirects a read, delete or write.
 
-#[cfg(test)]
-use super::containment::open_trusted_blocklists_root;
 use super::containment::{
     read_pointer_bounded_nonblocking, remove_empty_dir_at, remove_tree_at,
     revalidate_named_ancestry, stat_at_nofollow, write_file_atomic_under_dir, EntryKind,
     PointerRead, VerifiedDirChain,
 };
-#[cfg(test)]
-use super::BlocklistDb;
 use super::{BlocklistError, Result};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -34,14 +28,6 @@ pub(crate) fn versioned_db_name(base_name: &OsStr, digest: &str) -> OsString {
     OsString::from(format!("{stem}.{digest}.db"))
 }
 
-#[cfg(test)]
-pub(crate) fn versioned_db_path(db_path: &Path, digest: &str) -> PathBuf {
-    let base_name = db_path
-        .file_name()
-        .unwrap_or_else(|| OsStr::new("blocklist.db"));
-    db_path.with_file_name(versioned_db_name(base_name, digest))
-}
-
 /// True when `base_name/.current` names the valid version for `digest`.
 pub(crate) fn current_db_matches_in(
     dir: &VerifiedDirChain,
@@ -53,14 +39,6 @@ pub(crate) fn current_db_matches_in(
         resolve_existing_current_db_path_strict(dir, base_name),
         Ok(Some(resolved)) if resolved == expected
     )
-}
-
-#[cfg(test)]
-pub(crate) fn current_db_matches(db_path: &Path, digest: &str) -> bool {
-    match open_base_parent(db_path, false) {
-        Ok((dir, base_name)) => current_db_matches_in(&dir, &base_name, digest),
-        Err(_) => false,
-    }
 }
 
 /// Live selection: the env a base resolves to, or the base path itself when
@@ -131,72 +109,6 @@ pub(crate) fn resolve_existing_current_db_path_strict(
             Ok(Some(target_path))
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn resolve_current_db_path(base_path: &Path) -> Result<PathBuf> {
-    Ok(resolve_existing_current_db_path(base_path)?.unwrap_or_else(|| base_path.to_path_buf()))
-}
-
-/// Repair variant of the strict resolver: a `.current` that is a dangling
-/// symlink to a name inside the trusted tree reads as absent, so the next
-/// publication replaces it. The symlink is read with `readlinkat` and never
-/// followed. Any other symlink is `Containment`. Live selection never uses
-/// this.
-#[cfg(test)]
-pub(crate) fn resolve_existing_current_db_path(base_path: &Path) -> Result<Option<PathBuf>> {
-    let (dir, base_name) = match open_base_parent(base_path, false) {
-        Ok(opened) => opened,
-        Err(BlocklistError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(None)
-        }
-        Err(error) => return Err(error),
-    };
-    if let Some(stat) = stat_at_nofollow(dir.dir_fd(), &base_name)? {
-        if stat.kind == EntryKind::Directory {
-            let base = dir.descend(Path::new(&base_name), false)?;
-            let pointer = stat_at_nofollow(base.dir_fd(), OsStr::new(CURRENT_POINTER))?;
-            if pointer.is_some_and(|stat| stat.kind == EntryKind::Symlink) {
-                ensure_dangling_in_tree_pointer(&dir, &base)?;
-                return Ok(None);
-            }
-        }
-    }
-    resolve_existing_current_db_path_strict(&dir, &base_name)
-}
-
-/// Accepts a `.current` symlink only when its target is a single name in the
-/// base directory or in the directory holding it, and nothing exists there.
-#[cfg(test)]
-fn ensure_dangling_in_tree_pointer(dir: &VerifiedDirChain, base: &VerifiedDirChain) -> Result<()> {
-    let refused = |reason: &str| {
-        BlocklistError::Containment(format!(
-            "blocklist current pointer {} is a symlink {reason}",
-            base.path().join(CURRENT_POINTER).display()
-        ))
-    };
-    let Some(target) =
-        super::containment::read_link_at(base.dir_fd(), OsStr::new(CURRENT_POINTER))?
-    else {
-        return Ok(());
-    };
-    let target = PathBuf::from(target);
-    let (holder, name) = match (target.parent(), target.file_name()) {
-        (Some(parent), Some(name)) if parent.as_os_str().is_empty() => (base, name),
-        (Some(parent), Some(name)) if parent == dir.path() => (dir, name),
-        (Some(parent), Some(name)) if parent == base.path() => (base, name),
-        _ => return Err(refused("outside the trusted blocklists tree")),
-    };
-    if !matches!(
-        Path::new(name).components().next(),
-        Some(Component::Normal(_))
-    ) {
-        return Err(refused("outside the trusted blocklists tree"));
-    }
-    if stat_at_nofollow(holder.dir_fd(), name)?.is_some() {
-        return Err(refused("to an existing entry"));
-    }
-    Ok(())
 }
 
 /// Removes a retired base directory and the version its `.current` names. A
@@ -271,16 +183,6 @@ pub(crate) fn remove_stable_db_and_current_version_in(
     super::containment::sync_dir_fd(dir.dir_fd())
 }
 
-/// Path wrapper: the parent of `base_path` is the trusted root.
-#[cfg(test)]
-pub(crate) fn remove_stable_db_and_current_version(base_path: &Path) -> Result<()> {
-    match open_base_parent(base_path, false) {
-        Ok((dir, base_name)) => remove_stable_db_and_current_version_in(&dir, &base_name),
-        Err(BlocklistError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 /// Points `base_name/.current` at `versioned_name`, creating the base
 /// directory when missing. The pointer is written atomically by descriptor.
 /// `dir` is revalidated before the base is made, so a directory that left
@@ -299,15 +201,6 @@ pub(crate) fn publish_current_db_path_in(
     )
 }
 
-#[cfg(test)]
-pub(crate) fn publish_current_db_path(db_path: &Path, versioned_path: &Path) -> Result<()> {
-    let versioned_name = versioned_path
-        .file_name()
-        .ok_or_else(|| BlocklistError::Config("versioned blocklist path has no filename".into()))?;
-    let (dir, base_name) = open_base_parent(db_path, true)?;
-    publish_current_db_path_in(&dir, &base_name, versioned_name)
-}
-
 /// Requires `env_name` inside `dir` to be a directory holding a regular
 /// `data.mdb` (and a regular `lock.mdb` when present) that LMDB accepts. An
 /// env this process holds open counts only while it is the one on disk, and
@@ -323,29 +216,6 @@ pub(crate) fn validate_env_in(dir: &VerifiedDirChain, env_name: &OsStr) -> Resul
 pub(crate) fn remove_entry_verified(dir: &VerifiedDirChain, name: &OsStr) -> Result<()> {
     revalidate_named_ancestry(dir, None, None)?;
     remove_tree_at(dir.dir_fd(), name)
-}
-
-/// The trusted root for a path-based caller: the parent of `base_path`,
-/// opened as the blocklists root, and the base's own name.
-#[cfg(test)]
-pub(crate) fn open_base_parent(
-    base_path: &Path,
-    create: bool,
-) -> Result<(VerifiedDirChain, OsString)> {
-    let base_name = base_path.file_name().ok_or_else(|| {
-        BlocklistError::Containment(format!(
-            "blocklist base path {} has no filename",
-            base_path.display()
-        ))
-    })?;
-    let parent = base_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    Ok((
-        open_trusted_blocklists_root(parent, create)?,
-        base_name.to_os_string(),
-    ))
 }
 
 /// A `.current` pointer must be exactly `<base_stem>.<32-or-64-hex>.db`. A
@@ -415,346 +285,173 @@ fn valid_content_digest(digest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lmdb::containment::open_trusted_blocklists_root;
+    use crate::lmdb::containment::test_support::create_env;
     use tempfile::TempDir;
 
     const MD5: &str = "0123456789abcdef0123456789abcdef";
+    const SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     #[test]
-    fn versioned_db_path_keeps_stable_base_separate_from_live_env() {
-        let base = Path::new("/tmp/ads_tracking_multi.db");
+    fn versioned_db_name_keeps_stable_base_separate_from_live_env() {
         assert_eq!(
-            versioned_db_path(base, MD5),
-            PathBuf::from("/tmp/ads_tracking_multi.0123456789abcdef0123456789abcdef.db")
+            versioned_db_name(OsStr::new("ads_tracking_multi.db"), MD5),
+            OsString::from("ads_tracking_multi.0123456789abcdef0123456789abcdef.db")
         );
     }
 
     #[test]
-    fn publish_current_db_path_writes_relative_pointer() {
+    fn publication_writes_a_relative_pointer_that_matches_its_digest() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let versioned = temp.path().join(format!("ads_tracking_multi.{digest}.db"));
-        BlocklistDb::open_for_write(&versioned).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let base = OsStr::new("ads_tracking_multi.db");
+        let versioned = versioned_db_name(base, SHA256);
+        drop(create_env(dir.join(&versioned)).unwrap());
 
-        publish_current_db_path(&base, &versioned).unwrap();
+        publish_current_db_path_in(&root, base, &versioned).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(base.join(".current")).unwrap(),
-            format!("ads_tracking_multi.{digest}.db")
+            std::fs::read_to_string(dir.join("ads_tracking_multi.db/.current")).unwrap(),
+            format!("ads_tracking_multi.{SHA256}.db")
         );
-        assert!(current_db_matches(&base, digest));
+        assert!(current_db_matches_in(&root, base, SHA256));
     }
 
     #[test]
     fn current_db_matches_rejects_missing_or_stale_pointer() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let base = OsStr::new("ads_tracking_multi.db");
+        std::fs::create_dir_all(dir.join(base)).unwrap();
 
-        assert!(!current_db_matches(&base, MD5));
+        assert!(!current_db_matches_in(&root, base, MD5));
 
         std::fs::write(
-            base.join(".current"),
+            dir.join("ads_tracking_multi.db/.current"),
             format!("ads_tracking_multi.{MD5}.db"),
         )
         .unwrap();
-        assert!(!current_db_matches(&base, MD5));
+        assert!(!current_db_matches_in(&root, base, MD5));
     }
 
     #[test]
     fn current_db_matches_rejects_invalid_versioned_lmdb() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        let versioned = temp.path().join(format!("ads_tracking_multi.{MD5}.db"));
-        std::fs::create_dir_all(&versioned).unwrap();
-        std::fs::write(versioned.join("data.mdb"), b"not lmdb").unwrap();
-        publish_current_db_path(&base, &versioned).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let base = OsStr::new("ads_tracking_multi.db");
+        let versioned = versioned_db_name(base, MD5);
+        std::fs::create_dir_all(dir.join(&versioned)).unwrap();
+        std::fs::write(dir.join(&versioned).join("data.mdb"), b"not lmdb").unwrap();
+        publish_current_db_path_in(&root, base, &versioned).unwrap();
 
-        assert!(!current_db_matches(&base, MD5));
+        assert!(!current_db_matches_in(&root, base, MD5));
     }
 
     #[test]
-    fn resolve_current_db_path_falls_back_when_pointer_is_missing() {
+    fn strict_resolution_rejects_a_pointerless_base_that_is_not_a_valid_env() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
+        let (dir, root) = blocklists_root(&temp);
 
-        assert_eq!(resolve_current_db_path(&base).unwrap(), base);
+        let corrupt = dir.join("corrupt.db");
+        std::fs::create_dir_all(&corrupt).unwrap();
+        std::fs::write(corrupt.join("data.mdb"), b"not lmdb").unwrap();
+        assert!(resolve_existing_current_db_path_strict(&root, OsStr::new("corrupt.db")).is_err());
+
+        std::fs::create_dir_all(dir.join("node.db/data.mdb")).unwrap();
+        assert!(resolve_existing_current_db_path_strict(&root, OsStr::new("node.db")).is_err());
+
+        std::fs::write(dir.join("file.db"), b"not an lmdb directory").unwrap();
+        assert!(is_containment(&resolve_existing_current_db_path_strict(
+            &root,
+            OsStr::new("file.db")
+        )));
+
+        symlink(temp.path().join("missing-target"), dir.join("dangling.db")).unwrap();
+        assert!(is_containment(&resolve_existing_current_db_path_strict(
+            &root,
+            OsStr::new("dangling.db")
+        )));
     }
 
     #[test]
-    fn resolve_current_db_path_accepts_legacy_lmdb_base_without_pointer() {
+    fn strict_resolution_rejects_a_pointer_outside_its_grammar() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        BlocklistDb::open_for_write(&base).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let base = OsStr::new("ads_tracking_multi.db");
+        std::fs::create_dir_all(dir.join(base)).unwrap();
+        let pointer = dir.join("ads_tracking_multi.db/.current");
 
-        assert_eq!(resolve_current_db_path(&base).unwrap(), base);
+        std::fs::write(&pointer, format!("../ads_tracking_multi.{MD5}.db")).unwrap();
+        let err = resolve_current_db_path_strict(&root, base).unwrap_err();
+        assert!(format!("{err:?}").contains("must be a filename"), "{err:?}");
+
+        std::fs::write(&pointer, format!("other.{MD5}.db")).unwrap();
+        let err = resolve_current_db_path_strict(&root, base).unwrap_err();
+        assert!(format!("{err:?}").contains("does not match"), "{err:?}");
     }
 
     #[test]
-    fn resolve_current_db_path_falls_back_when_base_dir_is_not_lmdb() {
+    fn retirement_removes_pointer_and_target_and_is_idempotent() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let base = OsStr::new("malware_security_tif.db");
+        let versioned = publish_version(&root, "malware_security_tif.db", SHA256);
 
-        assert_eq!(resolve_current_db_path(&base).unwrap(), base);
-    }
+        remove_stable_db_and_current_version_in(&root, base).unwrap();
 
-    #[test]
-    fn resolve_existing_current_db_path_treats_invalid_pointerless_dir_as_absent() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-
-        assert_eq!(resolve_existing_current_db_path(&base).unwrap(), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_existing_current_db_path_rebuilds_dangling_current_symlink() {
-        use std::os::unix::fs::symlink;
-
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-        symlink(temp.path().join("missing-pointer"), base.join(".current")).unwrap();
-
-        assert_eq!(resolve_existing_current_db_path(&base).unwrap(), None);
-
-        let versioned = versioned_db_path(&base, MD5);
-        BlocklistDb::open_for_write(&versioned).unwrap();
-        publish_current_db_path(&base, &versioned).unwrap();
-
-        assert_eq!(
-            resolve_existing_current_db_path(&base).unwrap(),
-            Some(versioned)
-        );
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_rejects_corrupt_pointerless_lmdb() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join("data.mdb"), b"not lmdb").unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_rejects_invalid_data_mdb_node() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(base.join("data.mdb")).unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_rejects_pointerless_regular_file() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::write(&base, b"not an lmdb directory").unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_existing_current_db_path_rejects_pointerless_symlink() {
-        use std::os::unix::fs::symlink;
-
-        let temp = TempDir::new().unwrap();
-        let target = temp.path().join("invalid-target");
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&target).unwrap();
-        symlink(&target, &base).unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_existing_current_db_path_rejects_dangling_symlink() {
-        use std::os::unix::fs::symlink;
-
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        symlink(temp.path().join("missing-target"), &base).unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[test]
-    fn resolve_current_db_path_errors_when_pointer_target_is_missing() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(
-            base.join(".current"),
-            format!("ads_tracking_multi.{MD5}.db"),
-        )
-        .unwrap();
-
-        assert!(resolve_current_db_path(&base).is_err());
-    }
-
-    #[test]
-    fn resolve_current_db_path_rejects_pointer_traversal() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(
-            base.join(".current"),
-            format!("../ads_tracking_multi.{MD5}.db"),
-        )
-        .unwrap();
-
-        let err = resolve_current_db_path(&base).unwrap_err();
-        assert!(format!("{err:?}").contains("must be a filename"));
-    }
-
-    #[test]
-    fn resolve_current_db_path_rejects_pointer_for_other_base() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("ads_tracking_multi.db");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join(".current"), format!("other.{MD5}.db")).unwrap();
-
-        let err = resolve_current_db_path(&base).unwrap_err();
-        assert!(format!("{err:?}").contains("does not match"));
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_returns_none_when_absent() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif-1.db");
-
-        assert_eq!(resolve_existing_current_db_path(&base).unwrap(), None);
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_accepts_valid_legacy_lmdb() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        drop(BlocklistDb::open_for_write(&base).unwrap());
-
-        assert_eq!(resolve_existing_current_db_path(&base).unwrap(), Some(base));
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_returns_valid_versioned_target() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif-1.db");
-        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let versioned = versioned_db_path(&base, digest);
-        drop(BlocklistDb::open_for_write(&versioned).unwrap());
-        publish_current_db_path(&base, &versioned).unwrap();
-
-        assert_eq!(
-            resolve_existing_current_db_path(&base).unwrap(),
-            Some(versioned)
-        );
-    }
-
-    #[test]
-    fn resolve_existing_current_db_path_rejects_broken_pointer() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif-1.db");
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(
-            base.join(".current"),
-            "malware_security_tif-1.deadbeefdeadbeefdeadbeefdeadbeef.db",
-        )
-        .unwrap();
-
-        assert!(resolve_existing_current_db_path(&base).is_err());
-    }
-
-    #[test]
-    fn remove_stable_db_and_current_version_removes_pointer_and_target() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let versioned = versioned_db_path(&base, digest);
-        drop(BlocklistDb::open_for_write(&versioned).unwrap());
-        publish_current_db_path(&base, &versioned).unwrap();
-
-        remove_stable_db_and_current_version(&base).unwrap();
-
-        assert!(!base.exists());
+        assert!(!dir.join(base).exists());
         assert!(!versioned.exists());
-        remove_stable_db_and_current_version(&base).unwrap();
+        remove_stable_db_and_current_version_in(&root, base).unwrap();
     }
 
     #[test]
-    fn remove_stable_db_and_current_version_finishes_partial_retry() {
+    fn retirement_removes_a_legacy_env_and_an_empty_directory() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let versioned = versioned_db_path(&base, digest);
-        drop(BlocklistDb::open_for_write(&versioned).unwrap());
-        publish_current_db_path(&base, &versioned).unwrap();
-        std::fs::remove_dir_all(&versioned).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        drop(create_env(dir.join("legacy.db")).unwrap());
+        std::fs::create_dir_all(dir.join("empty.db")).unwrap();
 
-        remove_stable_db_and_current_version(&base).unwrap();
+        remove_stable_db_and_current_version_in(&root, OsStr::new("legacy.db")).unwrap();
+        remove_stable_db_and_current_version_in(&root, OsStr::new("empty.db")).unwrap();
 
-        assert!(!base.exists());
+        assert!(!dir.join("legacy.db").exists());
+        assert!(!dir.join("empty.db").exists());
     }
 
     #[test]
-    fn remove_stable_db_and_current_version_removes_legacy_lmdb() {
+    fn retirement_preserves_a_nonempty_invalid_directory() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        drop(BlocklistDb::open_for_write(&base).unwrap());
-
-        remove_stable_db_and_current_version(&base).unwrap();
-
-        assert!(!base.exists());
-    }
-
-    #[test]
-    fn remove_stable_db_and_current_version_removes_empty_physical_directory() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        std::fs::create_dir_all(&base).unwrap();
-
-        remove_stable_db_and_current_version(&base).unwrap();
-
-        assert!(!base.exists());
-    }
-
-    #[test]
-    fn remove_stable_db_and_current_version_preserves_nonempty_invalid_directory() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        let sentinel = base.join("sentinel");
-        std::fs::create_dir_all(&base).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let sentinel = dir.join("malware_security_tif.db/sentinel");
+        std::fs::create_dir_all(dir.join("malware_security_tif.db")).unwrap();
         std::fs::write(&sentinel, b"keep").unwrap();
 
-        assert!(remove_stable_db_and_current_version(&base).is_err());
+        assert!(remove_stable_db_and_current_version_in(
+            &root,
+            OsStr::new("malware_security_tif.db")
+        )
+        .is_err());
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
     }
 
     #[test]
-    fn remove_stable_db_and_current_version_is_idempotent_when_absent() {
+    fn retirement_rejects_a_traversal_pointer() {
         let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-
-        remove_stable_db_and_current_version(&base).unwrap();
-
-        assert!(!base.exists());
-    }
-
-    #[test]
-    fn remove_stable_db_and_current_version_rejects_traversal_pointer() {
-        let temp = TempDir::new().unwrap();
-        let base = temp.path().join("malware_security_tif.db");
-        let sentinel = temp.path().join("external-sentinel");
-        std::fs::create_dir_all(&base).unwrap();
+        let (dir, root) = blocklists_root(&temp);
+        let sentinel = dir.join("external-sentinel");
+        std::fs::create_dir_all(dir.join("malware_security_tif.db")).unwrap();
         std::fs::create_dir_all(&sentinel).unwrap();
-        std::fs::write(base.join(".current"), "../external-sentinel").unwrap();
+        std::fs::write(
+            dir.join("malware_security_tif.db/.current"),
+            "../external-sentinel",
+        )
+        .unwrap();
 
-        assert!(remove_stable_db_and_current_version(&base).is_err());
+        assert!(remove_stable_db_and_current_version_in(
+            &root,
+            OsStr::new("malware_security_tif.db")
+        )
+        .is_err());
         assert!(sentinel.exists());
     }
 
@@ -776,7 +473,7 @@ mod tests {
         let versioned = dir
             .path()
             .join(versioned_db_name(OsStr::new(base_name), digest));
-        drop(BlocklistDb::open_for_write(&versioned).unwrap());
+        drop(create_env(&versioned).unwrap());
         publish_current_db_path_in(dir, OsStr::new(base_name), versioned.file_name().unwrap())
             .unwrap();
         versioned
@@ -815,7 +512,10 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let (dir, root) = blocklists_root(&temp);
         let versioned = publish_version(&root, "ads_tracking_multi.db", MD5);
-        drop(BlocklistDb::open_for_write(dir.join("malware_security_tif.db")).unwrap());
+        drop(
+            crate::lmdb::containment::test_support::create_env(dir.join("malware_security_tif.db"))
+                .unwrap(),
+        );
 
         assert_eq!(
             resolve_existing_current_db_path_strict(&root, OsStr::new("ads_tracking_multi.db"))
@@ -830,10 +530,9 @@ mod tests {
     }
 
     /// Live selection never repairs: a `.current` symlink is `Containment`
-    /// even when it dangles inside the tree, which the repair helper (`:307`)
-    /// reads as absent.
+    /// even when it dangles inside the tree.
     #[test]
-    fn strict_resolution_refuses_any_current_symlink_that_the_repair_helper_accepts() {
+    fn strict_resolution_refuses_a_dangling_in_tree_current_symlink() {
         let temp = TempDir::new().unwrap();
         let (dir, root) = blocklists_root(&temp);
         let base = dir.join("ads_tracking_multi.db");
@@ -844,22 +543,6 @@ mod tests {
             &root,
             OsStr::new("ads_tracking_multi.db")
         )));
-        assert_eq!(resolve_existing_current_db_path(&base).unwrap(), None);
-    }
-
-    #[test]
-    fn repair_helper_refuses_a_current_symlink_out_of_the_tree_or_to_an_existing_entry() {
-        let temp = TempDir::new().unwrap();
-        let (dir, _root) = blocklists_root(&temp);
-        let base = dir.join("ads_tracking_multi.db");
-        std::fs::create_dir(&base).unwrap();
-        symlink(temp.path().join("missing-pointer"), base.join(".current")).unwrap();
-        assert!(is_containment(&resolve_existing_current_db_path(&base)));
-
-        std::fs::remove_file(base.join(".current")).unwrap();
-        std::fs::write(dir.join("present"), b"x").unwrap();
-        symlink(dir.join("present"), base.join(".current")).unwrap();
-        assert!(is_containment(&resolve_existing_current_db_path(&base)));
     }
 
     #[test]
@@ -909,7 +592,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let (dir, root) = blocklists_root(&temp);
         let external = temp.path().join("external.db");
-        drop(BlocklistDb::open_for_write(&external).unwrap());
+        drop(crate::lmdb::containment::test_support::create_env(&external).unwrap());
         let before = std::fs::read(external.join("data.mdb")).unwrap();
 
         symlink(&external, dir.join("ads_tracking_multi.db")).unwrap();
@@ -997,9 +680,7 @@ mod tests {
         let dir = temp.path().join("blocklists");
         symlink(&external, &dir).unwrap();
 
-        assert!(is_containment(&remove_stable_db_and_current_version(
-            &dir.join("malware_security_tif.db")
-        )));
+        assert!(is_containment(&open_trusted_blocklists_root(&dir, false)));
         assert!(external.join("malware_security_tif.db").is_dir());
         assert_eq!(std::fs::read(external.join("sentinel")).unwrap(), b"keep");
     }

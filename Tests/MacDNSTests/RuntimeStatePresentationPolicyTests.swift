@@ -43,7 +43,7 @@ final class RuntimeStatePresentationPolicyTests: XCTestCase {
             forwarding: unreadable.forwarding
         )
         XCTAssertTrue(displayed.servicesRunning)
-        XCTAssertFalse(displayed.providerIntercepting)
+        XCTAssertNotEqual(displayed.providerState, .intercepting)
         XCTAssertNotEqual(displayed.statusPolicy.statusMessage, "Active")
     }
 

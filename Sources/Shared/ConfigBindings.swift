@@ -93,8 +93,6 @@ public struct ConfigBindings {
     typealias DnsConfigFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
     typealias DnsConfigLockAcquireFn = @convention(c) (UnsafePointer<CChar>?) -> Int64
     typealias DnsConfigLockReleaseFn = @convention(c) (Int64) -> Int32
-    typealias DnsConfigClassifyFn =
-        @convention(c) (Int64, Int64, UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int) -> Int32
 
     private static let logger = Logger(subsystem: "app.macdns", category: "ConfigBindings")
 
@@ -103,7 +101,6 @@ public struct ConfigBindings {
     let fnConfigFreeJson: DnsConfigFreeJsonFn
     let fnConfigLockAcquire: DnsConfigLockAcquireFn
     let fnConfigLockRelease: DnsConfigLockReleaseFn
-    let fnConfigClassifyRevisionBytes: DnsConfigClassifyFn
 
     /// Resolves the bindings. A failed load is never cached, so a later call
     /// succeeds once `CoreDylib` can load the dylib.
@@ -134,17 +131,13 @@ public struct ConfigBindings {
         guard let fnConfigLockRelease: DnsConfigLockReleaseFn = sym("dns_config_lock_release") else {
             return .failure(.symbolMissing("dns_config_lock_release"))
         }
-        guard let fnConfigClassifyRevisionBytes: DnsConfigClassifyFn = sym("dns_config_classify_revision_bytes") else {
-            return .failure(.symbolMissing("dns_config_classify_revision_bytes"))
-        }
         return .success(
             ConfigBindings(
                 fnConfigValidateJson: fnConfigValidateJson,
                 fnConfigStoreJson: fnConfigStoreJson,
                 fnConfigFreeJson: fnConfigFreeJson,
                 fnConfigLockAcquire: fnConfigLockAcquire,
-                fnConfigLockRelease: fnConfigLockRelease,
-                fnConfigClassifyRevisionBytes: fnConfigClassifyRevisionBytes
+                fnConfigLockRelease: fnConfigLockRelease
             )
         )
     }
@@ -257,27 +250,6 @@ public struct ConfigBindings {
             }
         }
         return try body()
-    }
-
-    /// Classifies a save sent on `expected` against a file at `current`
-    /// whose canonical payloads are `incoming` and `persisted`, comparing the
-    /// payloads in place: `1` accept, `2` idempotent retry, `3` conflict, `-1`
-    /// for a negative revision or a payload above 96 MiB. Same seam as
-    /// `store`: a `CoreDylib(configAnswer:)` core answers `.dylibUnavailable`.
-    public static func classifyRevision(
-        expected: Int64,
-        current: Int64,
-        incoming: Data,
-        persisted: Data,
-        dylib: CoreDylib = .shared
-    ) -> Result<Int32, ConfigBindingsError> {
-        load(from: dylib).map { bindings in
-            withPart(incoming) { inPtr, inLen in
-                withPart(persisted) { perPtr, perLen in
-                    bindings.fnConfigClassifyRevisionBytes(expected, current, inPtr, inLen, perPtr, perLen)
-                }
-            }
-        }
     }
 
     /// Passes `data` as `(pointer, length)`: `nil` as `(NULL, 0)`, an empty

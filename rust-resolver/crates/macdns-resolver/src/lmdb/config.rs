@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -12,20 +12,6 @@ pub enum BlockAction {
     Nxdomain,
     Localhost,
     CustomIp(IpAddr),
-}
-
-impl Serialize for BlockAction {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self {
-            BlockAction::Null => serializer.serialize_str("null"),
-            BlockAction::Nxdomain => serializer.serialize_str("nxdomain"),
-            BlockAction::Localhost => serializer.serialize_str("localhost"),
-            BlockAction::CustomIp(ip) => serializer.serialize_str(&ip.to_string()),
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for BlockAction {
@@ -59,67 +45,22 @@ pub struct BlockMatch {
 /// One blocklist entry in the generic runtime config. `tag` is an opaque
 /// string emitted in the BLOCKED log. Downstream consumers may expect a known
 /// identifier, but the core never interprets it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct BlocklistEntry {
-    pub name: String,
     pub tag: String,
     pub db_path: PathBuf,
     pub action: BlockAction,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default)]
 pub struct BlocklistConfig {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub blocklists: Vec<BlocklistEntry>,
 }
 
 #[cfg(test)]
 mod new_schema_tests {
     use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn parse_generic_runtime_config_json() {
-        let json = r#"{
-            "enabled": true,
-            "blocklists": [
-                {
-                    "name": "Ads & Tracking Normal",
-                    "tag": "ads_tracking",
-                    "db_path": "/abs/blocklists/ads_tracking_multi.db",
-                    "action": "nxdomain"
-                },
-                {
-                    "name": "Malware & Security Pro",
-                    "tag": "malware_security",
-                    "db_path": "/abs/blocklists/malware_security_tif.medium.db",
-                    "action": "192.168.1.1"
-                }
-            ]
-        }"#;
-        let cfg: BlocklistConfig = serde_json::from_str(json).unwrap();
-        assert!(cfg.enabled);
-        assert_eq!(cfg.blocklists.len(), 2);
-        assert_eq!(cfg.blocklists[0].name, "Ads & Tracking Normal");
-        assert_eq!(cfg.blocklists[0].tag, "ads_tracking");
-        assert_eq!(
-            cfg.blocklists[0].db_path,
-            PathBuf::from("/abs/blocklists/ads_tracking_multi.db")
-        );
-        assert_eq!(cfg.blocklists[0].action, BlockAction::Nxdomain);
-        assert_eq!(cfg.blocklists[1].tag, "malware_security");
-        assert_eq!(
-            cfg.blocklists[1].db_path,
-            PathBuf::from("/abs/blocklists/malware_security_tif.medium.db")
-        );
-        match cfg.blocklists[1].action {
-            BlockAction::CustomIp(ip) => assert_eq!(ip.to_string(), "192.168.1.1"),
-            other => panic!("expected CustomIp, got {:?}", other),
-        }
-    }
 
     #[test]
     fn action_string_deserialization() {
@@ -135,9 +76,8 @@ mod new_schema_tests {
     }
 
     #[test]
-    fn null_action_round_trips_as_a_string() {
+    fn null_action_is_the_default() {
         let action: BlockAction = serde_json::from_str("\"null\"").unwrap();
-        assert_eq!(serde_json::to_string(&action).unwrap(), "\"null\"");
         assert_eq!(BlockAction::default(), action);
     }
 }

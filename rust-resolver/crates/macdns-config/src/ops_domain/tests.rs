@@ -13,11 +13,9 @@ const FIXTURES: &str = concat!(
     "/../../../Tests/Fixtures/config-abi"
 );
 
-const OPS: [&str; 5] = [
+const OPS: [&str; 3] = [
     "domain_canonicalize",
-    "domain_claims_subnames",
     "address_inspect",
-    "address_parse_dhcp_option6",
     "address_merge_servers",
 ];
 
@@ -74,9 +72,7 @@ fn fixture_vectors_answer_approved_else_baseline() {
 fn every_op_rejects_a_document() {
     let metas = [
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner"}),
-        json!({"op": "domain_claims_subnames", "apex": "a.test"}),
         json!({"op": "address_inspect", "value": "1.1.1.1"}),
-        json!({"op": "address_parse_dhcp_option6", "option6_b64": ""}),
         json!({"op": "address_merge_servers", "global_servers": null, "option6_b64": null}),
     ];
     for meta in &metas {
@@ -99,15 +95,9 @@ fn missing_extra_and_mistyped_fields_are_invalid_arguments() {
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "owner"}),
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "OVERRIDE_OWNER"}),
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner", "x": 1}),
-        json!({"op": "domain_claims_subnames"}),
-        json!({"op": "domain_claims_subnames", "apex": ["a"]}),
-        json!({"op": "domain_claims_subnames", "apex": "a", "name": "a"}),
         json!({"op": "address_inspect"}),
         json!({"op": "address_inspect", "value": true}),
         json!({"op": "address_inspect", "value": "1.1.1.1", "family": "ipv4"}),
-        json!({"op": "address_parse_dhcp_option6"}),
-        json!({"op": "address_parse_dhcp_option6", "option6_b64": null}),
-        json!({"op": "address_parse_dhcp_option6", "option6_b64": [8, 8, 8, 8]}),
         json!({"op": "address_merge_servers", "global_servers": null}),
         json!({"op": "address_merge_servers", "option6_b64": null}),
         json!({"op": "address_merge_servers", "global_servers": "1.1.1.1", "option6_b64": null}),
@@ -131,10 +121,6 @@ fn option6_must_be_canonical_standard_base64() {
         "CAgICA==\n",
         "@@@@",
     ] {
-        assert_invalid(
-            &call_meta(json!({"op": "address_parse_dhcp_option6", "option6_b64": text})),
-            "meta",
-        );
         assert_invalid(
             &call_meta(json!({
                 "op": "address_merge_servers",

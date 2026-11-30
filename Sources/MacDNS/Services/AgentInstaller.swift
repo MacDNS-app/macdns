@@ -369,20 +369,6 @@ class AgentInstaller: ObservableObject {
         let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension?BackgroundItems")!
         NSWorkspace.shared.open(url)
     }
-
-    func refreshStatus() {
-        updateStatus()
-    }
-
-    /// Opens System Settings when the agent still needs user approval.
-    func ensureApproved() {
-        updateStatus()
-
-        if status == .requiresApproval {
-            logger.info("Agent requires approval - opening System Settings")
-            openSystemSettings()
-        }
-    }
 }
 
 // MARK: - Errors

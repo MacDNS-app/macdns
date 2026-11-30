@@ -64,6 +64,19 @@ fn object(text: &str) -> JsonObject {
     }
 }
 
+/// The decision `bootstrap_state` acts on for the file at `state_path`.
+fn file_decision(state_path: &Path) -> Recovery {
+    decide(
+        &state_file::read(state_path),
+        &directory_names(state_path),
+        &file_name(state_path),
+    )
+}
+
+fn quarantines(recovery: &Recovery) -> bool {
+    matches!(recovery, Recovery::QuarantineThenCreateDefaults { .. })
+}
+
 fn decision(text: &str) -> Recovery {
     decide(
         &StateRead::Valid(object(text)),
@@ -192,10 +205,7 @@ fn a_revision_out_of_range_is_revision_zero_and_keeps_the_file() {
     let original = r#"{"schemaVersion":1,"configRevision":1e310,"isEnabled":true}"#;
     std::fs::write(dir.state(), original).unwrap();
     let state_path = dir.state().to_str().unwrap().to_owned();
-    assert_eq!(
-        store(json!({"op": "recovery_decision", "state_path": state_path}))["data"]["decision"],
-        json!("use_existing")
-    );
+    assert_eq!(file_decision(&dir.state()), Recovery::UseExisting);
     let read = store(json!({
         "op": "load_and_validate_state_file",
         "state_path": state_path,
@@ -306,20 +316,9 @@ fn a_lock_that_cannot_be_taken_refuses_and_touches_nothing() {
     std::fs::write(dir.state(), b"{\"configRevision\":4,").expect("write");
     std::fs::create_dir(dir.0.join("state.json.lock")).expect("lock path as a directory");
     let before = dir.snapshot();
-    for op in ["recovery_decision", "bootstrap_state"] {
-        let mut meta = bootstrap_meta(&dir);
-        meta["op"] = json!(op);
-        if op == "recovery_decision" {
-            meta = json!({"op": op, "state_path": meta["state_path"]});
-        }
-        let answer = data(meta);
-        assert_eq!(
-            answer["decision"],
-            json!("refuse_unreadable"),
-            "{op}: {answer}"
-        );
-        assert!(answer["reason"].as_str().is_some_and(|r| !r.is_empty()));
-    }
+    let answer = data(bootstrap_meta(&dir));
+    assert_eq!(answer["decision"], json!("refuse_unreadable"), "{answer}");
+    assert!(answer["reason"].as_str().is_some_and(|r| !r.is_empty()));
     assert_eq!(dir.snapshot(), before);
 }
 
@@ -377,21 +376,6 @@ fn valid_state(dir: &TempDir) -> JsonObject {
         StateRead::Valid(document) => document,
         other => panic!("expected a document, got {other:?}"),
     }
-}
-
-#[test]
-fn recovery_decision_judges_without_writing() {
-    let dir = TempDir::new("judge");
-    let meta = json!({"op": "recovery_decision", "state_path": format!("{}/state.json", dir.state_text())});
-    assert_eq!(data(meta.clone())["decision"], json!("create_defaults"));
-    assert!(!dir.state().exists());
-
-    std::fs::write(dir.state(), br#"{"configRevision":3,"isEnabled":1e310}"#).expect("write");
-    let before = dir.snapshot();
-    let answer = data(meta);
-    assert_eq!(answer["decision"], json!("quarantine_then_create_defaults"));
-    assert_eq!(answer["quarantine_name"], json!("state.json.quarantine-3"));
-    assert_eq!(dir.snapshot(), before);
 }
 
 /// Keys sorted, each number as the file wrote it (the value is exact, the
@@ -460,7 +444,6 @@ fn load_raw_refuses_what_recovery_quarantines_for_its_schema_or_settings() {
     let dir = TempDir::new("load-verdict");
     let state_path = format!("{}/state.json", dir.state_text());
     let load = json!({"op": "load_raw", "state_path": state_path, "assume_locked": false});
-    let recovery = json!({"op": "recovery_decision", "state_path": state_path});
     for text in [
         r#"{"isEnabled":true,"queryHistoryEnabled":1e310}"#,
         r#"{"schemaVersion":1.0000000000000001,"isEnabled":true}"#,
@@ -473,11 +456,7 @@ fn load_raw_refuses_what_recovery_quarantines_for_its_schema_or_settings() {
             answer["reason"].as_str().is_some_and(|r| !r.is_empty()),
             "{text}"
         );
-        assert_eq!(
-            data(recovery.clone())["decision"],
-            json!("quarantine_then_create_defaults"),
-            "{text}"
-        );
+        assert!(quarantines(&file_decision(&dir.state())), "{text}");
         assert_eq!(std::fs::read_to_string(dir.state()).expect("read"), text);
     }
     for text in [
@@ -487,11 +466,7 @@ fn load_raw_refuses_what_recovery_quarantines_for_its_schema_or_settings() {
     ] {
         std::fs::write(dir.state(), text).expect("write");
         assert_eq!(data(load.clone())["status"], json!("valid"), "{text}");
-        assert_ne!(
-            data(recovery.clone())["decision"],
-            json!("quarantine_then_create_defaults"),
-            "{text}"
-        );
+        assert!(!quarantines(&file_decision(&dir.state())), "{text}");
     }
 }
 
@@ -567,7 +542,6 @@ fn a_bad_meta_is_the_callers_error() {
         json!({"op": "load_raw", "state_path": "state.json", "assume_locked": false}),
         json!({"op": "load_raw", "state_path": state_path, "assume_locked": 0}),
         json!({"op": "load_raw", "state_path": state_path}),
-        json!({"op": "recovery_decision", "state_path": state_path, "assume_locked": true}),
         json!({"op": "bootstrap_state", "state_path": state_path, "timestamp": "now"}),
         json!({"op": "bootstrap_state", "state_path": state_path, "db_base_path": "/b", "timestamp": 1}),
         json!({"op": "bootstrap_state", "state_path": state_path}),

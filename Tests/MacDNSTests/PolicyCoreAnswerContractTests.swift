@@ -97,12 +97,6 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
                 .ok(data: ["error": "unrecognized response", "document_b64": false])
             )
         ])
-        guard
-            case .refuseUnreadable = PersistedStateRecoveryPolicy.decision(for: .valid(Self.state), dylib: core)
-        else {
-            return XCTFail("a malformed core answer must not quarantine a valid state")
-        }
-
         let stateFile = root.appendingPathComponent("state.json")
         let bytes = try JSONSerialization.data(withJSONObject: Self.state, options: [.sortedKeys])
         try bytes.write(to: stateFile)
@@ -142,27 +136,6 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
     }
 
     /// For `rdata_target` the op only validates: `canonical` is always null.
-    func testMalformedTargetNameAnswerAcceptsNoName() {
-        let answers: [(String, [String: Any])] = [
-            ("canonical set", ["canonical": "host.example", "error": NSNull()]),
-            ("canonical not a string", ["canonical": false, "error": NSNull()]),
-            ("error not a string", ["canonical": NSNull(), "error": 5]),
-            ("canonical missing", ["error": NSNull()]),
-            ("empty", [:]),
-        ]
-        for (label, data) in answers {
-            let core = Self.core(answering: ["domain_canonicalize": .success(.ok(data: data))])
-            XCTAssertNotNil(
-                DNSPolicySemanticPolicy.targetNameRejection("host.example", dylib: core),
-                "\(label): targetNameRejection accepted a malformed answer"
-            )
-        }
-        let accepted = Self.core(answering: [
-            "domain_canonicalize": .success(.ok(data: ["canonical": NSNull(), "error": NSNull()]))
-        ])
-        XCTAssertNil(DNSPolicySemanticPolicy.targetNameRejection("host.example", dylib: accepted))
-    }
-
     func testMalformedSemanticAnswerIsUnavailable() {
         for (label, data) in [
             ("error not a string", ["error": false]),
@@ -201,7 +174,7 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
         ]
         for (label, data) in answers {
             let core = Self.storeCore(answering: ["validate_history_settings": .success(.ok(data: data))])
-            XCTAssertThrowsError(try QueryHistorySettings(config: [:], dylib: core), label) { error in
+            XCTAssertThrowsError(try QueryHistorySettings(persisted: [:], dylib: core), label) { error in
                 guard case QueryHistorySettings.ValidationError.unavailable = error else {
                     return XCTFail("\(label): a malformed answer must not be a verdict: \(error)")
                 }
@@ -212,14 +185,14 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
                 .ok(data: ["error": "queryHistoryEnabled has the wrong type", "settings": NSNull()])
             )
         ])
-        XCTAssertThrowsError(try QueryHistorySettings(config: [:], dylib: rejecting)) { error in
+        XCTAssertThrowsError(try QueryHistorySettings(persisted: [:], dylib: rejecting)) { error in
             XCTAssertEqual(error as? QueryHistorySettings.ValidationError, .wrongType(key: "queryHistoryEnabled"))
         }
         let accepting = Self.storeCore(answering: [
             "validate_history_settings": .success(.ok(data: ["error": NSNull(), "settings": settings]))
         ])
         XCTAssertEqual(
-            try QueryHistorySettings(config: [:], dylib: accepting),
+            try QueryHistorySettings(persisted: [:], dylib: accepting),
             QueryHistorySettings(enabled: false, retentionDays: 30, popularCount: 0, popularDays: 7)
         )
     }
@@ -270,9 +243,9 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
     // MARK: - Wrong-typed collections
 
     /// The reviewer's input: the 700 000-number Gate 5 array inside an object
-    /// where `customZones` must be an array. At `028bb11f` this file was
-    /// quarantined at once. Sent in full it is 102 MB, above the `doc1` limit,
-    /// and the core refused the request instead of judging the document.
+    /// where `customZones` must be an array. Sent in full it is 102 MB, above
+    /// the `doc1` limit, and the core refused the request instead of judging
+    /// the payload.
     func testWrongTypedCollectionIsJudgedWithoutItsContents() throws {
         let numbers = Array(repeating: "100000000000000000e127", count: 700_000).joined(separator: ",")
         let text = #"{"schemaVersion":1,"configRevision":42,"customZones":{"k":["# + numbers + "]}}"
@@ -282,11 +255,8 @@ final class PolicyCoreAnswerContractTests: XCTestCase {
         let sizes = DocSizes()
         let core = Self.core(answering: [:], sizes: sizes)
         XCTAssertEqual(
-            PersistedStateRecoveryPolicy.decision(for: .valid(config), dylib: core),
-            .quarantineThenCreateDefaults(
-                quarantineName: "state.json.quarantine-42",
-                reason: "malformed customZones or dnsOverrides"
-            )
+            MacDNSAgent.fullConfigAdmissionFailure(for: config, dylib: core),
+            .rejected(reason: "malformed customZones or dnsOverrides")
         )
         XCTAssertFalse(sizes.values.isEmpty)
         XCTAssertLessThan(sizes.values.max() ?? .max, Self.docLimit)

@@ -69,25 +69,12 @@ public struct QueryHistorySettings: Equatable, Sendable {
 
     private static let keys = [enabledKey, retentionDaysKey, popularCountKey, popularDaysKey]
 
-    /// Reads the keys of a payload a client sends through the
-    /// `validate_history_settings` op (`macdns_config::normalization`).
-    /// Missing keys take the defaults. A present value that is not allowed is
-    /// rejected, never adjusted. A floating-point number is the wrong type,
-    /// the rule of the XPC boundary.
-    public init(config: [String: Any], dylib: CoreDylib = .shared) throws {
-        try self.init(config: config, floatsCountByValue: false, dylib: dylib)
-    }
-
     /// Reads the keys of a persisted or merged `state.json` document, where a
     /// number counts by its value, as the core's `history_settings` reads it:
     /// `30.0` on disk is 30. `JSONSerialization` writes a whole double
     /// without a fraction, so the op judges that value as an integer. Refusing
     /// it would block every save, even one that never touches history.
     public init(persisted config: [String: Any], dylib: CoreDylib = .shared) throws {
-        try self.init(config: config, floatsCountByValue: true, dylib: dylib)
-    }
-
-    private init(config: [String: Any], floatsCountByValue: Bool, dylib: CoreDylib) throws {
         let op = "validate_history_settings"
         // A value with no faithful JSON spelling is sent as null, which the
         // core reads as the wrong type, so the core still judges the keys in
@@ -95,10 +82,7 @@ public struct QueryHistorySettings: Equatable, Sendable {
         var sent: [String: Any] = [:]
         for key in Self.keys {
             guard let value = config[key] else { continue }
-            let faithful =
-                JSONSerialization.isValidJSONObject([value])
-                && (floatsCountByValue || !FullConfigPayloadPolicy.isFloat(value))
-            sent[key] = faithful ? value : NSNull()
+            sent[key] = JSONSerialization.isValidJSONObject([value]) ? value : NSNull()
         }
         let answer = (try? JSONSerialization.data(withJSONObject: sent)).map {
             ConfigOp.store(["op": op], doc1: $0, dylib: dylib)
@@ -338,26 +322,12 @@ public struct QueryHistorySummary: Decodable, Equatable, Sendable {
         public let provider: Int
         public let blocked: Int
         public let other: Int
-
-        public init(start: Int, cache: Int, provider: Int, blocked: Int, other: Int) {
-            self.start = start
-            self.cache = cache
-            self.provider = provider
-            self.blocked = blocked
-            self.other = other
-        }
     }
 
     public struct Provider: Decodable, Equatable, Sendable {
         public let name: String
         public let answers: Int
         public let avgLatencyMs: Double
-
-        public init(name: String, answers: Int, avgLatencyMs: Double) {
-            self.name = name
-            self.answers = answers
-            self.avgLatencyMs = avgLatencyMs
-        }
     }
 
     public struct Answers: Decodable, Equatable, Sendable {
@@ -365,13 +335,6 @@ public struct QueryHistorySummary: Decodable, Equatable, Sendable {
         public let blocked: Int
         public let notFound: Int
         public let failed: Int
-
-        public init(answered: Int, blocked: Int, notFound: Int, failed: Int) {
-            self.answered = answered
-            self.blocked = blocked
-            self.notFound = notFound
-            self.failed = failed
-        }
     }
 
     public struct FirstSeen: Decodable, Equatable, Sendable {
@@ -379,13 +342,6 @@ public struct QueryHistorySummary: Decodable, Equatable, Sendable {
         public let firstSeen: Int
         public let count: Int
         public let blocked: Bool
-
-        public init(name: String, firstSeen: Int, count: Int, blocked: Bool) {
-            self.name = name
-            self.firstSeen = firstSeen
-            self.count = count
-            self.blocked = blocked
-        }
     }
 
     public struct KeptFresh: Decodable, Equatable, Sendable {
@@ -393,13 +349,6 @@ public struct QueryHistorySummary: Decodable, Equatable, Sendable {
         public let inCache: Int
         public let cacheAnswers: Int
         public let refreshesPerSecond: Double
-
-        public init(popularCount: Int, inCache: Int, cacheAnswers: Int, refreshesPerSecond: Double) {
-            self.popularCount = popularCount
-            self.inCache = inCache
-            self.cacheAnswers = cacheAnswers
-            self.refreshesPerSecond = refreshesPerSecond
-        }
     }
 
     public let total: Int
@@ -431,22 +380,6 @@ public struct QueryHistoryTopHosts: Decodable, Equatable, Sendable {
         /// Empty unless the host was blocked in the range.
         public let blockRule: String
         public let blockCategory: String
-
-        public init(
-            name: String, count: Int, cache: Int, provider: Int, blocked: Int, notFound: Int,
-            failed: Int, lastSeen: Int, blockRule: String, blockCategory: String
-        ) {
-            self.name = name
-            self.count = count
-            self.cache = cache
-            self.provider = provider
-            self.blocked = blocked
-            self.notFound = notFound
-            self.failed = failed
-            self.lastSeen = lastSeen
-            self.blockRule = blockRule
-            self.blockCategory = blockCategory
-        }
     }
 
     /// Hosts matching the filters, before `limit`.
@@ -458,31 +391,16 @@ public struct QueryHistoryHostDetail: Decodable, Equatable, Sendable {
     public struct Bucket: Decodable, Equatable, Sendable {
         public let start: Int
         public let count: Int
-
-        public init(start: Int, count: Int) {
-            self.start = start
-            self.count = count
-        }
     }
 
     public struct ProviderCount: Decodable, Equatable, Sendable {
         public let name: String
         public let count: Int
-
-        public init(name: String, count: Int) {
-            self.name = name
-            self.count = count
-        }
     }
 
     public struct QTypeCount: Decodable, Equatable, Sendable {
         public let qtype: Int
         public let count: Int
-
-        public init(qtype: Int, count: Int) {
-            self.qtype = qtype
-            self.count = count
-        }
     }
 
     public let name: String
@@ -511,22 +429,6 @@ public struct QueryHistoryLog: Decodable, Equatable, Sendable {
         public let latencyMs: Double
         public let blockRule: String
         public let blockCategory: String
-
-        public init(
-            id: Int, ts: Int, name: String, qtype: Int, rcode: Int, route: String,
-            provider: String, latencyMs: Double, blockRule: String, blockCategory: String
-        ) {
-            self.id = id
-            self.ts = ts
-            self.name = name
-            self.qtype = qtype
-            self.rcode = rcode
-            self.route = route
-            self.provider = provider
-            self.latencyMs = latencyMs
-            self.blockRule = blockRule
-            self.blockCategory = blockCategory
-        }
     }
 
     public let entries: [Entry]
@@ -539,20 +441,9 @@ public struct QueryHistoryTopBlocked: Decodable, Equatable, Sendable {
         /// The blocklist tag, decoded with `BlocklistCategory.fromIdentifier`.
         public let category: String
         public let blockCount: Int
-
-        public init(domain: String, matchedRule: String, category: String, blockCount: Int) {
-            self.domain = domain
-            self.matchedRule = matchedRule
-            self.category = category
-            self.blockCount = blockCount
-        }
     }
 
     public let domains: [Domain]
-
-    public init(domains: [Domain]) {
-        self.domains = domains
-    }
 
     /// Activity rows. A tag no category recognizes is skipped.
     public var blockedDomains: [BlockedDomain] {
@@ -574,11 +465,4 @@ public struct QueryHistoryStatus: Decodable, Equatable, Sendable {
     public let sizeBytes: Int
     public let droppedEvents: Int
     public let retentionDays: Int
-
-    public init(enabled: Bool, sizeBytes: Int, droppedEvents: Int, retentionDays: Int) {
-        self.enabled = enabled
-        self.sizeBytes = sizeBytes
-        self.droppedEvents = droppedEvents
-        self.retentionDays = retentionDays
-    }
 }

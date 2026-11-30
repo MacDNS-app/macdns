@@ -93,47 +93,6 @@
       ]
     },
     {
-      "name": "revision readback",
-      "steps": [
-        {
-          "note": "Decision 6: configRevision 1e16 is the exact integer 10000000000000000.",
-          "meta": {
-            "op": "extract_persisted_revision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "revision": null
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          },
-          "approved": {
-            "revision": 10000000000000000
-          }
-        }
-      ]
-    },
-    {
-      "name": "recovery decision",
-      "steps": [
-        {
-          "meta": {
-            "op": "recovery_decision",
-            "state_path": "@DIR@/state.json"
-          },
-          "baseline": {
-            "decision": "use_existing",
-            "quarantine_name": null,
-            "reason": null,
-            "version": null
-          },
-          "baseline_files_after": {
-            "state.json": "unchanged"
-          }
-        }
-      ]
-    },
-    {
       "name": "bootstrap",
       "steps": [
         {

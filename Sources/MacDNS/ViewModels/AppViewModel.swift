@@ -170,10 +170,6 @@ class AppViewModel: ObservableObject {
     /// register the Agent again.
     private(set) var servicesRemoved = false
 
-    var isInitialStateLoading: Bool {
-        persistedStateAvailability != .loaded
-    }
-
     private var cancellables = Set<AnyCancellable>()
     @Published private(set) var agentNeedsPermissionApproval: Bool = false
     private var extensionNotice: ExtensionNotice = .none
@@ -312,14 +308,6 @@ class AppViewModel: ObservableObject {
         )
     }
 
-    var isProtectionActive: Bool {
-        protectionDisplayState.isProtectionActive
-    }
-
-    var showsPermissionApprovalBanner: Bool {
-        permissionApprovalMessage != nil
-    }
-
     var permissionApprovalMessage: String? {
         extensionNotice.permissionBannerMessage(
             isProtectionActive: protectionDisplayState.isProtectionActive,
@@ -371,8 +359,7 @@ class AppViewModel: ObservableObject {
                 servicesRunning: servicesRunning,
                 dnsProxyEnabled: extensionManager.proxyEnabled,
                 captiveMode: captiveCompatibilityMode,
-                licenseValid: isLicenseValid,
-                filterEnabled: filterManager.filterEnabled
+                licenseValid: isLicenseValid
             ).shouldKeepEnabled
     }
 
@@ -1228,8 +1215,7 @@ class AppViewModel: ObservableObject {
                 fullBypassActive: runtimeState.captivePortalDetected,
                 forwarding: runtimeState.forwarding
             ),
-            licenseValid: isLicenseValid,
-            filterEnabled: authoritativeFilterEnabled
+            licenseValid: isLicenseValid
         ).shouldKeepEnabled
         let policy = ServiceWakeReconciliationPolicy(
             runtimeState: runtimeState,
@@ -3752,19 +3738,6 @@ class AppViewModel: ObservableObject {
                         self.resolverMode = ProtectionStatusPolicy.captiveBypassMessage
                     }
                 }
-            }
-        }
-    }
-
-    func recheckCaptivePortal() {
-        XPCClient.shared.recheckCaptivePortal { [weak self] success in
-            guard let self = self else { return }
-            if !success {
-                self.logger.warning("Captive portal recheck failed")
-            }
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)  // 2 seconds
-                self?.updateCaptivePortalStatus()
             }
         }
     }

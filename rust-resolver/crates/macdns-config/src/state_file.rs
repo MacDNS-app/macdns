@@ -4,8 +4,8 @@
 //! Reading and replacing the `state.json` file itself. Callers hold the
 //! `state.json.lock` ([`crate::file_lock`]) around every call.
 //!
-//! [`read`] accepts exactly the files `StateFileLock.loadUnlocked` accepted,
-//! except where the Wave 1 plan settled otherwise:
+//! [`read`] accepts exactly the files Swift's `StateFileLock.loadUnlocked`
+//! accepted at `028bb11f`, except where the Wave 1 plan settled otherwise:
 //!
 //! - every encoding `json_codec::parse_disk` reads, one trailing comma, the
 //!   first of two duplicate keys;
@@ -78,13 +78,6 @@ pub fn read(state_path: &Path) -> StateRead {
 
 fn depth_message() -> String {
     format!("state.json nests deeper than the {MAX_READ_CONTAINERS} containers Foundation reads")
-}
-
-/// The bytes of `state_path` as they are, `None` when it does not exist,
-/// with the checks and outcomes of [`read`] before parsing: a backup keeps
-/// exactly what a reader would have read.
-pub fn read_raw(state_path: &Path) -> Result<Option<Vec<u8>>, StateRead> {
-    read_bytes(state_path)
 }
 
 /// The file's bytes, `None` when it does not exist. Never reads past

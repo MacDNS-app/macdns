@@ -4,7 +4,9 @@
 use super::*;
 
 fn kind(value: &str) -> Option<&'static str> {
-    unusable_forward_target_kind(value).map(UnusableTargetKind::as_str)
+    parse_ip_address(value)
+        .and_then(unusable_kind)
+        .map(UnusableTargetKind::as_str)
 }
 
 /// The F1B-02 contract: four strict IPv4 octets, IPv6 without `%scope`, and
@@ -32,7 +34,7 @@ fn addresses_parse_strictly() {
         "1:2:3:4:5:6:7::",
         "::1:2:3:4:5:6:7",
     ] {
-        assert!(is_ip_address(valid), "{valid:?}");
+        assert!(parse_ip_address(valid).is_some(), "{valid:?}");
     }
     for invalid in [
         "",
@@ -75,7 +77,7 @@ fn addresses_parse_strictly() {
         "12345::",
         "g::1",
     ] {
-        assert!(!is_ip_address(invalid), "{invalid:?}");
+        assert!(!parse_ip_address(invalid).is_some(), "{invalid:?}");
     }
 }
 
@@ -95,7 +97,7 @@ fn leading_zero_octets_are_rejected() {
         "::ffff:001.2.3.4",
         "::1.2.3.04",
     ] {
-        assert!(!is_ip_address(value), "{value:?}");
+        assert!(!parse_ip_address(value).is_some(), "{value:?}");
         assert_eq!(kind(value), None, "{value:?}");
         assert!(!is_usable_forward_target(value), "{value:?}");
     }
@@ -116,7 +118,7 @@ fn ipv6_scopes_are_rejected() {
         "ff02::fb%en0",
         "::ffff:1.2.3.4%en0",
     ] {
-        assert!(!is_ip_address(value), "{value:?}");
+        assert!(!parse_ip_address(value).is_some(), "{value:?}");
         assert_eq!(kind(value), None, "{value:?}");
         assert!(!is_usable_forward_target(value), "{value:?}");
     }
@@ -133,7 +135,7 @@ fn an_embedded_nul_is_rejected() {
         "::1\0%%",
         "0.0.0.0\0",
     ] {
-        assert!(!is_ip_address(value), "{value:?}");
+        assert!(!parse_ip_address(value).is_some(), "{value:?}");
         assert_eq!(kind(value), None, "{value:?}");
         assert!(!is_usable_forward_target(value), "{value:?}");
     }

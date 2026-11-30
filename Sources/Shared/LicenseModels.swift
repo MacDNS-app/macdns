@@ -94,14 +94,6 @@ public struct LicenseState: Codable, Sendable {
         let remaining = Calendar.current.dateComponents([.hour], from: Date(), to: expires).hour ?? 0
         return max(0, remaining)
     }
-
-    /// Decided by the API's `expiresAt` alone. `status` is not consulted.
-    public var isTrialExpired: Bool {
-        guard let expires = expiresAt else {
-            return false
-        }
-        return Date() >= expires
-    }
 }
 
 // MARK: - License Info (XPC Transfer)

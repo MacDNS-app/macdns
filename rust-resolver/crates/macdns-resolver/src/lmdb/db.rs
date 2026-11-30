@@ -44,12 +44,6 @@ impl BlocklistDb {
         Ok(Self { env, db })
     }
 
-    pub fn open_for_write(path: impl AsRef<Path>) -> Result<Self> {
-        let path = path.as_ref();
-        std::fs::create_dir_all(path)?;
-        Self::create_at(path)
-    }
-
     /// Creates or opens the env `name` inside `dir` for writing. `dir` is
     /// revalidated before the env directory is made with `mkdirat` and opened
     /// with `O_NOFOLLOW`, and an existing `data.mdb` or `lock.mdb` must be a
@@ -88,10 +82,6 @@ impl BlocklistDb {
         }
         revalidate_named_ancestry(&env_dir, None, identity.env_files())?;
         Ok((Self::create_database(env)?, env_dir))
-    }
-
-    fn create_at(path: &Path) -> Result<Self> {
-        Self::create_database(Self::open_env(path)?)
     }
 
     fn create_database(env: heed::Env) -> Result<Self> {
@@ -142,15 +132,6 @@ impl BlocklistDb {
         })
     }
 
-    #[cfg(test)]
-    pub fn insert(&self, domain: &DomainName) -> Result<()> {
-        let mut wtxn = self.env.write_txn()?;
-        let key = domain.as_key_bytes();
-        self.db.put(&mut wtxn, &key, &())?;
-        wtxn.commit()?;
-        Ok(())
-    }
-
     pub fn insert_batch(&self, domains: &[DomainName]) -> Result<()> {
         let mut wtxn = self.env.write_txn()?;
         for domain in domains {
@@ -159,13 +140,6 @@ impl BlocklistDb {
         }
         wtxn.commit()?;
         Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn contains(&self, domain: &DomainName) -> Result<bool> {
-        let rtxn = self.env.read_txn()?;
-        let key = domain.as_key_bytes();
-        Ok(self.db.get(&rtxn, &key)?.is_some())
     }
 
     /// Parent-matching lookup on the caller's transaction. Returns the stored
@@ -200,12 +174,6 @@ impl BlocklistDb {
     pub fn check_with_parents(&self, domain: &DomainName) -> Result<Option<String>> {
         let rtxn = self.env.read_txn()?;
         self.check_with_parents_tx(&rtxn, domain)
-    }
-
-    #[cfg(test)]
-    pub fn count(&self) -> Result<u64> {
-        let rtxn = self.env.read_txn()?;
-        Ok(self.db.len(&rtxn)?)
     }
 
     /// Fault injection for the quarantine tests. The env is opened with LMDB
@@ -255,19 +223,6 @@ impl MultiCategoryDb {
             databases: databases
                 .into_iter()
                 .map(|(db, entry)| LoadedBlocklistDb { db, entry })
-                .collect(),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn from_db_vec(databases: Vec<(BlocklistDb, BlocklistEntry)>) -> Self {
-        Self {
-            databases: databases
-                .into_iter()
-                .map(|(db, entry)| LoadedBlocklistDb {
-                    db: Arc::new(db),
-                    entry,
-                })
                 .collect(),
         }
     }
@@ -325,9 +280,8 @@ mod tests {
     use std::path::PathBuf;
     use tempfile::TempDir;
 
-    fn entry(name: &str, tag: &str, action: BlockAction) -> BlocklistEntry {
+    fn entry(tag: &str, action: BlockAction) -> BlocklistEntry {
         BlocklistEntry {
-            name: name.to_string(),
             tag: tag.to_string(),
             db_path: PathBuf::from("/unused/in/tests"),
             action,
@@ -339,12 +293,15 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join("test.db");
 
-        let db = BlocklistDb::open_for_write(&db_path).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
 
         let domain = DomainName::new("example.com").unwrap();
-        db.insert(&domain).unwrap();
+        db.insert_batch(std::slice::from_ref(&domain)).unwrap();
 
-        assert!(db.contains(&domain).unwrap());
+        assert_eq!(
+            db.check_with_parents(&domain).unwrap(),
+            Some("example.com".to_string())
+        );
     }
 
     #[test]
@@ -364,13 +321,16 @@ mod tests {
         let db_path = temp.path().join("test.db");
         let domain = DomainName::new("example.com").unwrap();
 
-        let writer = BlocklistDb::open_for_write(&db_path).unwrap();
-        writer.insert(&domain).unwrap();
+        let writer = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
+        writer.insert_batch(std::slice::from_ref(&domain)).unwrap();
         drop(writer);
 
         let reader = BlocklistDb::open(&db_path).unwrap();
 
-        assert!(reader.contains(&domain).unwrap());
+        assert_eq!(
+            reader.check_with_parents(&domain).unwrap(),
+            Some("example.com".to_string())
+        );
     }
 
     #[test]
@@ -378,10 +338,10 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join("test.db");
 
-        let db = BlocklistDb::open_for_write(&db_path).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
 
         let parent = DomainName::new("example.com").unwrap();
-        db.insert(&parent).unwrap();
+        db.insert_batch(std::slice::from_ref(&parent)).unwrap();
 
         let subdomain = DomainName::new("www.example.com").unwrap();
         let result = db.check_with_parents(&subdomain).unwrap();
@@ -394,9 +354,10 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join("test.db");
 
-        let db = BlocklistDb::open_for_write(&db_path).unwrap();
-        db.insert(&DomainName::new("intranet").unwrap()).unwrap();
-        db.insert(&DomainName::new("com").unwrap()).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
+        db.insert_batch(&[DomainName::new("intranet").unwrap()])
+            .unwrap();
+        db.insert_batch(&[DomainName::new("com").unwrap()]).unwrap();
 
         let intranet = DomainName::new("intranet").unwrap();
         let result = db.check_with_parents(&intranet).unwrap();
@@ -412,7 +373,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join("test.db");
 
-        let db = BlocklistDb::open_for_write(&db_path).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
 
         let domains: Vec<DomainName> = vec![
             DomainName::new("example.com").unwrap(),
@@ -422,24 +383,32 @@ mod tests {
 
         db.insert_batch(&domains).unwrap();
 
-        assert_eq!(db.count().unwrap(), 3);
+        for domain in &domains {
+            assert_eq!(
+                db.check_with_parents(domain).unwrap().as_deref(),
+                Some(domain.as_original())
+            );
+        }
     }
 
     #[test]
     fn test_multi_category() {
         let temp = TempDir::new().unwrap();
 
-        let db1 = BlocklistDb::open_for_write(temp.path().join("ads.db")).unwrap();
-        db1.insert(&DomainName::new("ads.example.com").unwrap())
+        let db1 =
+            crate::lmdb::containment::test_support::create_env(temp.path().join("ads.db")).unwrap();
+        db1.insert_batch(&[DomainName::new("ads.example.com").unwrap()])
             .unwrap();
 
-        let db2 = BlocklistDb::open_for_write(temp.path().join("malware.db")).unwrap();
-        db2.insert(&DomainName::new("malware.example.com").unwrap())
+        let db2 =
+            crate::lmdb::containment::test_support::create_env(temp.path().join("malware.db"))
+                .unwrap();
+        db2.insert_batch(&[DomainName::new("malware.example.com").unwrap()])
             .unwrap();
 
-        let multi = MultiCategoryDb::from_db_vec(vec![
-            (db1, entry("Ads", "ads", BlockAction::Nxdomain)),
-            (db2, entry("Malware", "malware", BlockAction::Localhost)),
+        let multi = MultiCategoryDb::from_databases(vec![
+            (Arc::new(db1), entry("ads", BlockAction::Nxdomain)),
+            (Arc::new(db2), entry("malware", BlockAction::Localhost)),
         ]);
 
         let result = multi.check_domain(&DomainName::new("malware.example.com").unwrap());
@@ -454,22 +423,27 @@ mod tests {
     fn test_parallel_search_determinism() {
         let temp = TempDir::new().unwrap();
 
-        let db1 = BlocklistDb::open_for_write(temp.path().join("ads.db")).unwrap();
-        db1.insert(&DomainName::new("ads.example.com").unwrap())
+        let db1 =
+            crate::lmdb::containment::test_support::create_env(temp.path().join("ads.db")).unwrap();
+        db1.insert_batch(&[DomainName::new("ads.example.com").unwrap()])
             .unwrap();
 
-        let db2 = BlocklistDb::open_for_write(temp.path().join("malware.db")).unwrap();
-        db2.insert(&DomainName::new("malware.example.com").unwrap())
+        let db2 =
+            crate::lmdb::containment::test_support::create_env(temp.path().join("malware.db"))
+                .unwrap();
+        db2.insert_batch(&[DomainName::new("malware.example.com").unwrap()])
             .unwrap();
 
-        let db3 = BlocklistDb::open_for_write(temp.path().join("tracking.db")).unwrap();
-        db3.insert(&DomainName::new("tracker.example.com").unwrap())
+        let db3 =
+            crate::lmdb::containment::test_support::create_env(temp.path().join("tracking.db"))
+                .unwrap();
+        db3.insert_batch(&[DomainName::new("tracker.example.com").unwrap()])
             .unwrap();
 
-        let multi = MultiCategoryDb::from_db_vec(vec![
-            (db1, entry("Ads", "ads", BlockAction::Nxdomain)),
-            (db2, entry("Malware", "malware", BlockAction::Localhost)),
-            (db3, entry("Tracking", "tracking", BlockAction::Nxdomain)),
+        let multi = MultiCategoryDb::from_databases(vec![
+            (Arc::new(db1), entry("ads", BlockAction::Nxdomain)),
+            (Arc::new(db2), entry("malware", BlockAction::Localhost)),
+            (Arc::new(db3), entry("tracking", BlockAction::Nxdomain)),
         ]);
 
         for _ in 0..10 {
@@ -495,10 +469,10 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join("test.db");
 
-        let db = BlocklistDb::open_for_write(&db_path).unwrap();
+        let db = crate::lmdb::containment::test_support::create_env(&db_path).unwrap();
 
         let parent = DomainName::new("example.com").unwrap();
-        db.insert(&parent).unwrap();
+        db.insert_batch(std::slice::from_ref(&parent)).unwrap();
 
         let rtxn = db.env.read_txn().unwrap();
 
@@ -527,7 +501,8 @@ mod tests {
         let root = open_trusted_blocklists_root(&dir, true).unwrap();
 
         let (db, env) = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp")).unwrap();
-        db.insert(&DomainName::new("example.com").unwrap()).unwrap();
+        db.insert_batch(&[DomainName::new("example.com").unwrap()])
+            .unwrap();
 
         assert_eq!(env.path(), dir.join("build.tmp"));
         assert!(dir.join("build.tmp/data.mdb").is_file());

@@ -26,70 +26,8 @@ class AllowlistManager {
 
     private let resolver: AllowlistResolverBackend
 
-    // The 5 s TTL keeps the UI from re-entering the FFI on every keystroke,
-    // and read-heavy call sites (capability callbacks, sync-to-LMDB) burst
-    // through the same window.
-    private var cachedDomains: [AllowedDomain]?
-    private var lastCacheUpdate: Date?
-    private let cacheTTL: TimeInterval = 5.0
-    private let cacheLock = NSLock()
-
     init(resolver: AllowlistResolverBackend = ResolverModule.shared) {
         self.resolver = resolver
-    }
-
-    // MARK: - Cache Management
-
-    private func isCacheValid() -> Bool {
-        guard let lastUpdate = lastCacheUpdate else { return false }
-        return Date().timeIntervalSince(lastUpdate) < cacheTTL
-    }
-
-    /// Called after LMDB changed outside this manager.
-    func invalidateCache() {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        cachedDomains = nil
-        lastCacheUpdate = nil
-    }
-
-    // MARK: - Allowlist Operations
-
-    /// Returns the allowlist LMDB contents for migration into `state.json`.
-    /// `state.json` is authoritative. Its enabled domains replace LMDB contents
-    /// through `syncToLMDBStrict`.
-    func getAllowedDomains() throws -> [AllowedDomain] {
-        cacheLock.lock()
-        if isCacheValid(), let cached = cachedDomains {
-            cacheLock.unlock()
-            return cached
-        }
-        cacheLock.unlock()
-
-        let domainStrings: [String]
-        switch resolver.listAllowedDomains() {
-        case .success(let listedDomains):
-            domainStrings = listedDomains
-        case .failure:
-            throw AllowlistError.executionFailed(
-                "dns_allowlist_list failed"
-            )
-        }
-        let domains = domainStrings.map { AllowedDomain(domain: $0) }
-
-        cacheLock.lock()
-        cachedDomains = domains
-        lastCacheUpdate = Date()
-        cacheLock.unlock()
-
-        return domains
-    }
-
-    /// The enabled domains in `state.json` become the complete LMDB contents.
-    @discardableResult
-    func syncToLMDB(domains: [AllowedDomain]) -> (added: [String], removed: [String]) {
-        let result = syncToLMDBStrict(domains: domains)
-        return (added: result.added, removed: result.removed)
     }
 
     /// Publishes the authoritative allowlist as a single atomic replacement.
@@ -110,7 +48,6 @@ class AllowlistManager {
         guard resolver.replaceAllowedDomains(Array(enabledDomains).sorted()) else {
             return (success: false, added: [], removed: [])
         }
-        invalidateCache()
 
         let added = enabledDomains.subtracting(currentLMDBDomains).sorted()
         let removed = currentLMDBDomains.subtracting(enabledDomains).sorted()
@@ -122,18 +59,5 @@ class AllowlistManager {
         }
 
         return (success: true, added: added, removed: removed)
-    }
-}
-
-// MARK: - Error Types
-
-enum AllowlistError: Error, LocalizedError {
-    case executionFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .executionFailed(let message):
-            return "Execution failed: \(message)"
-        }
     }
 }

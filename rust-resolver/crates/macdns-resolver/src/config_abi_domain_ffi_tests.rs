@@ -10,11 +10,9 @@ use super::{dns_config_free_json, dns_config_validate_json};
 use serde_json::{json, Value};
 use std::ffi::CStr;
 
-const OPS: [&str; 5] = [
+const OPS: [&str; 3] = [
     "domain_canonicalize",
-    "domain_claims_subnames",
     "address_inspect",
-    "address_parse_dhcp_option6",
     "address_merge_servers",
 ];
 
@@ -91,9 +89,7 @@ fn name_and_address_ops_take_no_document() {
 fn malformed_meta_is_invalid_argument_at_the_export() {
     for meta in [
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "zone"}),
-        json!({"op": "domain_claims_subnames", "apex": 1}),
         json!({"op": "address_inspect", "value": "1.1.1.1", "extra": true}),
-        json!({"op": "address_parse_dhcp_option6", "option6_b64": "CAgICA"}),
         json!({"op": "address_merge_servers", "global_servers": null}),
     ] {
         let answer = call(meta.to_string().as_bytes(), None, None);

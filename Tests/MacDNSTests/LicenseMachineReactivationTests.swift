@@ -1619,13 +1619,14 @@ final class LicenseMachineReactivationTests: XCTestCase {
 
     /// The App waits `LicenseRequestBudget.operation` for a license answer,
     /// which counts `maxRequestsPerOperation` requests in a row and
-    /// `maxIdentityReadsPerOperation` hardware reads. No operation may send or
+    /// one hardware read before each request plus one to match the stored
+    /// answer when the last request fails. No operation may send or
     /// read more: a new trial, a trial whose key is taken, a stored trial that
     /// Keygen no longer has, and an activation or a reactivation of a seat
     /// that already exists.
     func testNoLicenseOperationExceedsTheBudget() async throws {
         let budget = LicenseRequestBudget.maxRequestsPerOperation
-        let readBudget = LicenseRequestBudget.maxIdentityReadsPerOperation
+        let readBudget = LicenseRequestBudget.maxRequestsPerOperation + 1
         let trialCases: [(state: LicenseState?, keyTaken: Bool, label: String)] = [
             (nil, false, "new trial"),
             (nil, true, "key taken"),
@@ -1723,7 +1724,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
 
         XCTAssertGreaterThan(
             LicenseRequestBudget.localWork,
-            TimeInterval(LicenseRequestBudget.maxIdentityReadsPerOperation) * slowestRead
+            TimeInterval(LicenseRequestBudget.maxRequestsPerOperation + 1) * slowestRead
         )
     }
 
@@ -2222,47 +2223,6 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertFalse(serviceAllowed)
     }
 
-    func testDeactivationFinalPersistenceFailureKeepsDurablePendingState() async throws {
-        let context = try makeContext(initialState: paidState())
-        defer {
-            try? FileManager.default.setAttributes(
-                [.posixPermissions: 0o700],
-                ofItemAtPath: context.directory.path
-            )
-            try? FileManager.default.removeItem(at: context.directory)
-        }
-        await context.manager.initialize()
-        let requestCount = LockedCounter()
-        LicenseURLProtocolStub.handler = { request in
-            guard request.httpMethod == "DELETE" else {
-                throw URLError(.badURL)
-            }
-            _ = requestCount.increment()
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o500],
-                ofItemAtPath: context.directory.path
-            )
-            return Self.response(
-                for: request,
-                statusCode: 204,
-                body: ""
-            )
-        }
-
-        let deactivated = await context.manager.deactivateLicense()
-
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o700],
-            ofItemAtPath: context.directory.path
-        )
-        XCTAssertFalse(deactivated)
-        XCTAssertEqual(requestCount.currentValue(), 1)
-        let saved = try savedState(at: context.licensePath)
-        XCTAssertEqual(saved.deactivationPending, true)
-        XCTAssertEqual(saved.machineId, "machine-old")
-        XCTAssertEqual(saved.status, .invalid)
-    }
-
     func testPendingDeactivationCompletesWithoutMachineReactivation() async throws {
         var pendingState = paidState()
         pendingState.status = .invalid
@@ -2288,6 +2248,86 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertNil(saved.licenseKey)
         XCTAssertNil(saved.machineId)
         XCTAssertEqual(saved.status, .trialExpired)
+    }
+
+    /// Keygen already released the machine, but the final write fails. The
+    /// pending deactivation must stay on disk so the next start finishes it.
+    func testPendingDeactivationFinalPersistenceFailureKeepsDurablePendingState() async throws {
+        var pendingState = paidState()
+        pendingState.status = .invalid
+        pendingState.deactivationPending = true
+        let context = try makeContext(initialState: pendingState)
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: context.directory.path
+            )
+            try? FileManager.default.removeItem(at: context.directory)
+        }
+        await context.manager.initialize()
+        let requestCount = LockedCounter()
+        LicenseURLProtocolStub.handler = { request in
+            guard request.httpMethod == "DELETE" else {
+                throw URLError(.badURL)
+            }
+            _ = requestCount.increment()
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o500],
+                ofItemAtPath: context.directory.path
+            )
+            return Self.response(for: request, statusCode: 204, body: "")
+        }
+
+        let allowed = await context.manager.ensureValidLicense()
+        let info = await context.manager.getLicenseInfo()
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: context.directory.path
+        )
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(requestCount.currentValue(), 1)
+        let saved = try savedState(at: context.licensePath)
+        XCTAssertEqual(saved.deactivationPending, true)
+        XCTAssertEqual(saved.machineId, "machine-old")
+        XCTAssertEqual(saved.status, .invalid)
+        XCTAssertEqual(
+            info.blockReason,
+            LicenseBlockReason.message(latch: .statePersistenceFailed, clockTrusted: true)
+        )
+    }
+
+    /// Once the license is removed the hardware ID no longer explains anything,
+    /// so the About tab must stop blaming it.
+    func testPendingDeactivationClearsTheHardwareIdentityReason() async throws {
+        let context = try makeContext(
+            initialState: paidState(lastValidatedAt: Date().addingTimeInterval(-(73 * 60 * 60))),
+            fingerprintProvider: { nil }
+        )
+        defer { try? FileManager.default.removeItem(at: context.directory) }
+        LicenseURLProtocolStub.handler = { request in
+            guard request.httpMethod == "DELETE" else { throw URLError(.badURL) }
+            return Self.response(for: request, statusCode: 204, body: "")
+        }
+        let blockedAllowed = await context.manager.ensureValidLicense()
+        let blocked = await context.manager.getLicenseInfo()
+        XCTAssertFalse(blockedAllowed)
+        XCTAssertEqual(
+            blocked.blockReason,
+            LicenseBlockReason.message(latch: nil, clockTrusted: true, machineIdentityUnavailable: true)
+        )
+        // The next start finds the deactivation the user asked for still pending.
+        var pendingState = paidState()
+        pendingState.status = .invalid
+        pendingState.deactivationPending = true
+        try JSONCoding.encoder.encode(pendingState).write(to: context.licensePath, options: .atomic)
+
+        let allowed = await context.manager.ensureValidLicense()
+        let info = await context.manager.getLicenseInfo()
+
+        XCTAssertFalse(allowed)
+        XCTAssertEqual(try savedState(at: context.licensePath).deactivationPending, false)
+        XCTAssertNil(info.blockReason)
     }
 
     // MARK: - Response provenance
@@ -3084,28 +3124,6 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let allowed = await context.manager.ensureValidLicense()
 
         XCTAssertFalse(allowed)
-    }
-
-    /// Once the license is removed the hardware ID no longer explains anything,
-    /// so the About tab must stop blaming it.
-    func testDeactivationClearsTheHardwareIdentityReason() async throws {
-        let context = try makeContext(
-            initialState: paidState(lastValidatedAt: Date().addingTimeInterval(-(73 * 60 * 60))),
-            fingerprintProvider: { nil }
-        )
-        defer { try? FileManager.default.removeItem(at: context.directory) }
-        LicenseURLProtocolStub.handler = { request in
-            guard request.httpMethod == "DELETE" else { throw URLError(.badURL) }
-            return Self.response(for: request, statusCode: 204, body: "")
-        }
-        let allowed = await context.manager.ensureValidLicense()
-        XCTAssertFalse(allowed)
-
-        let deactivated = await context.manager.deactivateLicense()
-        let info = await context.manager.getLicenseInfo()
-
-        XCTAssertTrue(deactivated)
-        XCTAssertNil(info.blockReason)
     }
 
     // MARK: - Upgrade from 1.1.22

@@ -179,7 +179,7 @@ final class SaveFullConfigBounceE2ETests: XCTestCase {
         let stopReply = LockedBox<Bool>()
         let stopped = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
-            harness.agent.stopResolver { ok in
+            harness.agent.stopResolverForce(force: false) { ok in
                 stopReply.set(ok)
                 stopped.signal()
             }
@@ -266,7 +266,7 @@ final class SaveFullConfigBounceE2ETests: XCTestCase {
         let database = try XCTUnwrap(Self.inode(of: harness.env.queryHistoryDB), "history must be on disk")
 
         let stopped = expectation(description: "disable")
-        harness.agent.stopResolver { ok in
+        harness.agent.stopResolverForce(force: false) { ok in
             XCTAssertTrue(ok)
             stopped.fulfill()
         }
@@ -337,10 +337,12 @@ final class SaveFullConfigBounceE2ETests: XCTestCase {
         monitor.onStopNetworkMonitor = onStopNetworkMonitor
         let proxy = StubAgentProxyControlClient()
         let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+        let networkReadyGate = IsolatedNetworkReadyGate(initiallyOpen: false)
         let env = AgentTestEnvironment.isolated(
             stateRoot: tempDir,
             resolverPort: port,
             proxyControlClient: proxy,
+            networkReadyGate: networkReadyGate.workGate,
             networkAndWakeMonitor: monitor,
             configCore: core
         )
@@ -357,6 +359,7 @@ final class SaveFullConfigBounceE2ETests: XCTestCase {
             test: self,
             agent: MacDNSAgent(environment: env),
             env: env,
+            networkReadyGate: networkReadyGate,
             monitor: monitor,
             proxy: proxy,
             blocklistServer: blocklistServer
@@ -496,6 +499,7 @@ final class SaveFullConfigBounceE2ETests: XCTestCase {
 private final class BounceHarness {
     let agent: MacDNSAgent
     let env: AgentTestEnvironment
+    let networkReadyGate: IsolatedNetworkReadyGate
     let monitor: StubAgentNetworkAndWakeMonitor
     let proxy: StubAgentProxyControlClient
     let blocklistServer: HoldableBlocklistServer
@@ -507,6 +511,7 @@ private final class BounceHarness {
         test: SaveFullConfigBounceE2ETests,
         agent: MacDNSAgent,
         env: AgentTestEnvironment,
+        networkReadyGate: IsolatedNetworkReadyGate,
         monitor: StubAgentNetworkAndWakeMonitor,
         proxy: StubAgentProxyControlClient,
         blocklistServer: HoldableBlocklistServer
@@ -514,6 +519,7 @@ private final class BounceHarness {
         self.test = test
         self.agent = agent
         self.env = env
+        self.networkReadyGate = networkReadyGate
         self.monitor = monitor
         self.proxy = proxy
         self.blocklistServer = blocklistServer
@@ -537,9 +543,9 @@ private final class BounceHarness {
     /// so no later write moves the revision a save is sent at.
     func buildBlocklist(file: StaticString = #filePath, line: UInt = #line) throws {
         let opened = DispatchSemaphore(value: 0)
-        let gate = env.isolatedNetworkReadyGate
+        let gate = networkReadyGate
         Task {
-            await gate?.open()
+            await gate.open()
             opened.signal()
         }
         XCTAssertEqual(opened.wait(timeout: .now() + 5), .success, file: file, line: line)

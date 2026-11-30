@@ -68,10 +68,6 @@ impl Nat64Prefix {
         Some(Self { octets, len })
     }
 
-    pub fn prefix_len(&self) -> u8 {
-        self.len
-    }
-
     pub fn network(&self) -> Ipv6Addr {
         Ipv6Addr::from(self.octets)
     }
@@ -83,17 +79,6 @@ impl Nat64Prefix {
             out[position] = byte;
         }
         Ipv6Addr::from(out)
-    }
-
-    /// Inverse of `synthesize`: the embedded IPv4 address when `v6` lies
-    /// inside this prefix.
-    pub fn extract(&self, v6: &Ipv6Addr) -> Option<Ipv4Addr> {
-        let octets = v6.octets();
-        let prefix_octets = usize::from(self.len / 8);
-        if octets[..prefix_octets] != self.octets[..prefix_octets] {
-            return None;
-        }
-        Some(embedded_ipv4(&octets, self.len))
     }
 }
 
@@ -270,6 +255,17 @@ fn error_for_aaaa_question(aaaa_response: &Message, a_response: &Message) -> Mes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Inverse of `synthesize`: the embedded IPv4 address when `v6` lies
+    /// inside `prefix`.
+    fn extract(prefix: &Nat64Prefix, v6: &Ipv6Addr) -> Option<Ipv4Addr> {
+        let octets = v6.octets();
+        let prefix_octets = usize::from(prefix.len / 8);
+        if octets[..prefix_octets] != prefix.octets[..prefix_octets] {
+            return None;
+        }
+        Some(embedded_ipv4(&octets, prefix.len))
+    }
     use hickory_proto::op::{Message, MessageType, OpCode, Query};
     use hickory_proto::rr::rdata::{A, CNAME, SOA};
     use hickory_proto::rr::Name;
@@ -304,7 +300,11 @@ mod tests {
             let prefix = Nat64Prefix::new(base, len).unwrap();
             let synthesized = prefix.synthesize(ip);
             assert_eq!(synthesized, v6(expected), "/{len}");
-            assert_eq!(prefix.extract(&synthesized), Some(ip), "/{len} round trip");
+            assert_eq!(
+                extract(&prefix, &synthesized),
+                Some(ip),
+                "/{len} round trip"
+            );
         }
     }
 
@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn extract_rejects_addresses_outside_the_prefix() {
-        assert_eq!(wkp().extract(&v6("2001:db8::23be:2e11")), None);
+        assert_eq!(extract(&wkp(), &v6("2001:db8::23be:2e11")), None);
     }
 
     #[test]
