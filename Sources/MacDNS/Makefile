@@ -626,7 +626,10 @@ verify_signing:
 	echo "Hardened runtime and TeamIdentifier $$dylib_team verified on $(RUST_RESOLVER_DYLIB), MacDNSAgent, and MacDNS"
 
 # Finder resolves volumes by name, so the layout step needs /Volumes/MacDNS to be
-# the image it just attached, not an older MacDNS.dmg still mounted.
+# the image it just attached, not an older MacDNS.dmg still mounted. The image is
+# created blank and filled after attach: `diskutil image create from <folder>`
+# mounts a second MacDNS volume under $TMPDIR while it copies, and Finder can
+# resolve /Volumes/MacDNS to that mount.
 DMG_VOLUME = /Volumes/$(BASE_APP_NAME)
 DMG_STAGE = ../../$(BUILD_DIR)/dmg_temp
 DMG_RW = ../../$(BUILD_DIR)/MacDNS-rw.dmg
@@ -643,8 +646,12 @@ dmg: app-bundle
 	@ln -s /Applications $(DMG_STAGE)/Applications
 	@tiffutil -cathidpicheck ../../Icons/dmg/background.png ../../Icons/dmg/background@2x.png \
 		-out $(DMG_STAGE)/.background/background.tiff
-	@diskutil image create from --format RAW --volumeName "$(BASE_APP_NAME)" $(DMG_STAGE) $(DMG_RW)
+	@STAGE_KB=$$(du -skA $(DMG_STAGE) | cut -f1); \
+		diskutil image create blank --format RAW --fs APFS --volumeName "$(BASE_APP_NAME)" \
+			--size $$(( (STAGE_KB * 5 / 4 + 32768) * 1024 )) $(DMG_RW)
 	@diskutil image attach $(DMG_RW)
+	@ditto $(DMG_STAGE) "$(DMG_VOLUME)" \
+		|| { echo "Error: could not copy the DMG contents"; diskutil eject "$(DMG_VOLUME)"; exit 1; }
 	@osascript ../../Scripts/dmg-layout.applescript "$(DMG_VOLUME)" "$(BASE_APP_NAME).app" \
 		&& test -s "$(DMG_VOLUME)/.DS_Store" \
 		|| { echo "Error: Finder did not save the DMG window layout"; diskutil eject "$(DMG_VOLUME)"; exit 1; }
