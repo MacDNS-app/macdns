@@ -45,7 +45,8 @@ class AllowlistManager {
         return Date().timeIntervalSince(lastUpdate) < cacheTTL
     }
 
-    private func invalidateCache() {
+    /// Called after LMDB changed outside this manager.
+    func invalidateCache() {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         cachedDomains = nil

@@ -1,0 +1,267 @@
+{
+  "comment": [
+    "Swift: ConfigSchemaPolicy.compatibility.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "schema_compatibility",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "absent",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{}"
+      },
+      "baseline": {
+        "compatibility": "current",
+        "version": null
+      }
+    },
+    {
+      "name": "1",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":1}"
+      },
+      "baseline": {
+        "compatibility": "current",
+        "version": null
+      }
+    },
+    {
+      "name": "1.0",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":1.0}"
+      },
+      "baseline": {
+        "compatibility": "current",
+        "version": null
+      }
+    },
+    {
+      "name": "2",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":2}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 2
+      }
+    },
+    {
+      "name": "2.0",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":2.0}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 2
+      }
+    },
+    {
+      "name": "2e0",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":2e0}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 2
+      }
+    },
+    {
+      "name": "0",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":0}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "-1",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":-1}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "1.5",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":1.5}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "true",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":true}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "string 2",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":\"2\"}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "null",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":null}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "2.0000000000000001",
+      "note": "Decision 6: Foundation reads 2.0.",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":2.0000000000000001}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 2
+      },
+      "approved": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "2.0000000000000004",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":2.0000000000000004}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "92233720368547758e2",
+      "note": "Decision 6: Foundation reads a double and saturates intValue at Int64.max.",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":92233720368547758e2}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 9223372036854775807
+      },
+      "approved": {
+        "compatibility": "incompatible",
+        "version": 9223372036854775800
+      }
+    },
+    {
+      "name": "0.092233720368547758e20",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":0.092233720368547758e20}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 9223372036854775800
+      }
+    },
+    {
+      "name": "9223372036854775807.0",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":9223372036854775807.0}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 9223372036854775807
+      }
+    },
+    {
+      "name": "9223372036854775808",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":9223372036854775808}"
+      },
+      "baseline": {
+        "compatibility": "malformed",
+        "version": null
+      }
+    },
+    {
+      "name": "1e16",
+      "meta": {
+        "op": "schema_compatibility"
+      },
+      "doc1": {
+        "text": "{\"schemaVersion\":1e16}"
+      },
+      "baseline": {
+        "compatibility": "incompatible",
+        "version": 10000000000000000
+      }
+    }
+  ]
+}

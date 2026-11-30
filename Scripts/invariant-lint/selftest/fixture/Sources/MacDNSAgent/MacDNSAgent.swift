@@ -29,6 +29,18 @@ class MacDNSAgent: NSObject {
         loadFullConfig()
     }
 
+    // NEGATIVE CONTROL for J07: a second holder of the core's lock. It must
+    // not stand in for the save transaction's lock.
+    private func syncAllowlistToLMDBTransaction() {
+        do {
+            try ConfigBindings.withStateFileLock(stateFile: stateFile) {
+                _ = loadFullConfig()
+            }
+        } catch {
+            AgentLogger.shared.error("Allowlist sync refused: state lock failed: \(error)")
+        }
+    }
+
     private func loadResolverOptions() -> ResolverModule.ResolverOptions {
         ResolverModule.ResolverOptions()
     }
@@ -198,13 +210,36 @@ class MacDNSAgent: NSObject {
     }
 
     func saveFullConfig(config: [String: Any], withReply reply: @escaping (Data?) -> Void) {
-        reply(try? saveFullConfigTransactionLocked(config: config).encoded())
+        reply(try? saveFullConfigTransaction(config: config).encoded())
+    }
+
+    // The save transaction holds the core's state.json.lock while the core
+    // prepares, writes and rolls back.
+    private func saveFullConfigTransaction(
+        config: [String: Any]
+    ) -> FullConfigSaveResponse {
+        do {
+            return try ConfigBindings.withStateFileLock(stateFile: stateFile) {
+                saveFullConfigTransactionLocked(config: config)
+            }
+        } catch {
+            return FullConfigSaveResponse(status: .rejected)
+        }
     }
 
     private func saveFullConfigTransactionLocked(
         config: [String: Any]
     ) -> FullConfigSaveResponse {
-        Self.performFullConfigTransaction(
+        guard
+            let transactionID = StateFileStore.prepareFullConfigSave(
+                stateFile: stateFile,
+                payload: Data()
+            ).transactionID
+        else {
+            return FullConfigSaveResponse(status: .rejected)
+        }
+        defer { StateFileStore.discardTransaction(transactionID) }
+        return Self.performFullConfigTransaction(
             fullConfig: config,
             writeFile: { try self.writeFullConfigAtomically($0) },
             applyZonesAndOverrides: applyOverridesAndZonesToModule(from:),

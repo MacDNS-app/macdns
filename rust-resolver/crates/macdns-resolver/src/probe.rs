@@ -43,6 +43,8 @@ const PROBE_MAX_IPS_PER_PROVIDER: usize = 4;
 /// the next session builds its own inside the new runtime.
 #[derive(Default)]
 struct ProbeClients {
+    owner_runtime: Option<tokio::runtime::Id>,
+    closed_runtime: Option<tokio::runtime::Id>,
     v4: Option<Arc<Client>>,
     v6: Option<Arc<Client>>,
 }
@@ -61,24 +63,80 @@ fn clients() -> MutexGuard<'static, ProbeClients> {
 /// fail. A failure here must not abort the agent. Answer refinement degrades
 /// to "first candidate wins" through `client_for` returning None.
 pub fn init_clients() {
-    let mut guard = clients();
-    if guard.v4.is_none() {
-        match Client::new(&Config::default()) {
-            Ok(c) => guard.v4 = Some(Arc::new(c)),
-            Err(e) => log::warn!(
-                "answer refinement v4 probe unavailable, falling back: {}",
-                e
-            ),
+    let Ok(current) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let current_id = current.id();
+    if let Some(scope) = crate::runtime::active_scope() {
+        if scope.runtime_id() == current_id && !scope.is_accepting() {
+            return;
         }
     }
-    if guard.v6.is_none() {
-        match Client::new(&Config::builder().kind(ICMP::V6).build()) {
-            Ok(c) => guard.v6 = Some(Arc::new(c)),
-            Err(e) => log::warn!(
-                "answer refinement v6 probe unavailable, falling back: {}",
-                e
-            ),
+    // Failures are logged after the slot is released: the host log callback
+    // runs synchronously, and a resolver stop takes this slot on its deadline.
+    let (v4_error, v6_error) = {
+        let mut guard = clients();
+        if guard.closed_runtime == Some(current_id) {
+            return;
         }
+        if guard.owner_runtime != Some(current_id) {
+            guard.v4 = None;
+            guard.v6 = None;
+            guard.owner_runtime = Some(current_id);
+        }
+        let mut v4_error = None;
+        if guard.v4.is_none() {
+            match new_client(&Config::default()) {
+                Ok(c) => guard.v4 = Some(Arc::new(c)),
+                Err(e) => v4_error = Some(e),
+            }
+        }
+        let mut v6_error = None;
+        if guard.v6.is_none() {
+            match new_client(&Config::builder().kind(ICMP::V6).build()) {
+                Ok(c) => guard.v6 = Some(Arc::new(c)),
+                Err(e) => v6_error = Some(e),
+            }
+        }
+        (v4_error, v6_error)
+    };
+    if let Some(e) = v4_error {
+        log::warn!(
+            "answer refinement v4 probe unavailable, falling back: {}",
+            e
+        );
+    }
+    if let Some(e) = v6_error {
+        log::warn!(
+            "answer refinement v6 probe unavailable, falling back: {}",
+            e
+        );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_CLIENT_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn new_client(config: &Config) -> std::io::Result<Client> {
+    #[cfg(test)]
+    if FORCE_CLIENT_FAILURE.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("forced probe client failure"));
+    }
+    Client::new(config)
+}
+
+/// Release the session's probe clients and block any in-flight task still
+/// running on `closing_runtime` from repopulating them before `drop(session_rt)`
+/// completes.
+pub fn close_session(closing_runtime: Option<tokio::runtime::Id>) {
+    let mut guard = clients();
+    guard.v4 = None;
+    guard.v6 = None;
+    guard.owner_runtime = None;
+    if let Some(id) = closing_runtime {
+        guard.closed_runtime = Some(id);
     }
 }
 
@@ -87,7 +145,53 @@ pub fn init_clients() {
 /// session that owns them instead of surviving as orphans the next
 /// `init_clients()` would leave in place.
 pub fn reset_clients() {
-    *clients() = ProbeClients::default();
+    let mut guard = clients();
+    guard.v4 = None;
+    guard.v6 = None;
+    guard.owner_runtime = None;
+}
+
+/// The client a ping in flight holds, the descriptor of the socket its
+/// receiver task reads, and the descriptor of the session's other ICMP
+/// socket, the IPv6 one, when it opened.
+#[cfg(test)]
+pub(crate) struct PendingPingForTest {
+    pub client: std::sync::Weak<Client>,
+    pub socket_fd: std::os::fd::RawFd,
+    pub v6_socket_fd: Option<std::os::fd::RawFd>,
+}
+
+/// Runs one production ping to `ip` on the current session and reports
+/// `pending` the first time the ping parks: its reply waiter is registered and
+/// the future waits inside `surge_ping`.
+#[cfg(test)]
+pub(crate) async fn active_ping_for_test(
+    ip: IpAddr,
+    pending: std::sync::mpsc::SyncSender<Option<PendingPingForTest>>,
+) -> Option<Duration> {
+    init_clients();
+    let Some(client) = client_for(ip) else {
+        let _ = pending.send(None);
+        return None;
+    };
+    let mut report = Some(PendingPingForTest {
+        client: Arc::downgrade(&client),
+        socket_fd: client.get_socket().get_native_sock(),
+        v6_socket_fd: client_for(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST))
+            .map(|v6| v6.get_socket().get_native_sock()),
+    });
+    drop(client);
+    let mut ping = std::pin::pin!(ping_ip(ip, 1));
+    std::future::poll_fn(|cx| {
+        let poll = std::future::Future::poll(ping.as_mut(), cx);
+        if poll.is_pending() {
+            if let Some(report) = report.take() {
+                let _ = pending.send(Some(report));
+            }
+        }
+        poll
+    })
+    .await
 }
 
 fn client_for(ip: IpAddr) -> Option<Arc<Client>> {
@@ -260,6 +364,54 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    static STALLING_PROBE_WARNING_ENTERED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    extern "C" fn stall_on_probe_warning(
+        _level: i32,
+        _target: *const std::os::raw::c_char,
+        msg: *const std::os::raw::c_char,
+    ) {
+        // SAFETY: the logging callback owns a valid C string for this call.
+        let msg = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy();
+        if msg.contains("probe unavailable") {
+            STALLING_PROBE_WARNING_ENTERED.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// A resolver stop empties the probe slot on its deadline. A probe client
+    /// that fails to build must not hold that slot while the host logs it.
+    #[test]
+    fn probe_client_failure_log_never_holds_the_slot_a_stop_needs() {
+        let _state = crate::state::test_lock();
+        crate::dns_shutdown(1);
+        STALLING_PROBE_WARNING_ENTERED.store(false, Ordering::SeqCst);
+        let _callback = crate::log_hooks::install_test_log_callback(stall_on_probe_warning);
+
+        let failing = std::thread::spawn(|| {
+            FORCE_CLIENT_FAILURE.with(|f| f.set(true));
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async { init_clients() });
+        });
+        let wait_started = std::time::Instant::now();
+        while !STALLING_PROBE_WARNING_ENTERED.load(Ordering::SeqCst) {
+            assert!(wait_started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let started = std::time::Instant::now();
+        close_session(None);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "close_session waited {elapsed:?} on a host log callback"
+        );
+        failing.join().unwrap();
+    }
 
     #[test]
     fn avg_includes_only_successful() {

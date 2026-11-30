@@ -52,7 +52,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 return ["value": "server-side", "configRevision": 9]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in appliedAuthoritative += 1 }
+            applyAuthoritative: { _ in appliedAuthoritative += 1; return true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -102,7 +102,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 ["configRevision": 3, "value": "server-side"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) }
+            applyAuthoritative: { applied.append($0); return true }
         )
         coordinator.adopt(loaded: ["configRevision": 5, "value": "server-side"])
 
@@ -134,7 +134,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return 1
             },
-            applyAuthoritative: { applied.append($0) }
+            applyAuthoritative: { applied.append($0); return true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -173,7 +173,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return nil
             },
-            applyAuthoritative: { _ in }
+            applyAuthoritative: { _ in true }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "server-side"])
 
@@ -211,7 +211,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return nil
             },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -250,7 +250,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackExpectedRevision = expectedRevision
                 return expectedRevision + 1
             },
-            applyAuthoritative: { _ in }
+            applyAuthoritative: { _ in true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -275,7 +275,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return expectedRevision + 1
             },
-            applyAuthoritative: { applied.append($0) }
+            applyAuthoritative: { applied.append($0); return true }
         )
 
         coordinator.enqueue(snapshot(value: "rejected"))
@@ -306,7 +306,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 ["configRevision": 3, "value": "other"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -343,7 +343,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                     : ["configRevision": 1, "value": "server-side"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             retryDelay: { _ in },
             publishOutcome: { outcomes.append($0) }
         )
@@ -375,7 +375,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 ["configRevision": 4, "value": "other"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         let conflict = FullConfigSaveResponse(
@@ -428,7 +428,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 ["configRevision": 2, "value": "server-side"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
 
@@ -466,7 +466,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 ["configRevision": 2, "value": "base", "schemaVersion": 4]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(
@@ -506,7 +506,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -543,7 +543,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { ["configRevision": 2, "value": "base"] },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -576,7 +576,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return nil
             },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -623,7 +623,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 persisted["configRevision"] = expectedRevision + 1
                 return expectedRevision + 1
             },
-            applyAuthoritative: { _ in }
+            applyAuthoritative: { _ in true }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "other"])
 
@@ -656,7 +656,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 persisted["configRevision"] = expectedRevision + 1
                 return expectedRevision + 1
             },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: persisted)
@@ -686,7 +686,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackExpectedRevisions.append(expectedRevision)
                 return nil
             },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -713,7 +713,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 fallbackCalls += 1
                 return nil
             },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -738,7 +738,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { ["configRevision": 1, "value": "other"] },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -762,7 +762,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             saveToAgent: { config in await backend.save(config) },
             loadAuthoritative: { ["configRevision": 1, "value": "A"] },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -803,7 +803,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { ["configRevision": 2, "value": "A"] },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -827,7 +827,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             saveToAgent: { config in await backend.save(config) },
             loadAuthoritative: { ["configRevision": 2, "value": "A"] },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             publishOutcome: { outcomes.append($0) }
         )
         coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
@@ -874,7 +874,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 return ["configRevision": 1, "value": "server-side"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) }
+            applyAuthoritative: { applied.append($0); return true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -912,7 +912,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritativeA },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) }
+            applyAuthoritative: { applied.append($0); return true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -937,6 +937,290 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             requests.map { ConfigRevisionPolicy.revision(from: $0) },
             [0, 1]
         )
+        XCTAssertEqual(coordinator.revision, 2)
+    }
+
+    /// A rejected save rolls back to revision 8, another writer turns on
+    /// DNSSEC at revision 9 before the App reloads, and an edit queued during
+    /// the rejected save never saw that change. It must not go out on
+    /// revision 9 and turn DNSSEC off again.
+    func testEditQueuedDuringARejectedSaveNeverOverwritesAnotherWriter() async {
+        let base: [String: Any] = [
+            "configRevision": 7, "zone": "ok", "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var persisted = base
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var firstSaveContinuation: CheckedContinuation<Result<FullConfigSaveResponse, XPCError>, Never>?
+        var otherWriterLands: (() -> Void)?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    return await withCheckedContinuation { firstSaveContinuation = $0 }
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: {
+                otherWriterLands?()
+                otherWriterLands = nil
+                return persisted
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["zone": "bad", "dnssecEnabled": false, "logQueriesEnabled": false])
+        await waitUntil { firstSaveContinuation != nil }
+        coordinator.enqueue(["zone": "bad", "dnssecEnabled": false, "logQueriesEnabled": true])
+        persisted["configRevision"] = 8
+        otherWriterLands = {
+            persisted["configRevision"] = 9
+            persisted["dnssecEnabled"] = true
+        }
+        firstSaveContinuation?.resume(
+            returning: .success(
+                FullConfigSaveResponse(
+                    status: .rejected, authoritativeRevision: 8, rejectionReason: .invalidConfiguration)
+            )
+        )
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(ConfigRevisionPolicy.revision(from: persisted), 9)
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7])
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: .invalidConfiguration), .conflict])
+        XCTAssertEqual(coordinator.revision, 9)
+    }
+
+    /// The same race after a definitive XPC failure, which carries no
+    /// revision at all.
+    func testEditQueuedDuringAFailedSaveNeverOverwritesAnotherWriter() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "zone": "ok", "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var firstSaveContinuation: CheckedContinuation<Result<FullConfigSaveResponse, XPCError>, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    return await withCheckedContinuation { firstSaveContinuation = $0 }
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { persisted },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["zone": "bad", "dnssecEnabled": false, "logQueriesEnabled": false])
+        await waitUntil { firstSaveContinuation != nil }
+        coordinator.enqueue(["zone": "bad", "dnssecEnabled": false, "logQueriesEnabled": true])
+        persisted["configRevision"] = 8
+        persisted["dnssecEnabled"] = true
+        firstSaveContinuation?.resume(returning: .failure(.agentError("refused")))
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7])
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: nil), .conflict])
+        XCTAssertEqual(coordinator.revision, 8)
+    }
+
+    /// An edit queued during a failed save still goes out once the reload
+    /// shows only a revision the Agent consumed for state of its own.
+    func testEditQueuedDuringAFailedSaveIsSentAfterAnAgentOwnedRevision() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "zone": "ok", "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var firstSaveContinuation: CheckedContinuation<Result<FullConfigSaveResponse, XPCError>, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    return await withCheckedContinuation { firstSaveContinuation = $0 }
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { persisted },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["zone": "bad", "dnssecEnabled": false, "logQueriesEnabled": false])
+        await waitUntil { firstSaveContinuation != nil }
+        coordinator.enqueue(["zone": "ok", "dnssecEnabled": false, "logQueriesEnabled": true])
+        persisted["configRevision"] = 8
+        firstSaveContinuation?.resume(returning: .failure(.agentError("refused")))
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7, 8])
+        XCTAssertEqual(persisted["logQueriesEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: nil), .committed])
+        XCTAssertEqual(coordinator.revision, 9)
+    }
+
+    /// An Agent that commits only on the persisted revision.
+    private func casSave(
+        _ request: [String: Any],
+        into persisted: inout [String: Any]
+    ) -> Result<FullConfigSaveResponse, XPCError> {
+        let current = ConfigRevisionPolicy.revision(from: persisted)
+        guard ConfigRevisionPolicy.revision(from: request) == current else {
+            return .success(FullConfigSaveResponse(status: .conflict, authoritativeRevision: current))
+        }
+        persisted = request
+        persisted["configRevision"] = current + 1
+        return .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: current + 1))
+    }
+
+    func testRevisionReadWithoutAnAnswerDoesNotDisableSavesAfterAReload() async {
+        var coreAnswers = false
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                return .success(
+                    FullConfigSaveResponse(status: .committed, authoritativeRevision: 3)
+                )
+            },
+            loadAuthoritative: { ["configRevision": 2, "value": "base"] },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in true },
+            publishOutcome: { outcomes.append($0) },
+            readRevision: { config in
+                guard coreAnswers else { return .max }
+                return ConfigRevisionPolicy.revision(from: config)
+            }
+        )
+        coordinator.adopt(loaded: ["configRevision": 1, "value": "base"])
+        coreAnswers = true
+
+        coordinator.adopt(loaded: ["configRevision": 2, "value": "base"])
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [2])
+        XCTAssertEqual(outcomes, [.committed])
+        XCTAssertEqual(coordinator.revision, 3)
+    }
+
+    func testNothingIsSentWhileTheRevisionIsUnknownAndTheNextReloadRecovers() async {
+        var coreAnswers = false
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                return .success(
+                    FullConfigSaveResponse(status: .committed, authoritativeRevision: 3)
+                )
+            },
+            loadAuthoritative: { ["configRevision": 2, "value": "base"] },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) },
+            readRevision: { config in
+                guard coreAnswers else { return .max }
+                return ConfigRevisionPolicy.revision(from: config)
+            }
+        )
+        coordinator.adopt(loaded: ["configRevision": 1, "value": "base"])
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { coordinator.isIdle }
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(coordinator.revision, .max)
+
+        coreAnswers = true
+        coordinator.enqueue(snapshot(value: "B"))
+        await waitUntil { coordinator.isIdle }
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(applied.last?["value"] as? String, "base")
+        XCTAssertEqual(coordinator.revision, 2)
+
+        coordinator.enqueue(snapshot(value: "C"))
+        await waitUntil { coordinator.isIdle }
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [2])
+        XCTAssertEqual(requests.map { $0["value"] as? String }, ["C"])
+        XCTAssertEqual(outcomes, [.committed])
+    }
+
+    /// An edit queued while the reload that recovers an unknown revision runs
+    /// was made on a configuration that never saw that revision, so it is
+    /// dropped and the reload shows the authoritative configuration.
+    func testEditQueuedWhileAnUnknownRevisionIsRecoveredNeverOverwritesAnotherWriter() async {
+        var coreAnswers = false
+        var persisted: [String: Any] = [
+            "configRevision": 2, "dnssecEnabled": true, "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var editDuringReload: (() -> Void)?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                let current = ConfigRevisionPolicy.revision(from: persisted)
+                guard ConfigRevisionPolicy.revision(from: request) == current else {
+                    return .success(FullConfigSaveResponse(status: .conflict, authoritativeRevision: current))
+                }
+                persisted = request
+                persisted["configRevision"] = current + 1
+                return .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: current + 1))
+            },
+            loadAuthoritative: {
+                editDuringReload?()
+                editDuringReload = nil
+                coreAnswers = true
+                return persisted
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) },
+            readRevision: { config in
+                guard coreAnswers else { return .max }
+                return ConfigRevisionPolicy.revision(from: config)
+            }
+        )
+        coordinator.adopt(loaded: [
+            "configRevision": 1, "dnssecEnabled": false, "logQueriesEnabled": false,
+        ])
+        XCTAssertEqual(coordinator.revision, .max)
+
+        editDuringReload = {
+            coordinator.enqueue(["dnssecEnabled": false, "logQueriesEnabled": true])
+        }
+        coordinator.enqueue(["dnssecEnabled": false, "logQueriesEnabled": false])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(applied.last?["logQueriesEnabled"] as? Bool, false)
+        XCTAssertEqual(outcomes, [])
         XCTAssertEqual(coordinator.revision, 2)
     }
 
@@ -973,7 +1257,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { persisted },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in }
+            applyAuthoritative: { _ in true }
         )
 
         coordinator.enqueue(snapshot(value: "A"))
@@ -1006,7 +1290,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 return authoritative
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1064,7 +1348,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1107,7 +1391,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1146,7 +1430,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1184,7 +1468,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1225,7 +1509,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in },
+            applyAuthoritative: { _ in true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1265,7 +1549,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { authoritative },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             retryDelay: { _ in
                 await withCheckedContinuation { continuation in
                     retryContinuation = continuation
@@ -1285,6 +1569,518 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
         XCTAssertEqual(applied.map { $0["value"] as? String }, ["A"])
         XCTAssertEqual(outcomes, [.stalled, .recovered])
         XCTAssertEqual(coordinator.revision, 9)
+    }
+
+    /// A stalled write did not land and another writer changed the same value
+    /// at the next revision while the App reloaded. The edit made during the
+    /// reload started from the old value, so it must not be sent on the new
+    /// revision without being checked against it.
+    func testEditMadeDuringAStalledWriteReloadNeverOverwritesAnotherWriter() async {
+        var persisted: [String: Any] = ["configRevision": 0, "value": "base"]
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var retryContinuation: CheckedContinuation<Void, Never>?
+        var editDuringReload: (() -> Void)?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                guard requests.count > 1 else { return .failure(.timeout) }
+                let current = ConfigRevisionPolicy.revision(from: persisted)
+                guard ConfigRevisionPolicy.revision(from: request) == current else {
+                    return .success(FullConfigSaveResponse(status: .conflict, authoritativeRevision: current))
+                }
+                persisted = request
+                persisted["configRevision"] = current + 1
+                return .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: current + 1))
+            },
+            loadAuthoritative: {
+                editDuringReload?()
+                editDuringReload = nil
+                return persisted
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            retryDelay: { _ in
+                await withCheckedContinuation { continuation in
+                    retryContinuation = continuation
+                }
+            },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { retryContinuation != nil }
+        persisted = ["configRevision": 1, "value": "other"]
+        editDuringReload = { coordinator.enqueue(self.snapshot(value: "B")) }
+        retryContinuation?.resume()
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(persisted["value"] as? String, "other")
+        XCTAssertEqual(requests.map { $0["value"] as? String }, ["A", "B"])
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [0, 0])
+        XCTAssertEqual(applied.last?["value"] as? String, "other")
+        XCTAssertFalse(outcomes.contains(.committed))
+        XCTAssertEqual(outcomes.last, .conflict)
+        XCTAssertEqual(coordinator.revision, 1)
+    }
+
+    /// An old Agent's answer cannot prove that an unanswered write did not
+    /// land, so its same-revision reload replaces the edit instead of
+    /// sending it a second time.
+    func testStalledWriteIsNotResentOnAnOldAgentsSameRevisionAnswer() async {
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var retryContinuation: CheckedContinuation<Void, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                return requests.count == 1
+                    ? .failure(.timeout)
+                    : .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: 1))
+            },
+            loadAuthoritativeConfig: {
+                AuthoritativeConfig(
+                    displayConfig: ["configRevision": 0, "value": "base"],
+                    provenance: .legacyAgentWithoutExactMetadata
+                )
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            retryDelay: { _ in
+                await withCheckedContinuation { continuation in
+                    retryContinuation = continuation
+                }
+            },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { retryContinuation != nil }
+        retryContinuation?.resume()
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(outcomes, [.stalled, .recovered, .conflict])
+        XCTAssertEqual(applied.map { $0["value"] as? String }, ["base"])
+        XCTAssertEqual(coordinator.revision, 0)
+    }
+
+    /// An edit based on an old Agent's answer, whose numbers went through
+    /// Foundation, cannot prove it still applies on an exact answer: the
+    /// stored `2.0000000000000001` reads as `2` from the old Agent.
+    func testEditBasedOnAnOldAgentsAnswerIsNotResentOnAnExactAnswer() async {
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                return .success(
+                    FullConfigSaveResponse(
+                        status: requests.count == 1 ? .conflict : .committed,
+                        authoritativeRevision: requests.count == 1 ? 2 : 3
+                    )
+                )
+            },
+            loadAuthoritativeConfig: {
+                AuthoritativeConfig(
+                    displayConfig: ["configRevision": 2, "value": 2],
+                    provenance: .rustExact(canonicalDocument: Data(#"{"configRevision":2,"value":2}"#.utf8))
+                )
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(
+            loaded: ["configRevision": 0, "value": 2],
+            provenance: .legacyAgentWithoutExactMetadata
+        )
+
+        coordinator.enqueue(["value": 3])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(outcomes, [.conflict])
+    }
+
+    /// One edit is resent at most once, even when a retryable answer sends it
+    /// back through the retry loop between two conflicts.
+    func testAnEditRebasesOnlyOnceAcrossALifecycleBusyRetry() async {
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var authoritativeRevision: ConfigRevision = 1
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 0,
+            saveToAgent: { request in
+                requests.append(request)
+                let status: FullConfigSaveResponse.Status = requests.count == 2 ? .lifecycleBusy : .conflict
+                if requests.count == 2 {
+                    authoritativeRevision = 2
+                }
+                return .success(
+                    FullConfigSaveResponse(
+                        status: status,
+                        authoritativeRevision: requests.count == 2 ? 1 : authoritativeRevision
+                    )
+                )
+            },
+            // Only Agent-owned revisions: every reload holds the edit's base.
+            loadAuthoritative: { ["configRevision": authoritativeRevision, "value": "base"] },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in true },
+            retryDelay: { _ in },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: ["configRevision": 0, "value": "base"])
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [0, 1, 1])
+        XCTAssertEqual(outcomes, [.conflict])
+    }
+
+    /// The Agent rolls back a DNSSEC change at revision 8 and the reload that
+    /// would revert the App fails, so the App still shows DNSSEC on. The next
+    /// edit changes only query logging: it is reconciled with the
+    /// authoritative configuration first, so DNSSEC stays off.
+    func testEditAfterARejectionWhoseReloadFailedNeverResendsTheRejectedValue() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var reloadAvailable = false
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    persisted["configRevision"] = 8
+                    return .success(
+                        FullConfigSaveResponse(
+                            status: .rejected, authoritativeRevision: 8, rejectionReason: .runtimeApplyFailure)
+                    )
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { reloadAvailable ? persisted : nil },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": false])
+        await waitUntil { coordinator.isIdle }
+        XCTAssertTrue(applied.isEmpty)
+
+        reloadAvailable = true
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": true])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7, 8])
+        XCTAssertEqual(requests.last?["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(persisted["logQueriesEnabled"] as? Bool, true)
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(applied.last?["logQueriesEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure), .committed])
+        XCTAssertEqual(coordinator.revision, 9)
+    }
+
+    /// An edit queued while the DNSSEC change was in flight still carries it.
+    /// After the rejection, only the key the edit changed goes out.
+    func testEditQueuedDuringARejectedSaveDoesNotResendTheRejectedValue() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var firstSaveContinuation: CheckedContinuation<Result<FullConfigSaveResponse, XPCError>, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    return await withCheckedContinuation { firstSaveContinuation = $0 }
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { persisted },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": false])
+        await waitUntil { firstSaveContinuation != nil }
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": true])
+        persisted["configRevision"] = 8
+        firstSaveContinuation?.resume(
+            returning: .success(
+                FullConfigSaveResponse(
+                    status: .rejected, authoritativeRevision: 8, rejectionReason: .runtimeApplyFailure)
+            )
+        )
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7, 8])
+        XCTAssertEqual(requests.last?["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(persisted["logQueriesEnabled"] as? Bool, true)
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure), .committed])
+    }
+
+    /// While no reload can reconcile the App with a refused write, the next
+    /// edit is held and retried on the existing backoff, never sent.
+    func testEditAfterARejectionIsNotSentWhileTheReloadKeepsFailing() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "dnssecEnabled": false, "logQueriesEnabled": false,
+        ]
+        var reloadAvailable = false
+        var loadCalls = 0
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        var heldRetry: CheckedContinuation<Void, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    persisted["configRevision"] = 8
+                    return .success(
+                        FullConfigSaveResponse(
+                            status: .rejected, authoritativeRevision: 8, rejectionReason: .runtimeApplyFailure)
+                    )
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: {
+                loadCalls += 1
+                return reloadAvailable ? persisted : nil
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            retryDelay: { _ in await withCheckedContinuation { heldRetry = $0 } },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": false])
+        await waitUntil { coordinator.isIdle }
+        coordinator.enqueue(["dnssecEnabled": true, "logQueriesEnabled": true])
+        await waitUntil { heldRetry != nil }
+
+        XCTAssertEqual(loadCalls, 2)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(applied.isEmpty)
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure)])
+        XCTAssertFalse(coordinator.isIdle)
+
+        reloadAvailable = true
+        heldRetry?.resume()
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [7, 8])
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(persisted["logQueriesEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure), .committed])
+    }
+
+    /// After a refused write the App could not revert, an edit to a key that
+    /// another writer changed to a third value is dropped, not sent.
+    func testEditAfterARejectionOverAnotherWritersChangeOfTheSameKeyIsDropped() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "dnssecEnabled": false, "dohDispatchMode": "a",
+        ]
+        var reloadAvailable = false
+        var requests: [[String: Any]] = []
+        var applied: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                persisted["configRevision"] = 8
+                return .success(
+                    FullConfigSaveResponse(
+                        status: .rejected, authoritativeRevision: 8, rejectionReason: .runtimeApplyFailure)
+                )
+            },
+            loadAuthoritative: { reloadAvailable ? persisted : nil },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { applied.append($0); return true },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["dnssecEnabled": true, "dohDispatchMode": "a"])
+        await waitUntil { coordinator.isIdle }
+        persisted["configRevision"] = 9
+        persisted["dohDispatchMode"] = "c"
+        reloadAvailable = true
+        coordinator.enqueue(["dnssecEnabled": true, "dohDispatchMode": "b"])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(persisted["dohDispatchMode"] as? String, "c")
+        XCTAssertEqual(applied.last?["dnssecEnabled"] as? Bool, false)
+        XCTAssertEqual(applied.last?["dohDispatchMode"] as? String, "c")
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure), .conflict])
+        XCTAssertEqual(coordinator.revision, 9)
+    }
+
+    /// Another writer enabled DNSSEC at revision 2. The App's logging edit
+    /// conflicts, and the App cannot show the reloaded document, so it keeps
+    /// showing DNSSEC off. The revision stays at 1, so the next logging edit,
+    /// a full snapshot with DNSSEC off, conflicts instead of committing.
+    func testConflictReloadTheAppCannotShowIsNotAdopted() async {
+        var persisted: [String: Any] = [
+            "configRevision": 2, "dnssecEnabled": true, "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 1,
+            saveToAgent: { request in
+                requests.append(request)
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { persisted },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in false },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: [
+            "configRevision": 1, "dnssecEnabled": false, "logQueriesEnabled": false,
+        ])
+
+        coordinator.enqueue(["dnssecEnabled": false, "logQueriesEnabled": true])
+        await waitUntil { coordinator.isIdle }
+        XCTAssertEqual(coordinator.revision, 1)
+
+        coordinator.enqueue(["dnssecEnabled": false, "logQueriesEnabled": true])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.map { ConfigRevisionPolicy.revision(from: $0) }, [1, 1])
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(persisted["logQueriesEnabled"] as? Bool, false)
+        XCTAssertEqual(outcomes, [.conflict, .conflict])
+        XCTAssertEqual(coordinator.revision, 1)
+    }
+
+    /// The reload after a refused write cannot be shown, so the App still
+    /// shows the refused value and DNSSEC off. The next edit is not sent over
+    /// the authoritative document it never showed.
+    func testEditAfterARejectionWhoseReloadCannotBeShownIsNotSent() async {
+        var persisted: [String: Any] = [
+            "configRevision": 7, "dnssecEnabled": false, "dohDispatchMode": "a",
+            "logQueriesEnabled": false,
+        ]
+        var requests: [[String: Any]] = []
+        var outcomes: [FullConfigSaveOutcome] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                if requests.count == 1 {
+                    persisted["configRevision"] = 8
+                    persisted["dnssecEnabled"] = true
+                    return .success(
+                        FullConfigSaveResponse(
+                            status: .rejected, authoritativeRevision: 8, rejectionReason: .runtimeApplyFailure)
+                    )
+                }
+                return self.casSave(request, into: &persisted)
+            },
+            loadAuthoritative: { persisted },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in false },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: persisted)
+
+        coordinator.enqueue(["dnssecEnabled": false, "dohDispatchMode": "b", "logQueriesEnabled": false])
+        await waitUntil { coordinator.isIdle }
+        coordinator.enqueue(["dnssecEnabled": false, "dohDispatchMode": "b", "logQueriesEnabled": true])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(persisted["dnssecEnabled"] as? Bool, true)
+        XCTAssertEqual(outcomes, [.rejected(reason: .runtimeApplyFailure), .conflict])
+    }
+
+    /// The reload that would recover an unknown revision cannot be shown, so
+    /// the revision stays unknown and nothing is sent.
+    func testUnknownRevisionRecoveryTheAppCannotShowKeepsTheRevisionUnknown() async {
+        var requests: [[String: Any]] = []
+        let coordinator = FullConfigSaveCoordinator(
+            revision: .max,
+            saveToAgent: { request in
+                requests.append(request)
+                return .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: 3))
+            },
+            loadAuthoritative: { ["configRevision": 2, "dnssecEnabled": true] },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in false }
+        )
+
+        coordinator.enqueue(["dnssecEnabled": false])
+        await waitUntil { coordinator.isIdle }
+        XCTAssertEqual(coordinator.revision, .max)
+
+        coordinator.enqueue(["dnssecEnabled": false])
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(coordinator.revision, .max)
+    }
+
+    /// A stalled write over another writer's change is dropped, and a reload
+    /// the App cannot show leaves the revision where it was.
+    func testStalledWriteReloadTheAppCannotShowIsNotAdopted() async {
+        var requests: [[String: Any]] = []
+        var authoritative: [String: Any]?
+        var outcomes: [FullConfigSaveOutcome] = []
+        var retryContinuation: CheckedContinuation<Void, Never>?
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 7,
+            saveToAgent: { request in
+                requests.append(request)
+                return .failure(.timeout)
+            },
+            loadAuthoritative: { authoritative },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in false },
+            retryDelay: { _ in
+                await withCheckedContinuation { retryContinuation = $0 }
+            },
+            publishOutcome: { outcomes.append($0) }
+        )
+        coordinator.adopt(loaded: ["configRevision": 7, "value": "base"])
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { retryContinuation != nil }
+        authoritative = ["configRevision": 8, "value": "other"]
+        retryContinuation?.resume()
+        await waitUntil { coordinator.isIdle }
+
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(outcomes, [.stalled, .recovered, .conflict])
+        XCTAssertEqual(coordinator.revision, 7)
     }
 
     func testPermanentRejectionReloadsAndSurfacesReason() async {
@@ -1307,7 +2103,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
                 return ["configRevision": 3, "value": "server-side"]
             },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { applied.append($0) },
+            applyAuthoritative: { applied.append($0); return true },
             publishOutcome: { outcomes.append($0) }
         )
 
@@ -1355,7 +2151,7 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
             },
             loadAuthoritative: { nil },
             saveFallback: { _, _ in nil },
-            applyAuthoritative: { _ in }
+            applyAuthoritative: { _ in true }
         )
     }
 

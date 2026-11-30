@@ -1,0 +1,198 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v2-leading-zero-sci-future",
+  "note": "schemaVersion 0.092233720368547758e20.",
+  "input": {
+    "text": "{\"schemaVersion\":0.092233720368547758e20}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"schemaVersion\":9223372036854775800}",
+            "extracted_revision": 0,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"customZones\":[],\"dnsOverrides\":[],\"schemaVersion\":9223372036854775800}",
+            "extracted_revision": 0,
+            "status": "valid",
+            "ui_document": "{\"customZones\":[],\"dnsOverrides\":[],\"schemaVersion\":9223372036854775800}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "status": "incompatible_schema",
+            "version": 9223372036854775800
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 0
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "refuse_incompatible",
+            "quarantine_name": null,
+            "reason": null,
+            "version": 9223372036854775800
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "refuse_incompatible",
+            "quarantine_name": null,
+            "reason": null,
+            "version": 9223372036854775800
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": null,
+            "status": "refused"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "revision": null,
+            "status": "incompatible_schema"
+          },
+          "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause."
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": null,
+            "authoritative_revision": null,
+            "detail": null,
+            "next_revision": null,
+            "rollback_document": null,
+            "status": "persistence_failure"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "status": "unknown_transaction"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    }
+  ]
+}

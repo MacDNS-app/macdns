@@ -1,0 +1,502 @@
+{
+  "comment": [
+    "Swift: DomainValidator.validateIPv4 (ipv4), validateIPv6 (ipv6) and validateIP (forward_target).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_validate_ip",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "ipv4 \"1.2.3.4\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "1.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv4 \"120.0.2\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "120.0.2"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "ipv4 \"256.1.1.1\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "256.1.1.1"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv4 \"01.2.3.4\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv4 \"1.2.3.4.5\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "1.2.3.4.5"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "ipv4 \"\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": ""
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "ipv4 \" 1.2.3.4\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": " 1.2.3.4"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv4 \"1.2.3.4\\u0000x\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "1.2.3.4\u0000x"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv4 \"0.0.0.0\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "0.0.0.0"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv4 \"::1\"",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "::1"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "ipv6 \"2001:db8::1\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "2001:db8::1"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv6 \"fe80::1%en0\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "fe80::1%en0"
+      },
+      "baseline": {
+        "error": "IPv6 zone IDs (%interface) not allowed for DNS"
+      }
+    },
+    {
+      "name": "ipv6 \"::\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "::"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv6 \"1.2.3.4\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "1.2.3.4"
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "ipv6 \"\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": ""
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "ipv6 \"::ffff:1.2.3.4\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "::ffff:1.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv6 \"gggg::1\"",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "gggg::1"
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "forward_target \"\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": ""
+      },
+      "baseline": {
+        "error": "IP address cannot be empty"
+      }
+    },
+    {
+      "name": "forward_target \"10.0.0.1\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "10.0.0.1"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "forward_target \"120.0.2\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "120.0.2"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "forward_target \"0.0.0.0\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "0.0.0.0"
+      },
+      "baseline": {
+        "error": "Forward target cannot be a unspecified address"
+      }
+    },
+    {
+      "name": "forward_target \"255.255.255.255\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "255.255.255.255"
+      },
+      "baseline": {
+        "error": "Forward target cannot be a broadcast address"
+      }
+    },
+    {
+      "name": "forward_target \"224.0.0.251\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "224.0.0.251"
+      },
+      "baseline": {
+        "error": "Forward target cannot be a multicast address"
+      }
+    },
+    {
+      "name": "forward_target \"::\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "::"
+      },
+      "baseline": {
+        "error": "Forward target cannot be a unspecified address"
+      }
+    },
+    {
+      "name": "forward_target \"ff02::fb\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "ff02::fb"
+      },
+      "baseline": {
+        "error": "Forward target cannot be a multicast address"
+      }
+    },
+    {
+      "name": "forward_target \"::1\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "::1"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "forward_target \"fe80::1%en0\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "fe80::1%en0"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IP address"
+      }
+    },
+    {
+      "name": "forward_target \"not-an-ip\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "not-an-ip"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "forward_target \"1.1.1.1 \"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "1.1.1.1 "
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "forward_target \"2001:db8::53\"",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "2001:db8::53"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "ipv4 \"010.0.0.1\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "010.0.0.1"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv6 \"::ffff:01.2.3.4\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "::ffff:01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "forward_target \"01.2.3.4\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "forward_target \"::ffff:01.2.3.4\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "::ffff:01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IP address"
+      }
+    },
+    {
+      "name": "forward_target \"fe80::1%\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "fe80::1%"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IP address"
+      }
+    },
+    {
+      "name": "forward_target \"1.2.3.4\\u0000x\"",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "1.2.3.4\u0000x"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "forward_target \"192.0.2.1\\u200b\"",
+      "note": "The save gate refuses Darwin whitespace around a forward target, U+200B included, and the App refuses it too.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "192.0.2.1​"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "forward_target \"\\u200b192.0.2.1\"",
+      "note": "The save gate refuses Darwin whitespace around a forward target, U+200B included, and the App refuses it too.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "​192.0.2.1"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "forward_target \"2001:db8::1\\u200b\"",
+      "note": "The save gate refuses Darwin whitespace around a forward target, U+200B included, and the App refuses it too.",
+      "meta": {
+        "family": "forward_target",
+        "op": "ui_validate_ip",
+        "value": "2001:db8::1​"
+      },
+      "baseline": {
+        "error": "Invalid IP address"
+      }
+    },
+    {
+      "name": "ipv4 \"192.0.2.1\\u200b\"",
+      "note": "Darwin whitespace around an address, U+200B included, is refused.",
+      "meta": {
+        "family": "ipv4",
+        "op": "ui_validate_ip",
+        "value": "192.0.2.1​"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "ipv6 \"\\u200b2001:db8::1\"",
+      "note": "Darwin whitespace around an address, U+200B included, is refused.",
+      "meta": {
+        "family": "ipv6",
+        "op": "ui_validate_ip",
+        "value": "​2001:db8::1"
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    }
+  ]
+}

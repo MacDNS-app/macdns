@@ -1,0 +1,97 @@
+{
+  "comment": [
+    "Swift: StateDocumentWriter.write without a projection.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "write_atomic",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "writes the document",
+      "note": "Decision 6",
+      "meta": {
+        "op": "write_atomic",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"b\":1,\"a\":\"x/y\",\"n\":[7.1,1e16]}"
+      },
+      "baseline": {
+        "reason": null,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"a\" : \"x\\/y\",\n  \"b\" : 1,\n  \"n\" : [\n    7.0999999999999996,\n    10000000000000000\n  ]\n}"
+        }
+      },
+      "approved_files_after": {
+        "state.json": {
+          "json": "{\n  \"a\" : \"x/y\",\n  \"b\" : 1,\n  \"n\" : [\n    7.1,\n    1e16\n  ]\n}"
+        }
+      }
+    },
+    {
+      "name": "replaces an existing file",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "write_atomic",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":8}"
+      },
+      "baseline": {
+        "reason": null,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"configRevision\" : 8\n}"
+        }
+      }
+    },
+    {
+      "name": "result above 16 MiB",
+      "note": "1C size limit: nothing is renamed over state.json.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "write_atomic",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "generate": {
+          "prefix": "{\"pad\":\"",
+          "fill": "x",
+          "suffix": "\"}",
+          "total_bytes": 16777217
+        }
+      },
+      "baseline": {
+        "reason": null,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "bytes": 16777223,
+          "sha256": "47cb314d6d3e831f0076adb73e96ba26751efde1926619a7ef34cf28a62bccd7"
+        }
+      },
+      "approved": {
+        "reason": null,
+        "status": "file_too_large"
+      },
+      "approved_files_after": {
+        "state.json": "unchanged"
+      }
+    }
+  ]
+}

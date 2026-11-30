@@ -26,6 +26,7 @@ LINT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 rule_begin "J21 ffi contract" "must catch panics and return a sentinel"
 
 RUST_SRC="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src"
+CONFIG_SRC="$REPO_ROOT/rust-resolver/crates/macdns-config/src"
 PAIRS="$LINT_TMP.pairs"
 INV="$LINT_TMP.inventory"
 BINDINGS="$LINT_TMP.bindings"
@@ -47,6 +48,16 @@ lint_awk -v srcdir="$RUST_SRC" \
     -v inventory_out="$INV" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-rust.awk" $RUST
 report_stream "FFI contract"
+
+# 2b. `macdns-config` is a pure-Rust rlib with zero FFI surface.
+if [ -d "$CONFIG_SRC" ]; then
+    CONFIG_RUST=$(rust_files "$CONFIG_SRC")
+    assert_plain_paths "$CONFIG_RUST"
+    if [ -n "$CONFIG_RUST" ]; then
+        lint_awk -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-config.awk" $CONFIG_RUST
+        report_stream "FFI contract"
+    fi
+fi
 
 # The discovered export table, on request. Written to a file rather than stderr
 # because lint_awk reserves a scanner's stderr for crash diagnostics.

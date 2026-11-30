@@ -1,0 +1,208 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v1-full",
+  "note": "Every key the current build writes, a forward zone, an override, an allowlist entry and a blocklist fragment.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":7,\"timestamp\":786000000.5,\"isEnabled\":true,\"dnssecEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"prefetchEnabled\":true,\"serveExpiredEnabled\":true,\"dohProviders\":[\"quad9\",\"cloudflare\"],\"dohDispatchMode\":\"staggeredParallel\",\"dnsAnswerRefinementEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"blockDohDotEnabled\":false,\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true}],\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":true}],\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":true}],\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"quad9\",\"cloudflare\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"schemaVersion\":1,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+            "extracted_revision": 7,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings": "{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25}",
+            "blocklist_settings_status": "valid",
+            "canonical_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"quad9\",\"cloudflare\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"schemaVersion\":1,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+            "extracted_revision": 7,
+            "status": "valid",
+            "ui_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"quad9\",\"cloudflare\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"schemaVersion\":1,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "canonical_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+            "extracted_revision": 7,
+            "status": "loaded",
+            "ui_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 7
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": 8,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n    {\n      \"domain\" : \"allowed.example\",\n      \"enabled\" : true,\n      \"id\" : \"abcdefab-cdef-abcd-efab-000000000003\"\n    }\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"quad9\",\n    \"cloudflare\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 100,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+            "authoritative_revision": 7,
+            "detail": null,
+            "next_revision": 8,
+            "rollback_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n    {\n      \"domain\" : \"allowed.example\",\n      \"enabled\" : true,\n      \"id\" : \"abcdefab-cdef-abcd-efab-000000000003\"\n    }\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 100,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "baseline_projection": {
+            "file_bytes": 291,
+            "value": {
+              "text": "{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"db_base_path\":\"/macdns-golden/blocklists\",\"enabled\":true,\"last_updated\":786000000.25}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "comment": [
+    "Swift: MacDNSAgent.recoverStateFile with the defaults writer of bootstrapRequiredFiles.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "bootstrap_state",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file writes the defaults",
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "create_defaults",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "current document is kept",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 2 is kept",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":9}"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "refuse_incompatible",
+        "quarantine_name": null,
+        "reason": null,
+        "version": 2
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "syntax error is quarantined",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":4,"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "state.json.quarantine-0": "input"
+      }
+    },
+    {
+      "name": "malformed policy is quarantined under its revision",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":5,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":1}]}"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-5",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "state.json.quarantine-5": "input"
+      }
+    },
+    {
+      "name": "16 MiB plus 1 byte is kept",
+      "note": "1C size limit",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "refuse_unreadable",
+        "quarantine_name": null,
+        "reason": "*",
+        "version": null
+      }
+    },
+    {
+      "name": "known key isEnabled 1e310",
+      "note": "Non-f64 number",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"isEnabled\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "state.json.quarantine-0": "input"
+      },
+      "approved": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-3",
+        "reason": "*",
+        "version": null
+      },
+      "approved_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "state.json.quarantine-3": "input"
+      }
+    },
+    {
+      "name": "timestamp 1e310 is kept",
+      "note": "Non-f64 number",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"timestamp\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "bootstrap_state",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "state.json.quarantine-0": "input"
+      },
+      "approved": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "approved_files_after": {
+        "state.json": "unchanged"
+      }
+    }
+  ]
+}

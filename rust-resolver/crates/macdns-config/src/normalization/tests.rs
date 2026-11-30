@@ -1,0 +1,358 @@
+// SPDX-FileCopyrightText: 2025-2026 Marcus Grando
+// SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
+
+use super::*;
+use crate::json_codec::{parse, to_canonical_json_text, MAX_JSON_DEPTH};
+
+fn object(text: &str) -> JsonObject {
+    match parse(text, MAX_JSON_DEPTH).expect("test JSON") {
+        RawJsonValue::Object(object) => object,
+        other => panic!("not an object: {other:?}"),
+    }
+}
+
+fn canonical(value: &RawJsonValue) -> String {
+    to_canonical_json_text(value, usize::MAX).unwrap()
+}
+
+fn member(object: &JsonObject, key: &str) -> String {
+    canonical(object.get(key).unwrap())
+}
+
+fn normalized(candidate: &str, persisted: Option<&str>) -> JsonObject {
+    let persisted = persisted.map(object);
+    normalize_full_config(&object(candidate), persisted.as_ref()).expect("normalizes")
+}
+
+#[test]
+fn defaults_hold_the_eighteen_shipped_values() {
+    assert_eq!(defaults().len(), 18);
+    assert_eq!(
+        canonical(&RawJsonValue::Object(defaults())),
+        concat!(
+            r#"{"allowlist":[],"blockDohDotEnabled":false,"configRevision":0,"customZones":[],"#,
+            r#""dnsAnswerRefinementEnabled":true,"dnsOverrides":[],"dnssecEnabled":true,"#,
+            r#""dohDispatchMode":"staggeredParallel","dohProviders":["cloudflare","google","quad9"],"#,
+            r#""isEnabled":false,"logQueriesEnabled":false,"logRepliesEnabled":false,"#,
+            r#""popularPrefetchCount":0,"popularPrefetchDays":7,"prefetchEnabled":true,"#,
+            r#""queryHistoryEnabled":true,"queryHistoryRetentionDays":30,"serveExpiredEnabled":true}"#
+        )
+    );
+}
+
+#[test]
+fn every_default_but_the_revision_is_a_known_key() {
+    for (key, _) in defaults().iter() {
+        let mut document = JsonObject::default();
+        document.set(key, parse("1e310", 1).unwrap());
+        let expected = (key != "configRevision").then_some(key);
+        assert_eq!(known_key_beyond_f64(&document), expected);
+    }
+}
+
+#[test]
+fn a_revision_out_of_range_normalizes_to_zero() {
+    // Plan 1.1: `configRevision` follows `revision_extract`, never the
+    // f64 rule of the 17 settings.
+    let merged = normalized(r#"{"configRevision":1e310,"isEnabled":true}"#, None);
+    assert_eq!(member(&merged, "configRevision"), "0");
+    assert_eq!(member(&merged, "isEnabled"), "true");
+}
+
+#[test]
+fn candidate_wins_over_persisted_and_persisted_over_defaults() {
+    let merged = normalized(
+        r#"{"isEnabled":true,"fromClient":1}"#,
+        Some(r#"{"isEnabled":false,"blockDohDotEnabled":true,"fromNewerBuild":"keep-me"}"#),
+    );
+    assert_eq!(member(&merged, "isEnabled"), "true");
+    assert_eq!(member(&merged, "blockDohDotEnabled"), "true");
+    assert_eq!(member(&merged, "dnssecEnabled"), "true");
+    assert_eq!(member(&merged, "fromClient"), "1");
+    assert_eq!(member(&merged, "fromNewerBuild"), r#""keep-me""#);
+}
+
+/// The candidate always carries both policy collections once validated, so a
+/// save replaces the persisted entries instead of merging into them.
+#[test]
+fn candidate_policy_replaces_the_persisted_collections() {
+    let merged = normalized(
+        "{}",
+        Some(
+            r#"{"customZones":[{"id":"abcdefab-cdef-abcd-efab-000000000001","domain":"a.example","forwardIP":"10.0.0.53","enabled":true}]}"#,
+        ),
+    );
+    assert_eq!(member(&merged, "customZones"), "[]");
+}
+
+#[test]
+fn revision_comes_from_the_candidate_only() {
+    assert_eq!(
+        member(
+            &normalized("{}", Some(r#"{"configRevision":9}"#)),
+            "configRevision"
+        ),
+        "0"
+    );
+    assert_eq!(
+        member(
+            &normalized(r#"{"configRevision":4e0}"#, Some(r#"{"configRevision":9}"#)),
+            "configRevision"
+        ),
+        "4"
+    );
+}
+
+#[test]
+fn providers_that_are_not_all_strings_take_the_defaults() {
+    for candidate in [
+        r#"{"dohProviders":["quad9",1]}"#,
+        r#"{"dohProviders":"quad9"}"#,
+    ] {
+        assert_eq!(
+            member(&normalized(candidate, None), "dohProviders"),
+            r#"["cloudflare","google","quad9"]"#,
+            "{candidate}"
+        );
+    }
+}
+
+#[test]
+fn a_persisted_dispatch_mode_survives_and_a_bad_one_is_replaced() {
+    assert_eq!(
+        member(
+            &normalized("{}", Some(r#"{"dohDispatchMode":"parallel"}"#)),
+            "dohDispatchMode"
+        ),
+        r#""parallel""#
+    );
+    assert_eq!(
+        member(
+            &normalized(r#"{"dohDispatchMode":1}"#, None),
+            "dohDispatchMode"
+        ),
+        r#""staggeredParallel""#
+    );
+}
+
+#[test]
+fn schema_other_than_one_is_rejected_and_one_is_removed() {
+    for schema in ["0", "2", "1.5", "\"1\"", "null"] {
+        let candidate = object(&format!(r#"{{"schemaVersion":{schema}}}"#));
+        assert!(
+            normalize_full_config(&candidate, None).is_err(),
+            "schemaVersion {schema}"
+        );
+    }
+    let merged = normalized(r#"{"schemaVersion":1.0}"#, Some(r#"{"schemaVersion":1}"#));
+    assert!(merged.get("schemaVersion").is_none());
+}
+
+#[test]
+fn a_known_key_beyond_f64_is_rejected_and_an_unknown_one_is_kept() {
+    for candidate in [r#"{"isEnabled":1e310}"#, r#"{"allowlist":[{"n":-1e400}]}"#] {
+        assert!(
+            normalize_full_config(&object(candidate), None).is_err(),
+            "{candidate}"
+        );
+    }
+    let merged = normalized(r#"{"timestamp":1e310,"future":[1e310]}"#, None);
+    assert_eq!(
+        member(&merged, "timestamp"),
+        format!("1{}", "0".repeat(310))
+    );
+    assert!(merged.get("future").is_some());
+}
+
+#[test]
+fn strip_removes_only_the_fragment() {
+    let stripped = strip_blocklist(&object(r#"{"blocklist":[1],"a":1.50}"#));
+    assert_eq!(canonical(&RawJsonValue::Object(stripped)), r#"{"a":1.5}"#);
+}
+
+#[test]
+fn history_integers_reject_values_outside_i64_and_keep_negatives() {
+    assert_eq!(
+        history_settings(&object(r#"{"popularPrefetchCount":-100}"#)),
+        Err(HistoryError::PopularCount(-100))
+    );
+    for read in [history_settings, admitted_history_settings] {
+        assert_eq!(
+            read(&object(r#"{"popularPrefetchCount":9223372036854775808}"#)),
+            Err(HistoryError::WrongType {
+                key: HISTORY_POPULAR_COUNT_KEY
+            })
+        );
+    }
+}
+
+#[test]
+fn history_types_are_checked_before_choices() {
+    assert_eq!(
+        history_settings(&object(
+            r#"{"queryHistoryRetentionDays":8,"popularPrefetchDays":"7"}"#
+        )),
+        Err(HistoryError::WrongType {
+            key: HISTORY_POPULAR_DAYS_KEY
+        })
+    );
+}
+
+#[test]
+fn allowlist_ids_follow_foundation_and_are_canonical() {
+    let list = allowlist(&object(
+        r#"{"allowlist":[{"id":"abcdefab-cdef-abcd-efab-000000000003\u0000x","domain":"a.example","enabled":false,"extra":1}]}"#,
+    ));
+    let Allowlist::Valid(domains) = list else {
+        panic!("{list:?}");
+    };
+    assert_eq!(
+        domains[0].id.to_string(),
+        "ABCDEFAB-CDEF-ABCD-EFAB-000000000003"
+    );
+    assert!(!domains[0].enabled);
+    for bad in [
+        r#"{"allowlist":[{"id":" abcdefab-cdef-abcd-efab-000000000003","domain":"a.example","enabled":true}]}"#,
+        "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"a.example\u{200b}\",\"enabled\":true}]}",
+        r#"{"allowlist":[{"id":"abcdefab-cdef-abcd-efab-000000000003","domain":"a.example","enabled":"true"}]}"#,
+        r#"{"allowlist":[{"id":"abcdefab-cdef-abcd-efab-000000000003","domain":1,"enabled":true}]}"#,
+    ] {
+        assert_eq!(allowlist(&object(bad)), Allowlist::Invalid, "{bad}");
+    }
+}
+
+/// A fresh directory under the system temp dir, removed on drop.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "macdns-normalization-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+
+    fn state(&self) -> std::path::PathBuf {
+        self.0.join("state.json")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn store(meta: serde_json::Value, doc1: Option<&str>) -> serde_json::Value {
+    use crate::abi::{self, AbiPart};
+    let meta = meta.to_string();
+    let answer = abi::store_json(
+        AbiPart::Bytes(meta.as_bytes()),
+        doc1.map_or(AbiPart::Absent, |doc| AbiPart::Bytes(doc.as_bytes())),
+        AbiPart::Absent,
+    )
+    .expect("no internal fault");
+    let envelope: serde_json::Value = serde_json::from_str(&answer).expect("envelope is JSON");
+    assert_eq!(envelope["ok"], serde_json::json!(true), "{envelope}");
+    envelope["data"].clone()
+}
+
+#[test]
+fn persisted_history_numbers_are_judged_by_their_exact_value() {
+    for text in [
+        r#"{"queryHistoryRetentionDays":30.0}"#,
+        r#"{"queryHistoryRetentionDays":3e1}"#,
+        r#"{"queryHistoryRetentionDays":300E-1}"#,
+    ] {
+        assert_eq!(
+            history_settings(&object(text)).map(|settings| settings.retention_days),
+            Ok(30),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        history_settings(&object(r#"{"queryHistoryRetentionDays":30.5}"#)),
+        Err(HistoryError::WrongType {
+            key: HISTORY_RETENTION_DAYS_KEY
+        })
+    );
+}
+
+#[test]
+fn admitted_history_numbers_reject_a_fraction_or_an_exponent() {
+    for text in [
+        r#"{"queryHistoryRetentionDays":30.0}"#,
+        r#"{"queryHistoryRetentionDays":3e1}"#,
+        r#"{"queryHistoryRetentionDays":30E0}"#,
+    ] {
+        assert_eq!(
+            admitted_history_settings(&object(text)),
+            Err(HistoryError::WrongType {
+                key: HISTORY_RETENTION_DAYS_KEY
+            }),
+            "{text}"
+        );
+        let answer = store(
+            serde_json::json!({"op": "validate_history_settings"}),
+            Some(text),
+        );
+        assert_eq!(
+            answer["error"],
+            serde_json::json!("queryHistoryRetentionDays has the wrong type"),
+            "{text}"
+        );
+    }
+}
+
+/// `30.0` on disk is the supported value 30 (the Agent reads it at launch as
+/// 30), so a save that changes only another key must not be refused for it.
+#[test]
+fn a_persisted_history_number_written_as_a_fraction_does_not_block_other_saves() {
+    let dir = TempDir::new("history-fraction");
+    let persisted = r#"{"schemaVersion":1,"configRevision":0,"isEnabled":true,"queryHistoryRetentionDays":30.0}"#;
+    let path = dir.state();
+    let path = path.to_str().unwrap();
+
+    std::fs::write(dir.state(), persisted).unwrap();
+    let agent = store(
+        serde_json::json!({
+            "op": "prepare_full_config_save",
+            "state_path": path,
+        }),
+        Some(r#"{"configRevision":0,"isEnabled":false}"#),
+    );
+    assert_eq!(agent["status"], serde_json::json!("accepted"), "{agent}");
+    let discarded = store(
+        serde_json::json!({
+            "op": "discard_full_config_tx",
+            "tx_id": agent["tx_id"].as_str().unwrap(),
+        }),
+        None,
+    );
+    assert_eq!(discarded["status"], serde_json::json!("discarded"));
+
+    let fallback = store(
+        serde_json::json!({
+            "op": "cas_save_app_fallback",
+            "state_path": path,
+            "expected_revision": 0,
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true,
+        }),
+        Some(r#"{"isEnabled":false}"#),
+    );
+    assert_eq!(
+        fallback,
+        serde_json::json!({"status": "written", "revision": 1})
+    );
+    // The value the save did not touch keeps its lexeme.
+    let written = object(&std::fs::read_to_string(dir.state()).unwrap());
+    assert!(matches!(
+        written.get(HISTORY_RETENTION_DAYS_KEY),
+        Some(RawJsonValue::Number(number)) if number.as_str() == "30.0"
+    ));
+    assert_eq!(member(&written, "isEnabled"), "false");
+}

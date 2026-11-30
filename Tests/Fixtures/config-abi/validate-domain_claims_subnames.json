@@ -1,0 +1,91 @@
+{
+  "comment": [
+    "No Swift implementation exists. Baseline read from rust-resolver domain_name.rs claims_subnames and its unit test.",
+    "ConfigABICharacterizationTests only checks that the file is present; cargo tests in macdns-config assert the values.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "domain_claims_subnames",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "apex example.com",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "example.com"
+      },
+      "baseline": {
+        "claims_subnames": true
+      }
+    },
+    {
+      "name": "apex test",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "test"
+      },
+      "baseline": {
+        "claims_subnames": true
+      }
+    },
+    {
+      "name": "apex server",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "server"
+      },
+      "baseline": {
+        "claims_subnames": false
+      }
+    },
+    {
+      "name": "apex dev",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "dev"
+      },
+      "baseline": {
+        "claims_subnames": false
+      }
+    },
+    {
+      "name": "apex box",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "box"
+      },
+      "baseline": {
+        "claims_subnames": false
+      }
+    },
+    {
+      "name": "apex a.b",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "a.b"
+      },
+      "baseline": {
+        "claims_subnames": true
+      }
+    },
+    {
+      "name": "apex localhost",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "localhost"
+      },
+      "baseline": {
+        "claims_subnames": true
+      }
+    },
+    {
+      "name": "apex xn--mnchen-3ya.de",
+      "meta": {
+        "op": "domain_claims_subnames",
+        "apex": "xn--mnchen-3ya.de"
+      },
+      "baseline": {
+        "claims_subnames": true
+      }
+    }
+  ]
+}

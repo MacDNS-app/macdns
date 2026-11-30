@@ -1,0 +1,207 @@
+{
+  "comment": [
+    "Swift: AgentAllowlistConfigPolicy.classify.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "validate_allowlist",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "absent",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "missing"
+      }
+    },
+    {
+      "name": "empty",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[]}"
+      },
+      "baseline": {
+        "domains": [],
+        "status": "valid"
+      }
+    },
+    {
+      "name": "valid entry",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "domains": [
+          {
+            "domain": "allowed.example",
+            "enabled": true,
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000003"
+          }
+        ],
+        "status": "valid"
+      }
+    },
+    {
+      "name": "enabled 1",
+      "note": "Decision 5(c): allowlist[*].enabled is a strict JSON boolean.",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":1}]}"
+      },
+      "baseline": {
+        "domains": [
+          {
+            "domain": "allowed.example",
+            "enabled": true,
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000003"
+          }
+        ],
+        "status": "valid"
+      },
+      "approved": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "enabled 0",
+      "note": "Decision 5(c)",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":0}]}"
+      },
+      "baseline": {
+        "domains": [
+          {
+            "domain": "allowed.example",
+            "enabled": false,
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000003"
+          }
+        ],
+        "status": "valid"
+      },
+      "approved": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "enabled 2",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":2}]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "missing id",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"domain\":\"a.example\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "id not a UUID",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"x\",\"domain\":\"a.example\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "domain with surrounding whitespace",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\" a.example\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "empty domain",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "not an array",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":{}}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "entry not an object",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":[1]}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "null",
+      "meta": {
+        "op": "validate_allowlist"
+      },
+      "doc1": {
+        "text": "{\"allowlist\":null}"
+      },
+      "baseline": {
+        "domains": null,
+        "status": "invalid"
+      }
+    }
+  ]
+}

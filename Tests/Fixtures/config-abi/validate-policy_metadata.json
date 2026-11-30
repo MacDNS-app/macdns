@@ -1,0 +1,58 @@
+{
+  "comment": [
+    "Swift: QueryHistorySettings choices and default, DoHProviderID and DoHDispatchMode.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "policy_metadata",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "history choices, defaults, DoH providers and dispatch modes",
+      "meta": {
+        "op": "policy_metadata"
+      },
+      "baseline": {
+        "doh_default_dispatch_mode": "staggeredParallel",
+        "doh_default_provider_ids": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "doh_dispatch_mode_ids": [
+          "parallel",
+          "staggeredParallel",
+          "sequentialTimeout"
+        ],
+        "doh_provider_ids": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "history_default_enabled": true,
+        "history_default_popular_count": 0,
+        "history_default_popular_days": 7,
+        "history_default_retention_days": 30,
+        "history_popular_count_choices": [
+          0,
+          100,
+          250,
+          500,
+          1000,
+          2000
+        ],
+        "history_popular_day_choices": [
+          1,
+          7,
+          14,
+          30
+        ],
+        "history_retention_day_choices": [
+          7,
+          14,
+          30,
+          90
+        ]
+      }
+    }
+  ]
+}

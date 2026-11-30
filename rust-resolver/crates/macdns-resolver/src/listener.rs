@@ -32,6 +32,11 @@ const TCP_ACCEPT_BACKOFF_INITIAL: Duration = Duration::from_millis(5);
 const TCP_ACCEPT_BACKOFF_MAX: Duration = Duration::from_millis(500);
 
 pub async fn run_udp(socket: UdpSocket, cancel: CancellationToken) {
+    // Every child runs in the session that owns this listener, or not at all,
+    // so a shutdown drain always waits for a datagram already received.
+    let owner = crate::runtime::current_session_scope();
+    #[cfg(test)]
+    let local = socket.local_addr().ok();
     let socket = Arc::new(socket);
     let permits = Arc::new(Semaphore::new(UDP_MAX_IN_FLIGHT));
     let mut next_recv_error_log = Instant::now();
@@ -61,8 +66,12 @@ pub async fn run_udp(socket: UdpSocket, cancel: CancellationToken) {
                             }
                             continue;
                         };
-                        tokio::spawn(async move {
+                        #[cfg(test)]
+                        hooks::pause(&hooks::RECEIVED, local);
+                        let _ = crate::runtime::spawn_owned(owner.as_ref(), async move {
                             let _permit = permit;
+                            #[cfg(test)]
+                            hooks::pause(&hooks::CHILD, local);
                             let payload_size = parse_client_udp_payload_size(&query);
                             let resp = handle_wire(
                                 &query,
@@ -137,6 +146,11 @@ impl AcceptBackoff {
 }
 
 pub async fn run_tcp(listener: TcpListener, cancel: CancellationToken) {
+    // Every connection runs in the session that owns this listener, or not at
+    // all, so a shutdown drain always waits for a query already accepted.
+    let owner = crate::runtime::current_session_scope();
+    #[cfg(test)]
+    let local = listener.local_addr().ok();
     let permits = Arc::new(Semaphore::new(TCP_MAX_CONNECTIONS));
     let mut next_accept_error_log = Instant::now();
     let mut next_drop_log = Instant::now();
@@ -177,8 +191,12 @@ pub async fn run_tcp(listener: TcpListener, cancel: CancellationToken) {
                     }
                     continue;
                 };
-                tokio::spawn(async move {
+                #[cfg(test)]
+                hooks::pause(&hooks::RECEIVED, local);
+                let _ = crate::runtime::spawn_owned(owner.as_ref(), async move {
                     let _permit = permit;
+                    #[cfg(test)]
+                    hooks::pause(&hooks::CHILD, local);
                     // RFC 7766: serve as many queries as the client sends.
                     // The timeout is idle/per-operation, not whole-connection,
                     // so active persistent clients are not disconnected after
@@ -285,6 +303,53 @@ fn parse_client_udp_payload_size(wire: &[u8]) -> u16 {
     };
     let advertised = msg.edns.as_ref().map(|e| e.max_payload()).unwrap_or(512);
     advertised.clamp(512, UDP_PAYLOAD_SIZE)
+}
+
+/// Test seams that hold one listener, picked by its bound address, so a test
+/// can run shutdown while that listener holds work it already received.
+#[cfg(test)]
+mod hooks {
+    use std::net::SocketAddr;
+    use std::sync::mpsc::{Receiver, SyncSender};
+    use std::sync::Mutex;
+
+    type Hold = (SocketAddr, SyncSender<()>, Receiver<()>);
+
+    /// After the listener received a datagram or accepted a connection, before
+    /// it hands that work to a child task.
+    pub(super) static RECEIVED: Mutex<Option<Hold>> = Mutex::new(None);
+    /// When a child task of the listener starts.
+    pub(super) static CHILD: Mutex<Option<Hold>> = Mutex::new(None);
+
+    /// Arms `slot` for the listener bound to `addr`. Returns the receiver that
+    /// signals the pause and the sender that resumes it.
+    pub(super) fn arm(
+        slot: &Mutex<Option<Hold>>,
+        addr: SocketAddr,
+    ) -> (Receiver<()>, SyncSender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some((addr, entered_tx, resume_rx));
+        (entered_rx, resume_tx)
+    }
+
+    pub(super) fn disarm(slot: &Mutex<Option<Hold>>) {
+        slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    }
+
+    pub(super) fn pause(slot: &Mutex<Option<Hold>>, local: Option<SocketAddr>) {
+        let hold = {
+            let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.as_ref() {
+                Some((addr, _, _)) if Some(*addr) == local => slot.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, entered, resume)) = hold {
+            let _ = entered.send(());
+            let _ = resume.recv();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -499,5 +564,159 @@ mod tests {
         q.edns = Some(opt);
         let wire = q.to_bytes().unwrap();
         assert_eq!(parse_client_udp_payload_size(&wire), 4096);
+    }
+
+    enum HeldChild {
+        Refused,
+        Tracked,
+    }
+
+    /// Holds the listener bound to `local` after it received work, runs the
+    /// order `dns_shutdown` uses (session out of the slot, scope closed, drain),
+    /// then releases it. A child the listener spawns afterwards must be refused
+    /// or tracked by the drain, never left running untracked.
+    fn hold_listener_work_across_shutdown(
+        received: std::sync::mpsc::Receiver<()>,
+        resume_received: std::sync::mpsc::SyncSender<()>,
+        child_entered: std::sync::mpsc::Receiver<()>,
+        resume_child: std::sync::mpsc::SyncSender<()>,
+    ) -> HeldChild {
+        received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the listener must receive the work");
+        let (session_rt, scope) = crate::runtime::take_session_runtime()
+            .expect("session must be live")
+            .into_parts();
+        scope.close();
+        assert!(crate::runtime::active_scope().is_none());
+        let drain = {
+            let scope = Arc::clone(&scope);
+            std::thread::spawn(move || scope.wait_until_empty(Duration::from_secs(5)))
+        };
+        resume_received.send(()).unwrap();
+
+        let outcome = match child_entered.recv_timeout(Duration::from_millis(500)) {
+            Ok(()) => {
+                // A tracked child holds the drain for as long as it runs.
+                std::thread::sleep(Duration::from_millis(200));
+                let drained_while_child_ran = drain.is_finished();
+                // Resume before asserting, so a failure never drops the runtime
+                // while one of its workers is still parked in the hook.
+                resume_child.send(()).unwrap();
+                assert!(
+                    !drained_while_child_ran,
+                    "the drain ended while a child of the listener still ran outside its scope"
+                );
+                HeldChild::Tracked
+            }
+            Err(_) => HeldChild::Refused,
+        };
+        assert!(drain.join().unwrap(), "the session drain must end");
+        hooks::disarm(&hooks::RECEIVED);
+        hooks::disarm(&hooks::CHILD);
+        drop(session_rt);
+        outcome
+    }
+
+    fn query_wire(name: &str) -> Vec<u8> {
+        use hickory_proto::op::{Message, Query};
+        use hickory_proto::rr::{Name, RecordType};
+        use hickory_proto::serialize::binary::BinEncodable;
+        use std::str::FromStr;
+        let mut msg = Message::query();
+        let mut q = Query::new();
+        q.set_name(Name::from_str(name).unwrap())
+            .set_query_type(RecordType::A);
+        msg.add_query(q);
+        msg.metadata.id = 7;
+        msg.to_bytes().unwrap()
+    }
+
+    fn assert_held_lookup_outcome(outcome: HeldChild, replied: bool, events: usize) {
+        match outcome {
+            HeldChild::Refused => {
+                assert!(!replied, "a refused child must not reply");
+                assert_eq!(events, 0, "a refused child must not record history");
+            }
+            HeldChild::Tracked => {
+                assert!(events <= 1, "one lookup records at most one event");
+                assert_eq!(replied, events == 1, "a reply and its event go together");
+            }
+        }
+    }
+
+    #[test]
+    fn udp_datagram_held_across_shutdown_is_refused_or_tracked() {
+        let _guard = crate::state::test_lock();
+        let capture = crate::history::capture::start();
+        crate::runtime::stop_runtime(Duration::from_secs(2));
+        let scope = crate::runtime::start_session_runtime_for_generation(u64::MAX - 41).unwrap();
+        let socket = scope
+            .block_on(async { UdpSocket::bind("127.0.0.1:0").await })
+            .unwrap()
+            .unwrap();
+        let local = socket.local_addr().unwrap();
+        let (received, resume_received) = hooks::arm(&hooks::RECEIVED, local);
+        let (child_entered, resume_child) = hooks::arm(&hooks::CHILD, local);
+        let cancel = scope.cancel_token();
+        scope.spawn(run_udp(socket, cancel)).unwrap();
+        drop(scope);
+
+        let name = "held-udp-across-shutdown.localhost";
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        client.send_to(&query_wire(name), local).unwrap();
+
+        let outcome = hold_listener_work_across_shutdown(
+            received,
+            resume_received,
+            child_entered,
+            resume_child,
+        );
+        let mut buf = [0u8; 4096];
+        let replied = client.recv_from(&mut buf).is_ok();
+        assert_held_lookup_outcome(outcome, replied, capture.events_for(name).len());
+    }
+
+    #[test]
+    fn tcp_connection_held_across_shutdown_is_refused_or_tracked() {
+        use std::io::{Read, Write};
+        let _guard = crate::state::test_lock();
+        let capture = crate::history::capture::start();
+        crate::runtime::stop_runtime(Duration::from_secs(2));
+        let scope = crate::runtime::start_session_runtime_for_generation(u64::MAX - 42).unwrap();
+        let listener = scope
+            .block_on(async { TcpListener::bind("127.0.0.1:0").await })
+            .unwrap()
+            .unwrap();
+        let local = listener.local_addr().unwrap();
+        let (received, resume_received) = hooks::arm(&hooks::RECEIVED, local);
+        let (child_entered, resume_child) = hooks::arm(&hooks::CHILD, local);
+        let cancel = scope.cancel_token();
+        scope.spawn(run_tcp(listener, cancel)).unwrap();
+        drop(scope);
+
+        let name = "held-tcp-across-shutdown.localhost";
+        let wire = query_wire(name);
+        let mut client = std::net::TcpStream::connect(local).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        client
+            .write_all(&(wire.len() as u16).to_be_bytes())
+            .unwrap();
+        client.write_all(&wire).unwrap();
+
+        let outcome = hold_listener_work_across_shutdown(
+            received,
+            resume_received,
+            child_entered,
+            resume_child,
+        );
+        let mut len = [0u8; 2];
+        let replied = client.read_exact(&mut len).is_ok();
+        assert_held_lookup_outcome(outcome, replied, capture.events_for(name).len());
     }
 }

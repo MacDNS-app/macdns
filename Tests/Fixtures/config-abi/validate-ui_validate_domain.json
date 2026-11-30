@@ -1,0 +1,1203 @@
+{
+  "comment": [
+    "Swift: DomainValidator.validate, canonicalHost and comparableDomain.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_validate_domain",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "empty (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "",
+        "comparable_domain": "",
+        "error": "Domain cannot be empty"
+      }
+    },
+    {
+      "name": "empty (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "",
+        "comparable_domain": "",
+        "error": "Domain cannot be empty"
+      }
+    },
+    {
+      "name": "server (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "server",
+        "comparable_domain": "server",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "server (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "server",
+        "comparable_domain": "server",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard single label public (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.server",
+        "comparable_domain": "*.server",
+        "error": "Wildcard '*.server' not allowed. Single-label wildcards only for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "wildcard single label public (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.server",
+        "comparable_domain": "*.server",
+        "error": "Wildcard '*.server' not allowed. Single-label wildcards only for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "wildcard reserved (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.test",
+        "comparable_domain": "*.test",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard reserved (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.test",
+        "comparable_domain": "*.test",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved uppercase (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "TEST",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved uppercase (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "TEST",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard reserved uppercase (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.TEST",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.test",
+        "comparable_domain": "*.test",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard reserved uppercase (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.TEST",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.test",
+        "comparable_domain": "*.test",
+        "error": null
+      }
+    },
+    {
+      "name": "inner empty label (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a..b.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a..b.com",
+        "comparable_domain": "a..b.com",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "inner empty label (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a..b.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a..b.com",
+        "comparable_domain": "a..b.com",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "leading dot (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": ".a.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": ".a.com",
+        "comparable_domain": ".a.com",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "leading dot (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": ".a.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": ".a.com",
+        "comparable_domain": ".a.com",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "double trailing dot (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a.com..",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a.com.",
+        "comparable_domain": "a.com.",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "double trailing dot (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a.com..",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a.com.",
+        "comparable_domain": "a.com.",
+        "error": "Domain labels cannot be empty (no leading, trailing or repeated dots)"
+      }
+    },
+    {
+      "name": "trailing dot (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a.com.",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a.com",
+        "comparable_domain": "a.com",
+        "error": null
+      }
+    },
+    {
+      "name": "trailing dot (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a.com.",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a.com",
+        "comparable_domain": "a.com",
+        "error": null
+      }
+    },
+    {
+      "name": "leading hyphen (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "-a.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "-a.com",
+        "comparable_domain": "-a.com",
+        "error": "Domain labels cannot start or end with hyphen"
+      }
+    },
+    {
+      "name": "leading hyphen (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "-a.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "-a.com",
+        "comparable_domain": "-a.com",
+        "error": "Domain labels cannot start or end with hyphen"
+      }
+    },
+    {
+      "name": "trailing hyphen (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a-.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a-.com",
+        "comparable_domain": "a-.com",
+        "error": "Domain labels cannot start or end with hyphen"
+      }
+    },
+    {
+      "name": "trailing hyphen (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a-.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a-.com",
+        "comparable_domain": "a-.com",
+        "error": "Domain labels cannot start or end with hyphen"
+      }
+    },
+    {
+      "name": "underscore (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a_b.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a_b.com",
+        "comparable_domain": "a_b.com",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "underscore (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a_b.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "a_b.com",
+        "comparable_domain": "a_b.com",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "idn (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "münchen.de",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--mnchen-3ya.de",
+        "comparable_domain": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "idn (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "münchen.de",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--mnchen-3ya.de",
+        "comparable_domain": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "a-label (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "xn--mnchen-3ya.de",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--mnchen-3ya.de",
+        "comparable_domain": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "a-label (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "xn--mnchen-3ya.de",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--mnchen-3ya.de",
+        "comparable_domain": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "fullwidth A (single label host false)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "Ａ.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "ａ.example",
+        "error": "Domain label cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "a.example",
+        "comparable_domain": "a.example",
+        "error": null
+      }
+    },
+    {
+      "name": "fullwidth A (single label host true)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "Ａ.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "ａ.example",
+        "error": "Domain label cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "a.example",
+        "comparable_domain": "a.example",
+        "error": null
+      }
+    },
+    {
+      "name": "kelvin K (single label host false)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "K.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "k.example",
+        "error": "Domain label cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "k.example",
+        "comparable_domain": "k.example",
+        "error": null
+      }
+    },
+    {
+      "name": "kelvin K (single label host true)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "K.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "k.example",
+        "error": "Domain label cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "k.example",
+        "comparable_domain": "k.example",
+        "error": null
+      }
+    },
+    {
+      "name": "mixed a-label (single label host false)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "é.xn--4db",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "é.xn--4db",
+        "error": "Domain cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "xn--9ca.xn--4db",
+        "comparable_domain": "xn--9ca.xn--4db",
+        "error": null
+      }
+    },
+    {
+      "name": "mixed a-label (single label host true)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "é.xn--4db",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "é.xn--4db",
+        "error": "Domain cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical_host": "xn--9ca.xn--4db",
+        "comparable_domain": "xn--9ca.xn--4db",
+        "error": null
+      }
+    },
+    {
+      "name": "label 63 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "error": null
+      }
+    },
+    {
+      "name": "label 63 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "error": null
+      }
+    },
+    {
+      "name": "label 64 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "error": "Each domain label must be 1-63 octets after IDNA encoding"
+      }
+    },
+    {
+      "name": "label 64 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com",
+        "error": "Each domain label must be 1-63 octets after IDNA encoding"
+      }
+    },
+    {
+      "name": "wire 255 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "wire 255 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "wire 256 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": "Domain name too long (max 255 octets on the wire)"
+      }
+    },
+    {
+      "name": "wire 256 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": "Domain name too long (max 255 octets on the wire)"
+      }
+    },
+    {
+      "name": "wildcard base 253 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard base 253 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard base 254 (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": "Domain name too long (max 255 octets on the wire)"
+      }
+    },
+    {
+      "name": "wildcard base 254 (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "comparable_domain": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": "Domain name too long (max 255 octets on the wire)"
+      }
+    },
+    {
+      "name": "numeric tld (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "example.123",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "example.123",
+        "comparable_domain": "example.123",
+        "error": "Top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "numeric tld (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "example.123",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "example.123",
+        "comparable_domain": "example.123",
+        "error": "Top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "ip literal (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "1.2.3.4",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "1.2.3.4",
+        "comparable_domain": "1.2.3.4",
+        "error": "Top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "ip literal (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "1.2.3.4",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "1.2.3.4",
+        "comparable_domain": "1.2.3.4",
+        "error": "Top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "wildcard empty base (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*",
+        "comparable_domain": "*",
+        "error": "Wildcard domain cannot be empty after *."
+      }
+    },
+    {
+      "name": "wildcard empty base (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*",
+        "comparable_domain": "*",
+        "error": "Wildcard domain cannot be empty after *."
+      }
+    },
+    {
+      "name": "wildcard double (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.*.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.*.test",
+        "comparable_domain": "*.*.test",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "wildcard double (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.*.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.*.test",
+        "comparable_domain": "*.*.test",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "leading space (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "  corp.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "  corp.example",
+        "comparable_domain": "  corp.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "leading space (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "  corp.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "  corp.example",
+        "comparable_domain": "  corp.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "ideographic full stop (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "a。test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--atest-7t3d",
+        "comparable_domain": "xn--atest-7t3d",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "ideographic full stop (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "a。test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--atest-7t3d",
+        "comparable_domain": "xn--atest-7t3d",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "rtl (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "שלום.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--9dbne9b.example",
+        "comparable_domain": "xn--9dbne9b.example",
+        "error": null
+      }
+    },
+    {
+      "name": "rtl (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "שלום.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--9dbne9b.example",
+        "comparable_domain": "xn--9dbne9b.example",
+        "error": null
+      }
+    },
+    {
+      "name": "combining mark first (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "́a.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "́a.test",
+        "error": "Domain cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "combining mark first (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "́a.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": null,
+        "comparable_domain": "́a.test",
+        "error": "Domain cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "uppercase (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "CORP.Example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "corp.example",
+        "comparable_domain": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "uppercase (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "CORP.Example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "corp.example",
+        "comparable_domain": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "single wildcard (single label host false)",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*",
+        "comparable_domain": "*",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "single wildcard (single label host true)",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*",
+        "comparable_domain": "*",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "emoji label (single label host false)",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "☃.test",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--n3h.test",
+        "comparable_domain": "xn--n3h.test",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "xn--n3h.test",
+        "comparable_domain": "xn--n3h.test",
+        "error": null
+      }
+    },
+    {
+      "name": "trailing zero width space (single label host false)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "host.example​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "host.xn--example-6z6c",
+        "comparable_domain": "host.xn--example-6z6c",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "host.example",
+        "comparable_domain": "host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "trailing zero width space (single label host true)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "host.example​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "host.xn--example-6z6c",
+        "comparable_domain": "host.xn--example-6z6c",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "host.example",
+        "comparable_domain": "host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "leading zero width space (single label host false)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "​host.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--host-u76a.example",
+        "comparable_domain": "xn--host-u76a.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "host.example",
+        "comparable_domain": "host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "leading zero width space (single label host true)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "​host.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--host-u76a.example",
+        "comparable_domain": "xn--host-u76a.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "host.example",
+        "comparable_domain": "host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "wildcard trailing zero width space (single label host false)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "*.host.example​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.host.xn--example-6z6c",
+        "comparable_domain": "*.host.xn--example-6z6c",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "*.host.example",
+        "comparable_domain": "*.host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "wildcard trailing zero width space (single label host true)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "*.host.example​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "*.host.xn--example-6z6c",
+        "comparable_domain": "*.host.xn--example-6z6c",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "*.host.example",
+        "comparable_domain": "*.host.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "reserved tld trailing zero width space (single label host false)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too. The reserved TLD check reads the resolver's canonical label, so the first fault is the whitespace.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "test​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--test-y76a",
+        "comparable_domain": "xn--test-y76a",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      },
+      "approved": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "reserved tld trailing zero width space (single label host true)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "test​",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--test-y76a",
+        "comparable_domain": "xn--test-y76a",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "test",
+        "comparable_domain": "test",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "single label leading zero width space (single label host false)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "​server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--server-9e0c",
+        "comparable_domain": "xn--server-9e0c",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      },
+      "approved": {
+        "canonical_host": "server",
+        "comparable_domain": "server",
+        "error": "Single-label domains only allowed for: cluster, corp, docker, example, home, internal, intranet, invalid, k8s, lan, local, localdomain, localhost, onion, pod, private, svc, test"
+      }
+    },
+    {
+      "name": "single label leading zero width space (single label host true)",
+      "note": "Owners follow the resolver: the canonical form drops U+200B as UTS-46 does. U+200B is Darwin whitespace, and the save gate refuses it around a domain, so the App refuses it there too.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "​server",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--server-9e0c",
+        "comparable_domain": "xn--server-9e0c",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "server",
+        "comparable_domain": "server",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      }
+    },
+    {
+      "name": "inner zero width space (single label host false)",
+      "note": "Owners follow the resolver: UTS-46 deletes U+200B inside a name, so the App accepts it with the resolver's canonical form. Only the ends of the name are refused.",
+      "meta": {
+        "allows_single_label_host": false,
+        "domain": "corp​.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--corp-y76a.example",
+        "comparable_domain": "xn--corp-y76a.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "corp.example",
+        "comparable_domain": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "inner zero width space (single label host true)",
+      "note": "Owners follow the resolver: UTS-46 deletes U+200B inside a name, so the App accepts it with the resolver's canonical form. Only the ends of the name are refused.",
+      "meta": {
+        "allows_single_label_host": true,
+        "domain": "corp​.example",
+        "op": "ui_validate_domain"
+      },
+      "baseline": {
+        "canonical_host": "xn--corp-y76a.example",
+        "comparable_domain": "xn--corp-y76a.example",
+        "error": "Domain contains invalid characters (only letters, numbers, and hyphens allowed)"
+      },
+      "approved": {
+        "canonical_host": "corp.example",
+        "comparable_domain": "corp.example",
+        "error": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,1942 @@
+{
+  "comment": [
+    "Swift: DomainValidator.validateCNAMEExclusivity(domain:qtype:existingOverrides:excludeId:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_validate_cname_exclusivity",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "no overrides",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "duplicate type",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: 'a.test' already has a A override"
+      }
+    },
+    {
+      "name": "duplicate through idn",
+      "meta": {
+        "domain": "münchen.de",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "xn--mnchen-3ya.de",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: 'xn--mnchen-3ya.de' already has a A override"
+      }
+    },
+    {
+      "name": "duplicate through case and root dot",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "A.Test.",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: 'A.Test.' already has a A override"
+      }
+    },
+    {
+      "name": "CNAME next to other types",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "CNAME"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "MX",
+            "value": "mail.test"
+          },
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000002",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000003",
+            "qtype": "MX",
+            "value": "m2.test"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "CNAME cannot coexist with A, MX records"
+      }
+    },
+    {
+      "name": "other type next to CNAME",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "CNAME",
+            "value": "b.test"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: CNAME already exists for this domain"
+      }
+    },
+    {
+      "name": "disabled existing ignored",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": false,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "excluded id ignored",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": "abcdefab-cdef-abcd-efab-000000000001",
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "excluded id matched case-insensitively",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "different type allowed",
+      "meta": {
+        "domain": "a.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "AAAA"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard over specific",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add wildcard: override for 'a.test' already exists"
+      }
+    },
+    {
+      "name": "wildcard over its base",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add wildcard: override for 'test' already exists"
+      }
+    },
+    {
+      "name": "wildcard over deep name",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "b.c.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add wildcard: override for 'b.c.test' already exists"
+      }
+    },
+    {
+      "name": "wildcard next to wildcard same type",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: '*.test' already has a A override"
+      }
+    },
+    {
+      "name": "wildcard next to wildcard other type",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "AAAA"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard unrelated",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "wildcard suffix is not label aligned",
+      "meta": {
+        "domain": "*.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "atest",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "specific under wildcard",
+      "meta": {
+        "domain": "a.b.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.b.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add override: wildcard '*.b.test' already exists"
+      }
+    },
+    {
+      "name": "specific under top wildcard",
+      "meta": {
+        "domain": "a.b.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add override: wildcard '*.test' already exists"
+      }
+    },
+    {
+      "name": "specific under its own wildcard",
+      "meta": {
+        "domain": "a.b.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.a.b.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add override: wildcard '*.a.b.test' already exists"
+      }
+    },
+    {
+      "name": "disabled wildcard ignored",
+      "meta": {
+        "domain": "a.b.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "*.test",
+            "enabled": false,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "fullwidth domain",
+      "note": "Decision 5(a): the fullwidth name canonicalizes onto a.example.",
+      "meta": {
+        "domain": "Ａ.example",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Cannot add A: 'a.example' already has a A override"
+      }
+    },
+    {
+      "name": "list of 200 overrides",
+      "meta": {
+        "domain": "zz.test",
+        "exclude_id": null,
+        "op": "ui_validate_cname_exclusivity",
+        "qtype": "A"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "h0.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003e8",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h1.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003e9",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h2.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ea",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h3.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003eb",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h4.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ec",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h5.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ed",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h6.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ee",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h7.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ef",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h8.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f0",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h9.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f1",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h10.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f2",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h11.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f3",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h12.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f4",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h13.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f5",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h14.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f6",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h15.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f7",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h16.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f8",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h17.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003f9",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h18.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003fa",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h19.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003fb",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h20.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003fc",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h21.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003fd",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h22.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003fe",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h23.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000003ff",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h24.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000400",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h25.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000401",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h26.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000402",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h27.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000403",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h28.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000404",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h29.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000405",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h30.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000406",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h31.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000407",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h32.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000408",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h33.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000409",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h34.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h35.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h36.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h37.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h38.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h39.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000040f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h40.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000410",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h41.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000411",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h42.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000412",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h43.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000413",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h44.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000414",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h45.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000415",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h46.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000416",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h47.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000417",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h48.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000418",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h49.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000419",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h50.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h51.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h52.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h53.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h54.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h55.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000041f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h56.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000420",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h57.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000421",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h58.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000422",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h59.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000423",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h60.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000424",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h61.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000425",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h62.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000426",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h63.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000427",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h64.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000428",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h65.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000429",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h66.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h67.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h68.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h69.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h70.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h71.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000042f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h72.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000430",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h73.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000431",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h74.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000432",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h75.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000433",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h76.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000434",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h77.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000435",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h78.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000436",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h79.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000437",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h80.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000438",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h81.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000439",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h82.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h83.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h84.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h85.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h86.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h87.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000043f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h88.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000440",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h89.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000441",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h90.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000442",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h91.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000443",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h92.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000444",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h93.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000445",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h94.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000446",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h95.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000447",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h96.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000448",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h97.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000449",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h98.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h99.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h100.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h101.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h102.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h103.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000044f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h104.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000450",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h105.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000451",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h106.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000452",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h107.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000453",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h108.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000454",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h109.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000455",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h110.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000456",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h111.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000457",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h112.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000458",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h113.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000459",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h114.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h115.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h116.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h117.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h118.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h119.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000045f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h120.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000460",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h121.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000461",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h122.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000462",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h123.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000463",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h124.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000464",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h125.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000465",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h126.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000466",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h127.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000467",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h128.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000468",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h129.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000469",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h130.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h131.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h132.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h133.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h134.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h135.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000046f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h136.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000470",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h137.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000471",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h138.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000472",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h139.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000473",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h140.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000474",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h141.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000475",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h142.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000476",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h143.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000477",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h144.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000478",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h145.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000479",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h146.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h147.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h148.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h149.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h150.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h151.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000047f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h152.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000480",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h153.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000481",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h154.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000482",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h155.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000483",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h156.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000484",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h157.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000485",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h158.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000486",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h159.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000487",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h160.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000488",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h161.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000489",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h162.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h163.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h164.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h165.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h166.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h167.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000048f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h168.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000490",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h169.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000491",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h170.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000492",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h171.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000493",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h172.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000494",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h173.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000495",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h174.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000496",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h175.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000497",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h176.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000498",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h177.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000499",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h178.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049a",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h179.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049b",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h180.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049c",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h181.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049d",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h182.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049e",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h183.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000049f",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h184.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a0",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h185.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a1",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h186.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a2",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h187.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a3",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h188.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a4",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h189.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a5",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h190.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a6",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h191.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a7",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h192.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a8",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h193.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004a9",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h194.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004aa",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h195.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004ab",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h196.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004ac",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h197.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004ad",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h198.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004ae",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "h199.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000004af",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null
+      }
+    }
+  ]
+}

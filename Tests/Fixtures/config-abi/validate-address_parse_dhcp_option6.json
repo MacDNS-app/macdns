@@ -1,0 +1,104 @@
+{
+  "comment": [
+    "Swift: DNSResolverAddressParser.ipv4Addresses(fromDHCPOption6:). option6_b64 is the raw option payload in standard base64.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "address_parse_dhcp_option6",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "empty",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": ""
+      },
+      "baseline": {
+        "servers": []
+      }
+    },
+    {
+      "name": "one server",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "CAgICA=="
+      },
+      "baseline": {
+        "servers": [
+          "8.8.8.8"
+        ]
+      }
+    },
+    {
+      "name": "partial trailing bytes dropped",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "CAgICAEBAQ=="
+      },
+      "baseline": {
+        "servers": [
+          "8.8.8.8"
+        ]
+      }
+    },
+    {
+      "name": "only partial bytes",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "AQID"
+      },
+      "baseline": {
+        "servers": []
+      }
+    },
+    {
+      "name": "duplicates kept once in order",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "CAgICAEBAQEICAgI"
+      },
+      "baseline": {
+        "servers": [
+          "8.8.8.8",
+          "1.1.1.1"
+        ]
+      }
+    },
+    {
+      "name": "unusable filtered",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "AAAAAP/////gAAABCgAAAQ=="
+      },
+      "baseline": {
+        "servers": [
+          "10.0.0.1"
+        ]
+      }
+    },
+    {
+      "name": "loopback usable",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "fwAAAQ=="
+      },
+      "baseline": {
+        "servers": [
+          "127.0.0.1"
+        ]
+      }
+    },
+    {
+      "name": "order preserved",
+      "meta": {
+        "op": "address_parse_dhcp_option6",
+        "option6_b64": "CgAAAgoAAAE="
+      },
+      "baseline": {
+        "servers": [
+          "10.0.0.2",
+          "10.0.0.1"
+        ]
+      }
+    }
+  ]
+}

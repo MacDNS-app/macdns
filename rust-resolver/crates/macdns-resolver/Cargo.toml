@@ -8,7 +8,13 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+test-hooks = ["dep:rustls"]
+
 [dependencies]
+macdns-config = { path = "../macdns-config" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 hickory-resolver = { version = "0.26.3", features = [
     "https-ring",
     "dnssec-ring",
@@ -70,6 +76,11 @@ flate2 = "1"
 # Local lookup history (`history`). `bundled` pins the SQLite version to the
 # crate instead of whatever libsqlite3 the macOS release ships.
 rusqlite = { version = "0.41.1", features = ["bundled"] }
+
+# fd-relative LMDB containment (`lmdb::containment`): openat, mkdirat,
+# fstatat, renameat, unlinkat and readlinkat with no-follow flags.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 bytes = "1"

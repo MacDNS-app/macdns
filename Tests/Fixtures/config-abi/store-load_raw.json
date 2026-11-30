@@ -1,0 +1,369 @@
+{
+  "comment": [
+    "Reads state.json under its lock unless assume_locked. Swift: StateFileLock.load / loadUnlocked, revision by ConfigRevisionPolicy.revision.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "load_raw",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "missing"
+      }
+    },
+    {
+      "name": "current document",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"configRevision\":7,\"future\":{\"k\":[1,\"x\"]},\"isEnabled\":true,\"schemaVersion\":1}",
+        "extracted_revision": 7,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "current document, caller holds the lock",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": true
+      },
+      "baseline": {
+        "document": "{\"configRevision\":7,\"future\":{\"k\":[1,\"x\"]},\"isEnabled\":true,\"schemaVersion\":1}",
+        "extracted_revision": 7,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "syntax error",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "root is an array",
+      "files": {
+        "state.json": {
+          "text": "[1,2]"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "trailing comma",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"schemaVersion\":2}",
+        "extracted_revision": 0,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "first duplicate key wins",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"configRevision\":4}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"configRevision\":3}",
+        "extracted_revision": 3,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "state path is a directory",
+      "files": {
+        "state.json": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "io_failure"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "directory": true
+        }
+      }
+    },
+    {
+      "name": "lock path is a directory",
+      "note": "flock cannot open state.json.lock, so the read is an I/O failure inside data.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        },
+        "state.json.lock": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "io_failure"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "parent directory missing",
+      "note": "The lock file cannot be created and no directory is created for it.",
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/absent/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "io_failure"
+      }
+    },
+    {
+      "name": "state.json is a symlink",
+      "note": "The symlink is followed.",
+      "files": {
+        "real.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        },
+        "state.json": {
+          "symlink": "real.json"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"configRevision\":7,\"future\":{\"k\":[1,\"x\"]},\"isEnabled\":true,\"schemaVersion\":1}",
+        "extracted_revision": 7,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "real.json": "unchanged",
+        "state.json": {
+          "symlink": "real.json"
+        }
+      }
+    },
+    {
+      "name": "exactly 16 MiB",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777216
+          }
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": {
+          "bytes": 16777216,
+          "sha256": "1261d989bbab9dd2301a419e2615f1cfb2f2949f713be610449775891f424eae"
+        },
+        "extracted_revision": 1,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "16 MiB plus 1 byte",
+      "note": "1C size limit: a file above 16 MiB is file_too_large, never read or parsed.",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": {
+          "bytes": 16777217,
+          "sha256": "23f0970031f56503bc684893c7864898ef7eb010651d88ebd30a6f911c078fc1"
+        },
+        "extracted_revision": 1,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "status": "file_too_large",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "unknown key 1e310",
+      "note": "Non-f64 number: Foundation refuses the whole file. The exact codec reads it; the key stays in the file and is left out of the Foundation view load_raw returns.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"future\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "status": "valid",
+        "document": "{\"configRevision\":3}",
+        "extracted_revision": 3
+      }
+    },
+    {
+      "name": "leading U+FEFF in a string",
+      "note": "CTO 1B decision (b): the string keeps its leading U+FEFF, raw or escaped.",
+      "files": {
+        "state.json": {
+          "text": "{\"s\":\"﻿x\",\"e\":\"\\ufeffy\"}"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"e\":\"y\",\"s\":\"x\"}",
+        "extracted_revision": 0,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "document": "{\"e\":\"﻿y\",\"s\":\"﻿x\"}",
+        "extracted_revision": 0,
+        "status": "valid"
+      }
+    },
+    {
+      "name": "UTF-16BE without byte order mark",
+      "files": {
+        "state.json": {
+          "hex": "007b00220063006f006e006600690067005200650076006900730069006f006e0022003a0032007d"
+        }
+      },
+      "meta": {
+        "op": "load_raw",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "document": "{\"configRevision\":2}",
+        "extracted_revision": 2,
+        "status": "valid"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    }
+  ]
+}

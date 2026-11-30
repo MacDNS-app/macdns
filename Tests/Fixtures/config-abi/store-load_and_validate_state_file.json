@@ -1,0 +1,418 @@
+{
+  "comment": [
+    "App fallback read. Swift: AppViewModel.persistedStateFileLoadOutcome over StateFileLock.load, then configWithoutSettings and BlocklistSettingsTransactionPolicy.persisted.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "load_and_validate_state_file",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "missing"
+      }
+    },
+    {
+      "name": "v1-full with a blocklist fragment",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"timestamp\":786000000.5,\"isEnabled\":true,\"dnssecEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"prefetchEnabled\":true,\"serveExpiredEnabled\":true,\"dohProviders\":[\"quad9\",\"cloudflare\"],\"dohDispatchMode\":\"staggeredParallel\",\"dnsAnswerRefinementEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"blockDohDotEnabled\":false,\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true}],\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":true}],\"allowlist\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000003\",\"domain\":\"allowed.example\",\"enabled\":true}],\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings": "{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25}",
+        "blocklist_settings_status": "valid",
+        "canonical_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"quad9\",\"cloudflare\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"schemaVersion\":1,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}",
+        "extracted_revision": 7,
+        "status": "valid",
+        "ui_document": "{\"allowlist\":[{\"domain\":\"allowed.example\",\"enabled\":true,\"id\":\"abcdefab-cdef-abcd-efab-000000000003\"}],\"blockDohDotEnabled\":false,\"configRevision\":7,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"quad9\",\"cloudflare\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":100,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"schemaVersion\":1,\"serveExpiredEnabled\":true,\"timestamp\":786000000.5}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "default five-category profile",
+      "note": "The profile Models.swift creates. blocklist_settings travels as one base64 string, so the envelope stays at depth 2.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true},{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true},{\"name\":\"Adult Content\",\"identifier\":\"adult\",\"level\":\"nsfw\",\"action\":\"null\",\"enabled\":true},{\"name\":\"Gambling Pro\",\"identifier\":\"gambling\",\"level\":\"gambling\",\"action\":\"null\",\"enabled\":true},{\"name\":\"Miscellaneous Light\",\"identifier\":\"misc\",\"level\":\"popupads\",\"action\":\"null\",\"enabled\":true}]}}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings": "{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"},{\"action\":\"null\",\"enabled\":true,\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"name\":\"Malware & Security Pro\"},{\"action\":\"null\",\"enabled\":true,\"identifier\":\"adult\",\"level\":\"nsfw\",\"name\":\"Adult Content\"},{\"action\":\"null\",\"enabled\":true,\"identifier\":\"gambling\",\"level\":\"gambling\",\"name\":\"Gambling Pro\"},{\"action\":\"null\",\"enabled\":true,\"identifier\":\"misc\",\"level\":\"popupads\",\"name\":\"Miscellaneous Light\"}],\"enabled\":true}",
+        "blocklist_settings_status": "valid",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "blocklist fragment missing",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":7,\"customZones\":[],\"dnsOverrides\":[],\"future\":{\"k\":[1,\"x\"]},\"isEnabled\":true,\"schemaVersion\":1}",
+        "extracted_revision": 7,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":7,\"customZones\":[],\"dnsOverrides\":[],\"future\":{\"k\":[1,\"x\"]},\"isEnabled\":true,\"schemaVersion\":1}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "blocklist fragment malformed",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":\"yes\",\"categories\":[]}}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "malformed",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "blocklist.last_updated 1e310",
+      "note": "Non-f64 number: Foundation refuses the whole file. Approved: the fragment reads with last_updated omitted, the file stays as it is.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":true,\"categories\":[],\"last_updated\":1e310}}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "reason": "*",
+        "status": "valid",
+        "extracted_revision": 1,
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[]}",
+        "blocklist_settings_status": "valid",
+        "blocklist_settings": "{\"categories\":[],\"enabled\":true}"
+      }
+    },
+    {
+      "name": "known key isEnabled 1e310",
+      "note": "Non-f64 number: a known key holding a number f64 cannot hold is invalid_configuration in both columns.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"isEnabled\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "timestamp 1e310",
+      "note": "Non-f64 number: approved reads the file. ui_document omits the timestamp, canonical_document keeps it verbatim.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"timestamp\":1e310,\"isEnabled\":true}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "reason": "*",
+        "status": "valid",
+        "extracted_revision": 3,
+        "canonical_document": "{\"configRevision\":3,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true,\"timestamp\":10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}",
+        "ui_document": "{\"configRevision\":3,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true}",
+        "blocklist_settings_status": "missing"
+      }
+    },
+    {
+      "name": "configRevision 2.0000000000000001",
+      "note": "Decision 6: Foundation reads 2.0 and extracts revision 2. The exact value is not an integer, so the revision is 0.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":2.0000000000000001,\"isEnabled\":true}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":2,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true}",
+        "extracted_revision": 2,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":2,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":2.0000000000000001,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true}",
+        "extracted_revision": 0,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":0,\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":true}"
+      }
+    },
+    {
+      "name": "retained key at depth 512",
+      "note": "The App fallback decodes standalone with jsonObject, which reads 513 containers counting the root.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"dnsOverrides\":[]}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"dnsOverrides\":[]}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "16 MiB plus 1 byte",
+      "note": "1C size limit",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": {
+          "bytes": 16777252,
+          "sha256": "4756b7946483b6b449ed6577944586ec442261c64b7ad2113c0b3071f420cc5e"
+        },
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": {
+          "bytes": 16777252,
+          "sha256": "4756b7946483b6b449ed6577944586ec442261c64b7ad2113c0b3071f420cc5e"
+        }
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "status": "file_too_large",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "malformed policy",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":5,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":1}]}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "state path is a directory",
+      "files": {
+        "state.json": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "reason": "*",
+        "status": "io_failure"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "directory": true
+        }
+      }
+    },
+    {
+      "name": "schema 2 with a valid policy",
+      "note": "The fallback read does not check the schema. Saving it is refused.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":3}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":3,\"customZones\":[],\"dnsOverrides\":[],\"schemaVersion\":2}",
+        "extracted_revision": 3,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":3,\"customZones\":[],\"dnsOverrides\":[],\"schemaVersion\":2}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "leading U+FEFF in a TXT value",
+      "note": "CTO 1B decision (b)",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"﻿txt\",\"qtype\":\"TXT\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt\"}]}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt\"}]}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt\"}]}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt\"}]}"
+      }
+    },
+    {
+      "name": "50-digit integer in an unknown key",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"future\":12345678901234567890123456789012345678901234567890}"
+        }
+      },
+      "meta": {
+        "op": "load_and_validate_state_file",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[],\"future\":12345678901234567890123456789012345678900000000000}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[],\"future\":12345678901234567890123456789012345678900000000000}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "blocklist_settings_status": "missing",
+        "canonical_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[],\"future\":12345678901234567890123456789012345678901234567890}",
+        "extracted_revision": 1,
+        "status": "valid",
+        "ui_document": "{\"configRevision\":1,\"customZones\":[],\"dnsOverrides\":[],\"future\":12345678901234567890123456789012345678901234567890}"
+      }
+    }
+  ]
+}

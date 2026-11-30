@@ -5,6 +5,12 @@ import Foundation
 
 /// The Agent's answer to `readFullConfig`: the configuration, or the reason
 /// `state.json` could not be served.
+///
+/// An Agent that reads `state.json` through the configuration core
+/// (`build_full_config_read_response`) also sends `extractedRevision` and
+/// `canonicalDocumentBase64`, the document with every number exact. An older
+/// Agent sends neither, and an older App ignores both: each side of the
+/// connection deploys and rolls back on its own.
 public struct FullConfigReadResponse: Codable, Equatable, Sendable {
 
     public enum Status: String, Codable, Sendable {
@@ -20,10 +26,24 @@ public struct FullConfigReadResponse: Codable, Equatable, Sendable {
     public let status: Status
     /// The configuration as a JSON object. Present only when `status` is `loaded`.
     public let configJSON: Data?
+    /// The revision the core read, an exact integer. `nil` from an Agent that
+    /// predates it.
+    public let extractedRevision: Int64?
+    /// Base64 of the configuration with keys sorted and every number as the
+    /// file wrote it, for `compare_key_subset`. Without `blocklist`, like
+    /// `configJSON`. `nil` from an Agent that predates it.
+    public let canonicalDocumentBase64: String?
 
-    public init(status: Status, configJSON: Data? = nil) {
+    public init(
+        status: Status,
+        configJSON: Data? = nil,
+        extractedRevision: Int64? = nil,
+        canonicalDocumentBase64: String? = nil
+    ) {
         self.status = status
         self.configJSON = configJSON
+        self.extractedRevision = extractedRevision
+        self.canonicalDocumentBase64 = canonicalDocumentBase64
     }
 
     /// `nil` when `config` is not JSON-serializable.
@@ -39,8 +59,7 @@ public struct FullConfigReadResponse: Codable, Equatable, Sendable {
 
     public var config: [String: Any]? {
         guard status == .loaded, let configJSON else { return nil }
-        return (try? JSONSerialization.jsonObject(with: configJSON))
-            as? [String: Any]
+        return StateDocumentDecoder.object(from: configJSON)
     }
 
     public func encoded() throws -> Data {

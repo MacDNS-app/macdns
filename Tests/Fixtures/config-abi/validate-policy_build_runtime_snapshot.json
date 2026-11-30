@@ -1,0 +1,211 @@
+{
+  "comment": [
+    "Swift: DNSPolicyStructuralPolicy.runtimeSnapshot, whose bytes MacDNSAgent.replayPolicy hands to dns_apply_policy_snapshot. `document` is document_b64 decoded.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "policy_build_runtime_snapshot",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "empty document",
+      "meta": {
+        "op": "policy_build_runtime_snapshot"
+      },
+      "doc1": {},
+      "baseline": {
+        "document": {
+          "forwardZones": [],
+          "overrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "enabled entries only, in order, names as written",
+      "meta": {
+        "op": "policy_build_runtime_snapshot"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "Corp.Example.",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          },
+          {
+            "domain": "off.example",
+            "enabled": false,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000002"
+          },
+          {
+            "domain": "b.test",
+            "enabled": true,
+            "forwardIP": "::1",
+            "id": "abcdefab-cdef-abcd-efab-000000000003"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "München.de",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000004",
+            "qtype": "TXT",
+            "value": "  spaced  "
+          },
+          {
+            "domain": "host.example",
+            "enabled": false,
+            "id": "abcdefab-cdef-abcd-efab-000000000005",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000006",
+            "qtype": "MX",
+            "value": "10 mail.example"
+          }
+        ],
+        "isEnabled": true
+      },
+      "baseline": {
+        "document": {
+          "forwardZones": [
+            {
+              "domain": "Corp.Example.",
+              "forwardIP": "10.0.0.53"
+            },
+            {
+              "domain": "b.test",
+              "forwardIP": "::1"
+            }
+          ],
+          "overrides": [
+            {
+              "domain": "München.de",
+              "qtype": "TXT",
+              "value": "  spaced  "
+            },
+            {
+              "domain": "host.example",
+              "qtype": "MX",
+              "value": "10 mail.example"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "semantically invalid entries are still built",
+      "meta": {
+        "op": "policy_build_runtime_snapshot"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000007",
+            "qtype": "A",
+            "value": "bad"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000008",
+            "qtype": "SRV",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "forwardZones": [],
+          "overrides": [
+            {
+              "domain": "host.example",
+              "qtype": "A",
+              "value": "bad"
+            },
+            {
+              "domain": "host.example",
+              "qtype": "SRV",
+              "value": "x"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "structurally invalid document",
+      "meta": {
+        "op": "policy_build_runtime_snapshot"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": "yes",
+            "id": "abcdefab-cdef-abcd-efab-000000000009",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "unknown entry keys are dropped",
+      "meta": {
+        "op": "policy_build_runtime_snapshot"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-00000000000a",
+            "note": "x"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000000b",
+            "note": "y",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "forwardZones": [
+            {
+              "domain": "corp.example",
+              "forwardIP": "10.0.0.53"
+            }
+          ],
+          "overrides": [
+            {
+              "domain": "host.example",
+              "qtype": "A",
+              "value": "192.0.2.1"
+            }
+          ]
+        },
+        "error": null
+      }
+    }
+  ]
+}

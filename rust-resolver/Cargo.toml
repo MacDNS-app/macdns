@@ -1,11 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["crates/macdns-resolver"]
+members = ["crates/macdns-config", "crates/macdns-resolver"]
 exclude = ["vendor/hickory-net", "vendor/hickory-resolver"]
 
 [patch.crates-io]
 hickory-net = { path = "vendor/hickory-net" }
 hickory-resolver = { path = "vendor/hickory-resolver" }
+
+# The 700 000-number `state.json` of the Wave 1 Gate 5 must reach the App
+# within its 5 s XPC deadline in the debug build the Swift tests load too.
+# Unoptimized serde_json spends most of that writing the read reply.
+[profile.dev.package.serde_json]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

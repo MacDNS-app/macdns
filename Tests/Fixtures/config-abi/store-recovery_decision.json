@@ -1,0 +1,342 @@
+{
+  "comment": [
+    "Swift: PersistedStateRecoveryPolicy.decision as MacDNSAgent.recoverStateFile runs it, under the lock with the directory listing.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "recovery_decision",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "create_defaults",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      }
+    },
+    {
+      "name": "current document",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 2",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":9}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "refuse_incompatible",
+        "quarantine_name": null,
+        "reason": null,
+        "version": 2
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 2 with a trailing comma",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "refuse_incompatible",
+        "quarantine_name": null,
+        "reason": null,
+        "version": 2
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "syntax error",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":4,"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 0 keeps its revision in the name",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":0,\"configRevision\":6}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-6",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "malformed policy",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":5,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":1}]}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-5",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "quarantine name already taken",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":5,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":1}]}"
+        },
+        "state.json.quarantine-5": {
+          "text": "{}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-5-2",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "state.json.quarantine-5": "unchanged"
+      }
+    },
+    {
+      "name": "state path is a directory",
+      "files": {
+        "state.json": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "refuse_unreadable",
+        "quarantine_name": null,
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "directory": true
+        }
+      }
+    },
+    {
+      "name": "16 MiB plus 1 byte",
+      "note": "1C size limit: refused, never quarantined.",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "refuse_unreadable",
+        "quarantine_name": null,
+        "reason": "*",
+        "version": null
+      }
+    },
+    {
+      "name": "known key isEnabled 1e310",
+      "note": "Non-f64 number: Foundation cannot parse the file and names the quarantine after revision 0. The exact codec reads revision 3.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"isEnabled\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-3",
+        "reason": "*",
+        "version": null
+      }
+    },
+    {
+      "name": "timestamp 1e310",
+      "note": "Non-f64 number",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"timestamp\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      }
+    },
+    {
+      "name": "unknown key 1e310",
+      "note": "Non-f64 number",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"future\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "quarantine_then_create_defaults",
+        "quarantine_name": "state.json.quarantine-0",
+        "reason": "*",
+        "version": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "use_existing",
+        "quarantine_name": null,
+        "reason": null,
+        "version": null
+      }
+    },
+    {
+      "name": "schemaVersion 92233720368547758e2",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":92233720368547758e2}"
+        }
+      },
+      "meta": {
+        "op": "recovery_decision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "decision": "refuse_incompatible",
+        "quarantine_name": null,
+        "reason": null,
+        "version": 9223372036854775807
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "decision": "refuse_incompatible",
+        "quarantine_name": null,
+        "reason": null,
+        "version": 9223372036854775800
+      }
+    }
+  ]
+}

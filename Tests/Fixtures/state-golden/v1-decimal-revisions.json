@@ -1,0 +1,334 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v1-decimal-revisions",
+  "note": "configRevision written as 1e16, and the decision 6 vectors in an unknown key.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":1e16,\"decimalVectors\":[1e16,92233720368547758e2,0.092233720368547758e20,7.1,7.10000000000000000,2.0000000000000004,2.0000000000000001,7.0,7e0,1e15,10000000000000000.0,1.200]}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"configRevision\":10000000000000000,\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.1,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"schemaVersion\":1}",
+            "extracted_revision": 0,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: every number keeps its exact decimal, and configRevision 1e16 extracts as 10000000000000000.",
+          "approved": {
+            "document": "{\"configRevision\":10000000000000000,\"decimalVectors\":[10000000000000000,9223372036854775800,9223372036854775800,7.1,7.1,2.0000000000000004,2.0000000000000001,7,7,1000000000000000,10000000000000000,1.2],\"schemaVersion\":1}",
+            "extracted_revision": 10000000000000000,
+            "status": "valid"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"configRevision\":10000000000000000,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.1,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsOverrides\":[],\"schemaVersion\":1}",
+            "extracted_revision": 0,
+            "status": "valid",
+            "ui_document": "{\"configRevision\":10000000000000000,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.1,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsOverrides\":[],\"schemaVersion\":1}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: configRevision 1e16 is the exact integer 10000000000000000, and every number keeps its exact value.",
+          "approved": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"configRevision\":1e16,\"customZones\":[],\"decimalVectors\":[1e16,92233720368547758e2,0.092233720368547758e20,7.1,7.10000000000000000,2.0000000000000004,2.0000000000000001,7.0,7e0,1e15,10000000000000000.0,1.200],\"dnsOverrides\":[],\"schemaVersion\":1}",
+            "extracted_revision": 10000000000000000,
+            "status": "valid",
+            "ui_document": "{\"schemaVersion\":1,\"configRevision\":10000000000000000,\"decimalVectors\":[1e16,92233720368547758e2,0.092233720368547758e20,7.1,7.10000000000000000,2.0000000000000004,2.0000000000000001,7.0,7e0,1e15,10000000000000000.0,1.200],\"customZones\":[],\"dnsOverrides\":[]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.0999999999999996,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 0,
+            "status": "loaded",
+            "ui_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.0999999999999996,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: configRevision 1e16 is the exact integer 10000000000000000, and every number keeps its exact value.",
+          "approved": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":1e16,\"customZones\":[],\"decimalVectors\":[1e16,92233720368547758e2,0.092233720368547758e20,7.1,7.10000000000000000,2.0000000000000004,2.0000000000000001,7.0,7e0,1e15,10000000000000000.0,1.200],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 10000000000000000,
+            "status": "loaded",
+            "ui_document": "{\"configRevision\":10000000000000000,\"decimalVectors\":[1e16,92233720368547758e2,0.092233720368547758e20,7.1,7.10000000000000000,2.0000000000000004,2.0000000000000001,7.0,7e0,1e15,10000000000000000.0,1.200],\"customZones\":[],\"dnsOverrides\":[],\"isEnabled\":false,\"dnssecEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"prefetchEnabled\":true,\"serveExpiredEnabled\":true,\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"dohDispatchMode\":\"staggeredParallel\",\"dnsAnswerRefinementEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"blockDohDotEnabled\":false,\"allowlist\":[]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "note": "Decision 6: configRevision 1e16 is the exact integer 10000000000000000.",
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "revision": 10000000000000000
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": 1,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"configRevision\" : 1,\n  \"customZones\" : [\n\n  ],\n  \"decimalVectors\" : [\n    10000000000000000,\n    9.2233720368547758e+18,\n    9223372036854775800,\n    7.0999999999999996,\n    7.1,\n    2.0000000000000004,\n    2,\n    7,\n    7,\n    1000000000000000,\n    10000000000000000,\n    1.2\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved": {
+            "revision": 10000000000000001,
+            "status": "written"
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"configRevision\" : 10000000000000001,\n  \"customZones\" : [\n\n  ],\n  \"decimalVectors\" : [\n    1e16,\n    92233720368547758e2,\n    0.092233720368547758e20,\n    7.1,\n    7.10000000000000000,\n    2.0000000000000004,\n    2.0000000000000001,\n    7.0,\n    7e0,\n    1e15,\n    10000000000000000.0,\n    1.200\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: configRevision 1e16 is revision 10000000000000000 and every decimal keeps its exact value."
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":1,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.1,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 0,
+            "detail": null,
+            "next_revision": 1,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":1,\"customZones\":[],\"decimalVectors\":[10000000000000000,9.2233720368547758e+18,9223372036854775800,7.0999999999999996,7.1,2.0000000000000004,2,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":10000000000000001,\"customZones\":[],\"decimalVectors\":[10000000000000000,9223372036854775800,9223372036854775800,7.1,7.1,2.0000000000000004,2.0000000000000001,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 10000000000000000,
+            "detail": null,
+            "next_revision": 10000000000000001,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":10000000000000001,\"customZones\":[],\"decimalVectors\":[10000000000000000,9223372036854775800,9223372036854775800,7.1,7.1,2.0000000000000004,2.0000000000000001,7,7,1000000000000000,10000000000000000,1.2],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "note": "Decision 6: configRevision 1e16 is revision 10000000000000000 and every decimal keeps its exact value."
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 1,\n  \"customZones\" : [\n\n  ],\n  \"decimalVectors\" : [\n    10000000000000000,\n    9.2233720368547758e+18,\n    9223372036854775800,\n    7.0999999999999996,\n    7.1,\n    2.0000000000000004,\n    2,\n    7,\n    7,\n    1000000000000000,\n    10000000000000000,\n    1.2\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 10000000000000001,\n  \"customZones\" : [\n\n  ],\n  \"decimalVectors\" : [\n    1e16,\n    92233720368547758e2,\n    0.092233720368547758e20,\n    7.1,\n    7.10000000000000000,\n    2.0000000000000004,\n    2.0000000000000001,\n    7.0,\n    7e0,\n    1e15,\n    10000000000000000.0,\n    1.200\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: configRevision 1e16 is revision 10000000000000000 and every decimal keeps its exact value."
+        }
+      ]
+    }
+  ],
+  "decision6": {
+    "comment": "Decision 6 numbers as unknown-key values. baseline_read_text is what JSONSerialization writes after reading the file (the read run), baseline_xpc_text what the App receives after the XPC hop (the XPC read run), approved_decimal the exact RFC 8259 decimal every 1C reader and writer keeps.",
+    "config_revision": {
+      "input": "1e16",
+      "baseline_extracted_revision": 0,
+      "approved_extracted_revision": 10000000000000000
+    },
+    "vectors": [
+      {
+        "input": "1e16",
+        "baseline_read_text": "10000000000000000",
+        "baseline_xpc_text": "10000000000000000",
+        "approved_decimal": "10000000000000000"
+      },
+      {
+        "input": "92233720368547758e2",
+        "baseline_read_text": "9.2233720368547758e+18",
+        "baseline_xpc_text": "9.2233720368547758e+18",
+        "approved_decimal": "9223372036854775800"
+      },
+      {
+        "input": "0.092233720368547758e20",
+        "baseline_read_text": "9223372036854775800",
+        "baseline_xpc_text": "9223372036854775800",
+        "approved_decimal": "9223372036854775800"
+      },
+      {
+        "input": "7.1",
+        "baseline_read_text": "7.0999999999999996",
+        "baseline_xpc_text": "7.0999999999999996",
+        "approved_decimal": "7.1"
+      },
+      {
+        "input": "7.10000000000000000",
+        "baseline_read_text": "7.1",
+        "baseline_xpc_text": "7.0999999999999996",
+        "approved_decimal": "7.1"
+      },
+      {
+        "input": "2.0000000000000004",
+        "baseline_read_text": "2.0000000000000004",
+        "baseline_xpc_text": "2.0000000000000004",
+        "approved_decimal": "2.0000000000000004"
+      },
+      {
+        "input": "2.0000000000000001",
+        "baseline_read_text": "2",
+        "baseline_xpc_text": "2",
+        "approved_decimal": "2.0000000000000001"
+      },
+      {
+        "input": "7.0",
+        "baseline_read_text": "7",
+        "baseline_xpc_text": "7",
+        "approved_decimal": "7"
+      },
+      {
+        "input": "7e0",
+        "baseline_read_text": "7",
+        "baseline_xpc_text": "7",
+        "approved_decimal": "7"
+      },
+      {
+        "input": "1e15",
+        "baseline_read_text": "1000000000000000",
+        "baseline_xpc_text": "1000000000000000",
+        "approved_decimal": "1000000000000000"
+      },
+      {
+        "input": "10000000000000000.0",
+        "baseline_read_text": "10000000000000000",
+        "baseline_xpc_text": "10000000000000000",
+        "approved_decimal": "10000000000000000"
+      },
+      {
+        "input": "1.200",
+        "baseline_read_text": "1.2",
+        "baseline_xpc_text": "1.2",
+        "approved_decimal": "1.2"
+      }
+    ]
+  }
+}

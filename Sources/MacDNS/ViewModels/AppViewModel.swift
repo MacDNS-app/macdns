@@ -124,8 +124,10 @@ class AppViewModel: ObservableObject {
 
     // MARK: - Services
     private let agentInstaller = AgentInstaller.shared
-    private let extensionManager = ExtensionManager.shared
-    private let filterManager = FilterManager.shared
+    // Lazy so the test-only init never touches the extension singletons.
+    // `init()` reaches both at once through `observeExtensionStatus()`.
+    private lazy var extensionManager = ExtensionManager.shared
+    private lazy var filterManager = FilterManager.shared
     private let appLoginItem = SMAppService.mainApp
 
     // MARK: - Agent & Extension State
@@ -232,15 +234,15 @@ class AppViewModel: ObservableObject {
 
     private nonisolated let serviceWakeupGate = ServiceWakeupGate()
     private nonisolated let licenseStatusWakeupGate = ServiceWakeupGate()
-    private lazy var fullConfigSaveCoordinator = FullConfigSaveCoordinator(
+    private(set) lazy var fullConfigSaveCoordinator = FullConfigSaveCoordinator(
         revision: 0,
         saveToAgent: { config in
             await XPCClient.shared.saveFullConfigAsync(config: config)
         },
-        loadAuthoritative: { [weak self] in
-            switch await XPCClient.shared.getFullConfigAsync() {
-            case .success(let config):
-                return config
+        loadAuthoritativeConfig: { [weak self] in
+            switch await XPCClient.shared.readAuthoritativeConfigAsync() {
+            case .success(let authoritative):
+                return authoritative
             case .failure(.agentNotResponding),
                 .failure(.connectionInterrupted):
                 guard
@@ -249,7 +251,7 @@ class AppViewModel: ObservableObject {
                 else {
                     return nil
                 }
-                return self.loadStateFromFile()
+                return self.readStateFileFallback().authoritative
             case .failure:
                 return nil
             }
@@ -274,7 +276,8 @@ class AppViewModel: ObservableObject {
             )
         },
         applyAuthoritative: { [weak self] config in
-            _ = self?.applyPersistedConfig(config)
+            guard let self else { return false }
+            return self.applyPersistedConfig(config) == nil
         },
         publishOutcome: { [weak self] outcome in
             self?.handleConfigSaveOutcome(outcome)
@@ -491,19 +494,24 @@ class AppViewModel: ObservableObject {
     private var proxyControlBounceAttempts = 0
     private var proxyControlLastBounceAt: Date?
 
-    @Published var customZones: [ForwardZone] = [] {
+    /// Written only by `applyPolicyEdit` and by loading persisted state.
+    @Published private(set) var customZones: [ForwardZone] = [] {
         didSet {
             guard oldValue != customZones else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var dnsOverrides: [DNSOverride] = [] {
+    /// Written only by `applyPolicyEdit` and by loading persisted state.
+    @Published private(set) var dnsOverrides: [DNSOverride] = [] {
         didSet {
             guard oldValue != dnsOverrides else { return }
             saveFullConfigToDaemon()
         }
     }
+
+    /// The configuration core `applyPolicyEdit` asks. Replaced only by tests.
+    private var policyCore: CoreDylib = .shared
 
     @Published var statusMessage: String = "Ready"
     @Published private(set) var cleanupRequiresRestart = false
@@ -641,6 +649,24 @@ class AppViewModel: ObservableObject {
             completeAuthoritativeStartupIfPossible()
         }
     }
+
+    #if DEBUG
+        /// Test seam: no observers and no startup loads, so a test drives the
+        /// persisted-state paths without XPC, the extensions or Sparkle.
+        init(withoutStartupForTesting: Void) {}
+
+        /// The same seam with the saves going to `fullConfigSaveCoordinator`
+        /// and DNS policy edits checked by `policyCore`, so a test can edit a
+        /// loaded configuration without reaching the Agent.
+        init(
+            withoutStartupForTesting: Void,
+            fullConfigSaveCoordinator: FullConfigSaveCoordinator,
+            policyCore: CoreDylib = .shared
+        ) {
+            self.fullConfigSaveCoordinator = fullConfigSaveCoordinator
+            self.policyCore = policyCore
+        }
+    #endif
 
     isolated deinit {
         persistedStateRecoveryCoordinator.cancel()
@@ -1764,7 +1790,7 @@ class AppViewModel: ObservableObject {
         persistedStateAvailability = .loading
         defer { isLoading = false }
 
-        let loadResult = await XPCClient.shared.getFullConfigAsync()
+        let loadResult = await XPCClient.shared.readAuthoritativeConfigAsync()
 
         guard !agentReplacementInProgress else { return .superseded }
         guard persistedStateLoadGeneration == expectedLoadGeneration else {
@@ -1788,12 +1814,13 @@ class AppViewModel: ObservableObject {
         }
 
         switch loadResult {
-        case .success(let config):
+        case .success(let authoritative):
             agentResponding = true
             return applyLoadedPersistedConfig(
-                config,
+                authoritative.displayConfig,
                 agentResponding: true,
-                sourceDescription: "Authoritative state loaded"
+                sourceDescription: "Authoritative state loaded",
+                provenance: authoritative.provenance
             )
 
         case .failure(let error):
@@ -1807,7 +1834,8 @@ class AppViewModel: ObservableObject {
 
             case .useStateFileFallback:
                 agentResponding = false
-                let stateFile = loadPersistedStateFromFile()
+                let fileRead = readStateFileFallback()
+                let stateFile = fileRead.outcome
                 if AgentSetupRequirementPolicy.requiresAgentSetup(
                     stateFile: stateFile,
                     supportDirectoryExists: FileManager.default.fileExists(
@@ -1822,7 +1850,8 @@ class AppViewModel: ObservableObject {
                     return applyLoadedPersistedConfig(
                         config,
                         agentResponding: false,
-                        sourceDescription: "State loaded from file (agent service unavailable)"
+                        sourceDescription: "State loaded from file (agent service unavailable)",
+                        provenance: fileRead.authoritative?.provenance ?? .inMemoryDictionary
                     )
                 case .invalidConfiguration:
                     persistedStateAvailability = .invalidConfiguration
@@ -1844,17 +1873,23 @@ class AppViewModel: ObservableObject {
         }
     }
 
-    private func applyLoadedPersistedConfig(
+    func applyLoadedPersistedConfig(
         _ config: [String: Any],
         agentResponding: Bool,
-        sourceDescription: String
+        sourceDescription: String,
+        provenance: AuthoritativeConfig.Provenance = .inMemoryDictionary
     ) -> PersistedStateLoadOutcome {
-        guard applyPersistedConfig(config) else {
+        switch applyPersistedConfig(config) {
+        case nil:
+            break
+        case .rejected:
             persistedStateAvailability = .invalidConfiguration
             return .invalidConfiguration
+        case .unavailable:
+            return markPersistedStateUnavailable(.stateReadFailure)
         }
 
-        fullConfigSaveCoordinator.adopt(loaded: config)
+        fullConfigSaveCoordinator.adopt(loaded: config, provenance: provenance)
         persistedStateAvailability = .loaded
         self.agentResponding = agentResponding
         logger.info("\(sourceDescription, privacy: .public)")
@@ -2018,22 +2053,26 @@ class AppViewModel: ObservableObject {
         }
     }
 
-    private func applyPersistedConfig(_ config: [String: Any]) -> Bool {
-        guard
-            let validated = DNSPolicyStructuralPolicy.validateAndNormalize(
-                config
-            )
-        else {
-            logger.error(
-                "Persisted state rejected: malformed customZones or dnsOverrides"
-            )
-            return false
+    /// The structural failure that kept `config` from being applied, or nil.
+    private func applyPersistedConfig(_ config: [String: Any]) -> DNSPolicyStructuralFailure? {
+        let validated: ValidatedDNSPolicyConfig
+        switch DNSPolicyStructuralPolicy.validate(config) {
+        case .success(let result):
+            validated = result
+        case .failure(let failure):
+            switch failure {
+            case .rejected:
+                logger.error("Persisted state rejected: malformed customZones or dnsOverrides")
+            case .unavailable(let reason):
+                logger.error("Persisted state not validated: \(reason, privacy: .public)")
+            }
+            return failure
         }
 
         isApplyingPersistedState = true
         defer { isApplyingPersistedState = false }
         applyConfig(validated.normalizedConfig, dnsPolicy: validated)
-        return true
+        return nil
     }
 
     private func applyConfig(
@@ -2120,7 +2159,8 @@ class AppViewModel: ObservableObject {
         }
     }
 
-    /// Fallback when the agent is unavailable.
+    /// Fallback when the agent is unavailable. A refusal is logged once, by
+    /// `RevisionAwareConfigFileStore` or `ConfigOp`, where its cause is known.
     private func saveStateToFile(
         _ config: [String: Any],
         expectedRevision: ConfigRevision
@@ -2132,8 +2172,6 @@ class AppViewModel: ObservableObject {
         )
         if persistedRevision != nil {
             logger.info("State saved to file (fallback)")
-        } else {
-            logger.warning("Fallback state save rejected")
         }
         return persistedRevision
     }
@@ -3811,8 +3849,8 @@ class AppViewModel: ObservableObject {
     /// Saves blocklist settings to `state.json` (fallback when the agent is not
     /// responding). The write is the same revision-guarded compare-and-swap the
     /// rest of the configuration uses, so a stale App loses instead of
-    /// overwriting a newer document. The derived `blocklist_settings.json`
-    /// projection stays agent-owned and is re-emitted when the agent returns.
+    /// overwriting a newer document. The Agent and the Rust scheduler read the
+    /// same `blocklist` fragment when the Agent returns.
     private func saveBlocklistSettingsToFile() {
         let snapshot = BlocklistSettingsTransactionPolicy.config(
             buildFullConfigSnapshot(),
@@ -3824,7 +3862,6 @@ class AppViewModel: ObservableObject {
                 expectedRevision: fullConfigSaveCoordinator.revision
             )
         else {
-            logger.error("Fallback blocklist save rejected; reloading settings")
             loadBlocklistSettings()
             return
         }
@@ -3945,21 +3982,43 @@ class AppViewModel: ObservableObject {
         queryHistoryClear.dismissFailure()
     }
 
+    // MARK: - DNS Policy Edits
+
+    /// The only way an edit changes `customZones` or `dnsOverrides`. The
+    /// complete proposed lists (`nil` keeps the current one) must pass the
+    /// semantic gate the save runs, or nothing changes: an edit the save
+    /// refuses would otherwise show as done and then be lost. Returns nil when
+    /// the edit is applied, or the gate's reason, which is also the reason
+    /// when the configuration core cannot run.
+    ///
+    /// The editors' own checks run first and give field-specific messages.
+    /// This is the final check, so a mutation site no editor check covers
+    /// cannot reach the save. Loading persisted state does not come here.
+    @discardableResult
+    func applyPolicyEdit(zones: [ForwardZone]? = nil, overrides: [DNSOverride]? = nil) -> String? {
+        let zones = zones ?? customZones
+        let overrides = overrides ?? dnsOverrides
+        guard zones != customZones || overrides != dnsOverrides else { return nil }
+        if let failure = DNSPolicySemanticPolicy.failure(zones: zones, overrides: overrides, dylib: policyCore) {
+            logger.debug("DNS policy edit refused: \(failure.reason, privacy: .public)")
+            return failure.reason
+        }
+        customZones = zones
+        dnsOverrides = overrides
+        return nil
+    }
+
     // MARK: - Local Record Shortcuts
 
     @discardableResult
     func blockWithLocalRecords(host: String) -> Bool {
         guard let blocked = LocalRecordShortcut.blocking(host, in: dnsOverrides) else { return false }
-        return ConfigurationMutationBoundary.performIfAllowed(availability: persistedStateAvailability) {
-            dnsOverrides = blocked
-        }
+        return applyPolicyEditIfAllowed(overrides: blocked)
     }
 
     @discardableResult
     func unblockLocalRecords(host: String) -> Bool {
-        ConfigurationMutationBoundary.performIfAllowed(availability: persistedStateAvailability) {
-            dnsOverrides = LocalRecordShortcut.unblocking(host, in: dnsOverrides)
-        }
+        applyPolicyEditIfAllowed(overrides: LocalRecordShortcut.unblocking(host, in: dnsOverrides))
     }
 
     @discardableResult
@@ -3967,9 +4026,16 @@ class AppViewModel: ObservableObject {
         guard let added = LocalRecordShortcut.adding(host: host, qtype: qtype, value: value, to: dnsOverrides) else {
             return false
         }
-        return ConfigurationMutationBoundary.performIfAllowed(availability: persistedStateAvailability) {
-            dnsOverrides = added
+        return applyPolicyEditIfAllowed(overrides: added)
+    }
+
+    /// True only when the configuration may change and the edit was applied.
+    private func applyPolicyEditIfAllowed(overrides: [DNSOverride]) -> Bool {
+        var applied = false
+        ConfigurationMutationBoundary.performIfAllowed(availability: persistedStateAvailability) {
+            applied = applyPolicyEdit(overrides: overrides) == nil
         }
+        return applied
     }
 
     // MARK: - Allowlist Management
@@ -4227,49 +4293,29 @@ class AppViewModel: ObservableObject {
     }
 
     /// Reads state.json directly when the agent service cannot execute.
-    private func loadPersistedStateFromFile() -> PersistedStateFileLoadOutcome {
-        switch StateFileLock.load(stateFile: PathResolver.stateFile) {
-        case .missing:
-            return .missing
-        case .valid(let config):
-            guard
-                let validated = DNSPolicyStructuralPolicy.validateAndNormalize(config)
-            else {
-                logger.error(
-                    "Failed to read state file: malformed customZones or dnsOverrides"
-                )
-                return .invalidConfiguration
-            }
-            return .valid(validated.normalizedConfig)
-        case .invalid(let reason):
-            logger.error("Failed to read state file: \(reason, privacy: .public)")
-            return .invalidConfiguration
-        case .ioFailure(let reason):
-            logger.error("Failed to read state file: \(reason, privacy: .public)")
-            return .ioFailure
-        }
+    private func readStateFileFallback() -> StateFileFallbackRead {
+        StateFileFallbackRead.read(
+            stateFile: PathResolver.stateFile,
+            dbBasePath: PathResolver.blocklistsDir.path
+        )
     }
 
+    /// The configuration in `state.json`, without the Agent-owned blocklist
+    /// settings, which reach the App over their own XPC calls.
     private func loadStateFromFile() -> [String: Any]? {
-        guard case .valid(let config) = loadPersistedStateFromFile() else {
+        guard case .valid(let config) = readStateFileFallback().outcome else {
             return nil
         }
-        // Blocklist settings are agent-owned and reach the App over their own
-        // XPC calls, so they stay out of the payload compared against the
-        // authoritative document.
-        return BlocklistSettingsTransactionPolicy.configWithoutSettings(config)
+        return config
     }
 
     /// Reads blocklist settings from `state.json` (fallback when the agent is
     /// not responding).
     private func loadBlocklistSettingsFromFile() -> BlocklistSettings? {
-        guard case .valid(let config) = loadPersistedStateFromFile() else {
+        guard case .valid(let document) = readStateFileFallback() else {
             return nil
         }
-        switch BlocklistSettingsTransactionPolicy.persisted(
-            in: config,
-            dbBasePath: PathResolver.blocklistsDir.path
-        ) {
+        switch document.blocklistSettings {
         case .valid(let settings):
             return settings
         case .missing:

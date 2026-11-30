@@ -1,0 +1,987 @@
+{
+  "comment": [
+    "Swift: DomainValidator.validateOverrideValue(_:forType:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_validate_override_value",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "A empty",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": ""
+      },
+      "baseline": {
+        "error": "Value cannot be empty"
+      }
+    },
+    {
+      "name": "A ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "192.0.2.1"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "A leading zero octet",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "A short form",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "120.0.2"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "A ipv6 for A",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "2001:db8::1"
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)"
+      }
+    },
+    {
+      "name": "AAAA ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "AAAA",
+        "value": "2001:db8::1"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "AAAA zone id",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "AAAA",
+        "value": "fe80::1%en0"
+      },
+      "baseline": {
+        "error": "IPv6 zone IDs (%interface) not allowed for DNS"
+      }
+    },
+    {
+      "name": "AAAA ipv4 for AAAA",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "AAAA",
+        "value": "192.0.2.1"
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "CNAME ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "target.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME trailing dot",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "target.example."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME fullwidth A target",
+      "note": "Decision 5(a): the fullwidth target folds onto a.example as the resolver folds it.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "Ａ.example"
+      },
+      "baseline": {
+        "error": "target label Ａ cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME underscore",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "_sip.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME leading hyphen",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "-x.example"
+      },
+      "baseline": {
+        "error": "target label -x has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME empty label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a..example"
+      },
+      "baseline": {
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "NS ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "NS",
+        "value": "ns1.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "PTR ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "PTR",
+        "value": "host.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "PTR space",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "PTR",
+        "value": "bad host"
+      },
+      "baseline": {
+        "error": "target label bad host has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "MX priority and host",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "10 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX host only",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority too big",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "70000 mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX negative priority",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "-1 mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX priority -0",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "-0 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority -00",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "-00 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority +0",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "+0 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority 00010",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "00010 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority +65535",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "+65535 mail.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX priority +-0",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "+-0 mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX priority +",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "+ mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX priority Arabic-Indic digits",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "\u0661\u0660 mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX priority fullwidth digits",
+      "note": "Swift Int(_:) in 0...65535 read this priority at 028bb11f",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "\uff11\uff10 mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX two spaces",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "10  mail.example"
+      },
+      "baseline": {
+        "error": "target label  mail has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "MX tab separator",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "10\tmail.example"
+      },
+      "baseline": {
+        "error": "target label 10\tmail has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "MX three tokens",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "a b c"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "MX non numeric priority",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "x mail.example"
+      },
+      "baseline": {
+        "error": "MX priority must be 0-65535"
+      }
+    },
+    {
+      "name": "TXT ok",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "hello world"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "TXT quotes",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "say \"hi\""
+      },
+      "baseline": {
+        "error": "TXT value cannot contain quotes"
+      }
+    },
+    {
+      "name": "TXT backslash",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "back\\slash"
+      },
+      "baseline": {
+        "error": "TXT value cannot contain backslashes"
+      }
+    },
+    {
+      "name": "TXT newline",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "line\nbreak"
+      },
+      "baseline": {
+        "error": "TXT value cannot contain newlines"
+      }
+    },
+    {
+      "name": "TXT carriage return",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "cr\rhere"
+      },
+      "baseline": {
+        "error": "TXT value cannot contain carriage returns"
+      }
+    },
+    {
+      "name": "TXT 255 bytes",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "TXT 256 bytes",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "baseline": {
+        "error": "TXT value too long (max 255 UTF-8 bytes)"
+      }
+    },
+    {
+      "name": "TXT 256 bytes multibyte",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+      },
+      "baseline": {
+        "error": "TXT value too long (max 255 UTF-8 bytes)"
+      }
+    },
+    {
+      "name": "TXT whitespace kept",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "TXT",
+        "value": "  spaced  "
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "SRV srv",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "SRV",
+        "value": "10 5 5060 sip.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CAA caa",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CAA",
+        "value": "0 issue \"letsencrypt.org\""
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "BOGUS unknown qtype",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "BOGUS",
+        "value": "x"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "A leading zero first octet",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "010.0.0.1"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "AAAA leading zero in an ipv4-mapped tail",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "AAAA",
+        "value": "::ffff:01.2.3.4"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "CNAME kelvin sign target",
+      "note": "Decision 5(a): U+212A as an RDATA target folds onto k.example.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "K.example"
+      },
+      "baseline": {
+        "error": "target label K cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME ligature target",
+      "note": "RDATA targets follow the resolver: hickory maps the ligature through UTS-46.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "ﬁ.example"
+      },
+      "baseline": {
+        "error": "target label ﬁ cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME underscore non-ascii target",
+      "note": "RDATA targets follow the resolver: hickory refuses a non-ASCII label that starts with _.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "_é.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label _é cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "CNAME non-ascii label with backslash",
+      "note": "RDATA targets follow the resolver: a non-ASCII label holding \\ is refused.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "é\\.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label é\\ cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "CNAME escaped dot next to a Unicode label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "host\\.east.café.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME Unicode label before an escaped dot",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "café.host\\.east"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME decimal escape next to a Unicode label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "host\\065.café"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped final dot",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "ns\\."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped final dot after a label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a.ns\\."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped dot alone",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME two escaped dots",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\.\\."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped decimal with root dot",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\065.example."
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped dot in an underscore label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "_srv\\.x.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME trailing backslash",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME truncated octal escape",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\06"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME trailing backslash after a Unicode label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "café.a\\"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped dot then root then empty label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "ns\\.."
+      },
+      "baseline": {
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "CNAME escaped dot before an empty label",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\..b"
+      },
+      "baseline": {
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "CNAME escaped backslash",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\\\.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME octal escape decoding to ampersand",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\046b.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME non-octal digit escape",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\097.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME escape decoding to NUL",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a\\000.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME escape inside a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "café\\065.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label café\\065 cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "CNAME escaped leading hyphen next to a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\-a.café"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "CNAME ideographic full stop next to an escape",
+      "note": "RDATA targets follow the resolver: a non-ASCII label separator is refused, as for owners.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "a。b.\\."
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label a。b contains a non-ASCII label separator"
+      }
+    },
+    {
+      "name": "CNAME escape next to a kelvin sign",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "\\065.K"
+      },
+      "baseline": {
+        "error": "target label K cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME escaped dot before a Unicode letter in one label",
+      "note": "RDATA targets follow the resolver: an escaped dot does not end a DNS label, so the non-ASCII label holding \\ is the text between unescaped dots.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "host\\.café.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label host\\.café cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "CNAME escaped dot after a Unicode letter in one label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags. A non-ASCII label holding \\ is refused.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "café\\.host.example"
+      },
+      "baseline": {
+        "error": null
+      },
+      "approved": {
+        "error": "target label café\\ cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "A value \"192.0.2.1\\u200b\"",
+      "note": "Darwin whitespace around an address, U+200B included, is refused.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "A",
+        "value": "192.0.2.1​"
+      },
+      "baseline": {
+        "error": "Invalid IPv4 address"
+      }
+    },
+    {
+      "name": "AAAA value \"\\u200b2001:db8::1\"",
+      "note": "Darwin whitespace around an address, U+200B included, is refused.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "AAAA",
+        "value": "​2001:db8::1"
+      },
+      "baseline": {
+        "error": "Invalid IPv6 address"
+      }
+    },
+    {
+      "name": "CNAME value \"target.example\\u200b\"",
+      "note": "Override values keep their whitespace in the save gate. The App and the save gate agree on this value.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "target.example​"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "CNAME value \"\\u200btarget.example\"",
+      "note": "Override values keep their whitespace in the save gate. The App and the save gate agree on this value.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "CNAME",
+        "value": "​target.example"
+      },
+      "baseline": {
+        "error": null
+      }
+    },
+    {
+      "name": "MX value \"10 mail.example\\u200b\"",
+      "note": "Override values keep their whitespace in the save gate. The App and the save gate agree on this value.",
+      "meta": {
+        "op": "ui_validate_override_value",
+        "qtype": "MX",
+        "value": "10 mail.example​"
+      },
+      "baseline": {
+        "error": null
+      }
+    }
+  ]
+}

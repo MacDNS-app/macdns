@@ -1,0 +1,201 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v1-serde-private-key",
+  "note": "The key serde_json uses internally for arbitrary precision numbers, as ordinary data at the top level and inside an entry. It must stay an object holding a string.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":2,\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"$serde_json::private::Number\":\"x\"}]}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"configRevision\":2,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"configRevision\":2,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsOverrides\":[],\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid",
+            "ui_document": "{\"configRevision\":2,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsOverrides\":[],\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"schemaVersion\":1}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 2,
+            "status": "loaded",
+            "ui_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 2
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": 3,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"isEnabled\" : false,\n  \"opaque\" : {\n    \"$serde_json::private::Number\" : \"1\"\n  },\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":3,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 2,
+            "detail": null,
+            "next_revision": 3,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":3,\"customZones\":[{\"$serde_json::private::Number\":\"x\",\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"opaque\":{\"$serde_json::private::Number\":\"1\"},\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"opaque\" : {\n    \"$serde_json::private::Number\" : \"1\"\n  },\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

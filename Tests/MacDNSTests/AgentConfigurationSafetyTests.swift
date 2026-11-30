@@ -20,7 +20,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertFalse(result)
         XCTAssertEqual(environment.manager.getSettings(), environment.settings(BlocklistTestSettings.disabled))
-        XCTAssertEqual(try environment.projectedSettings(), environment.settings(BlocklistTestSettings.disabled))
+        XCTAssertEqual(try environment.persistedSettings(), environment.settings(BlocklistTestSettings.disabled))
     }
 
     func testStaleBlocklistRollbackDoesNotOverwriteNewerSettings() throws {
@@ -36,7 +36,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertFalse(rolledBack)
         XCTAssertEqual(environment.manager.getSettings(), newerSettings)
-        XCTAssertEqual(try environment.projectedSettings(), newerSettings)
+        XCTAssertEqual(try environment.persistedSettings(), newerSettings)
     }
 
     func testConfigureFailureRollbackDoesNotOverwriteNewerSettings() throws {
@@ -57,7 +57,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertFalse(result)
         XCTAssertEqual(environment.manager.getSettings(), newerSettings)
-        XCTAssertEqual(try environment.projectedSettings(), newerSettings)
+        XCTAssertEqual(try environment.persistedSettings(), newerSettings)
     }
 
     func testReloadFailureRollsBackBlocklistSettings() throws {
@@ -77,7 +77,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertFalse(result)
         XCTAssertEqual(environment.manager.getSettings(), oldSettings)
-        XCTAssertEqual(try environment.projectedSettings(), oldSettings)
+        XCTAssertEqual(try environment.persistedSettings(), oldSettings)
     }
 
     func testReloadFailureRollbackDoesNotOverwriteNewerSettings() throws {
@@ -101,7 +101,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertFalse(result)
         XCTAssertEqual(environment.manager.getSettings(), newerSettings)
-        XCTAssertEqual(try environment.projectedSettings(), newerSettings)
+        XCTAssertEqual(try environment.persistedSettings(), newerSettings)
     }
 
     func testBlocklistSettingsDiskWriteFailureDoesNotConfigureResolver() throws {
@@ -124,34 +124,6 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: environment.projectionFile.path))
     }
 
-    /// The projection is derived state: when it cannot be emitted the whole
-    /// transaction is refused and `state.json` keeps the last value the running
-    /// resolver was configured from.
-    func testUnwritableProjectionKeepsTheLastValidRuntimeState() throws {
-        let resolver = CountingBlocklistResolver()
-        let environment = try blocklistEnvironment(
-            resolver: resolver,
-            initialSettings: BlocklistTestSettings.ads
-        )
-        let persistedSettings = environment.settings(BlocklistTestSettings.ads)
-        let persistedRevision = try XCTUnwrap(environment.persistedRevision())
-        try FileManager.default.removeItem(at: environment.projectionFile)
-        try FileManager.default.createDirectory(
-            at: environment.projectionFile,
-            withIntermediateDirectories: false
-        )
-
-        let result = waitForBlocklistUpdate(
-            manager: environment.manager,
-            settings: environment.settings(BlocklistTestSettings.malware)
-        )
-
-        XCTAssertFalse(result)
-        XCTAssertEqual(environment.manager.getSettings(), persistedSettings)
-        XCTAssertEqual(environment.persistedRevision(), persistedRevision)
-        XCTAssertEqual(resolver.configureCallCount, 0)
-    }
-
     func testBlocklistRollbackIgnoresLastUpdatedWhenConfigurationStillMatches() throws {
         var refreshedSettings = BlocklistTestSettings.ads
         refreshedSettings.lastUpdated = Date(timeIntervalSince1970: 1_234)
@@ -166,7 +138,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
 
         XCTAssertTrue(rolledBack)
         XCTAssertEqual(environment.manager.getSettings(), oldSettings)
-        XCTAssertEqual(try environment.projectedSettings(), oldSettings)
+        XCTAssertEqual(try environment.persistedSettings(), oldSettings)
     }
 
     func testCompleteRollbackNeitherStopsNorBypasses() {
@@ -370,8 +342,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(harness.historySettings, AcceptedFullConfigTransactionHarness.pendingHistory)
     }
 
-    /// Turning history off while protection is off must delete the database
-    /// at once, not at the next start.
+    /// History settings apply while protection is off, not at the next start.
     func testHistorySettingsApplyWhileTheResolverIsStopped() {
         let harness = AcceptedFullConfigTransactionHarness(failure: nil, resolverRunning: false)
 
@@ -382,8 +353,8 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(harness.historySettings, AcceptedFullConfigTransactionHarness.pendingHistory)
     }
 
-    /// Turning history off deletes the database, which no rollback can bring
-    /// back, so a step that can still fail must never run after it.
+    /// The rollback does not reapply the previous history settings, so a step
+    /// that can still fail must never run after they apply.
     func testFailingEarlierStepLeavesHistoryUntouched() {
         let failures: [AcceptedFullConfigTransactionHarness.Failure] = [
             .options, .allowlist, .zonesAndOverrides, .blocklist, .backendBounce,
@@ -426,6 +397,24 @@ final class AgentConfigurationSafetyTests: XCTestCase {
         XCTAssertEqual(harness.rollbackCallCount, 0)
         XCTAssertEqual(harness.commitCallCount, 0)
         XCTAssertNil(harness.rollbackConfig)
+        XCTAssertEqual(harness.persistedDomain, "old.example")
+    }
+
+    func testUnavailablePolicySnapshotRefusesBeforeAnyWrite() {
+        let harness = AcceptedFullConfigTransactionHarness(failure: .policySnapshotUnavailable)
+
+        let response = performFullConfigTransaction(using: harness)
+
+        XCTAssertEqual(response.status, .rejected)
+        XCTAssertEqual(response.authoritativeRevision, 4)
+        XCTAssertEqual(response.rejectionReason, .persistenceFailure)
+        XCTAssertEqual(harness.policySnapshotCallCount, 1)
+        XCTAssertEqual(harness.fileWriteCallCount, 0)
+        XCTAssertEqual(harness.optionsCallCount, 0)
+        XCTAssertEqual(harness.allowlistCallCount, 0)
+        XCTAssertEqual(harness.zonesAndOverridesCallCount, 0)
+        XCTAssertEqual(harness.rollbackCallCount, 0)
+        XCTAssertEqual(harness.commitCallCount, 0)
         XCTAssertEqual(harness.persistedDomain, "old.example")
     }
 
@@ -562,6 +551,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
             oldConfig: oldConfig ?? harness.oldConfig,
             fullConfig: fullConfig ?? harness.pendingConfig,
             prepareAccepted: harness.prepareAccepted,
+            buildPolicySnapshot: harness.buildPolicySnapshot,
             writeFile: harness.writeFile,
             syncAllowlist: harness.syncAllowlist,
             applyZonesAndOverrides: harness.applyZonesAndOverrides,
@@ -574,6 +564,7 @@ final class AgentConfigurationSafetyTests: XCTestCase {
     ) {
         XCTAssertEqual(harness.prepareCallCount, 0)
         XCTAssertEqual(harness.optionsCallCount, 0)
+        XCTAssertEqual(harness.policySnapshotCallCount, 0)
         XCTAssertEqual(harness.fileWriteCallCount, 0)
         XCTAssertEqual(harness.allowlistCallCount, 0)
         XCTAssertEqual(harness.zonesAndOverridesCallCount, 0)
@@ -965,11 +956,19 @@ private struct BlocklistTestEnvironment {
         return settings
     }
 
-    func projectedSettings() throws -> BlocklistSettings {
-        try JSONCoding.decoder.decode(
-            BlocklistSettings.self,
-            from: Data(contentsOf: projectionFile)
-        )
+    /// The settings `state.json` holds, read with this test's directory.
+    func persistedSettings() throws -> BlocklistSettings {
+        guard case .valid(let config) = StateFileLock.load(stateFile: stateFile),
+            case .valid(let settings) = BlocklistSettingsTransactionPolicy.persisted(
+                in: config,
+                dbBasePath: blocklistsDir
+            )
+        else {
+            throw NSError(
+                domain: "AgentConfigurationSafetyTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "state.json holds no valid blocklist settings"])
+        }
+        return settings
     }
 
     func persistedRevision() -> ConfigRevision? {
@@ -1070,6 +1069,7 @@ private final class CountingBlocklistResolver: BlocklistResolverBackend {
 
 private final class AcceptedFullConfigTransactionHarness {
     enum Failure {
+        case policySnapshotUnavailable
         case fileWrite
         case options
         case allowlist
@@ -1109,6 +1109,7 @@ private final class AcceptedFullConfigTransactionHarness {
     private(set) var rollbackConfig: [String: Any]?
     private(set) var prepareCallCount = 0
     private(set) var optionsCallCount = 0
+    private(set) var policySnapshotCallCount = 0
     private(set) var fileWriteCallCount = 0
     private(set) var allowlistCallCount = 0
     private(set) var zonesAndOverridesCallCount = 0
@@ -1174,6 +1175,16 @@ private final class AcceptedFullConfigTransactionHarness {
         return .applied
     }
 
+    /// The policy collections as JSON, standing in for the core's snapshot.
+    func buildPolicySnapshot(_ config: [String: Any]) -> Result<Data, DNSPolicyStructuralFailure> {
+        policySnapshotCallCount += 1
+        guard failure != .policySnapshotUnavailable else {
+            return .failure(.unavailable(reason: "core gave no answer"))
+        }
+        let policy = ["customZones": config["customZones"] ?? [], "dnsOverrides": config["dnsOverrides"] ?? []]
+        return .success(try! JSONSerialization.data(withJSONObject: policy))
+    }
+
     func writeFile(_ config: [String: Any]) throws {
         fileWriteCallCount += 1
         if failure == .fileWrite {
@@ -1191,12 +1202,13 @@ private final class AcceptedFullConfigTransactionHarness {
         return true
     }
 
-    func applyZonesAndOverrides(_ config: [String: Any]) -> Bool {
+    func applyZonesAndOverrides(_ snapshot: Data) -> Bool {
         zonesAndOverridesCallCount += 1
         steps.append("zones")
         guard failure != .zonesAndOverrides else { return false }
-        zoneDomain = Self.zoneDomain(from: config)
-        overrideValue = Self.overrideValue(from: config)
+        let policy = (try? JSONSerialization.jsonObject(with: snapshot)) as? [String: Any] ?? [:]
+        zoneDomain = Self.zoneDomain(from: policy)
+        overrideValue = Self.overrideValue(from: policy)
         return true
     }
 
@@ -1234,15 +1246,17 @@ private final class AcceptedFullConfigTransactionHarness {
         steps.append("commit")
     }
 
-    func rollback(_ config: [String: Any]) -> Bool {
+    /// Restores the policy only from `previousPolicy`, as the Agent does.
+    func rollback(_ config: [String: Any], previousPolicy: Data?) -> Bool {
         rollbackCallCount += 1
         steps.append("rollback")
         rollbackConfig = config
         persistedConfig = config
         persistedDomain = config["persistedDomain"] as? String ?? ""
         allowlistDomain = Self.allowlistDomain(from: config)
-        zoneDomain = Self.zoneDomain(from: config)
-        overrideValue = Self.overrideValue(from: config)
+        let policy = previousPolicy.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        zoneDomain = Self.zoneDomain(from: policy)
+        overrideValue = Self.overrideValue(from: policy)
         dnssecEnabled = config["dnssecEnabled"] as? Bool ?? false
         blocklistState = .old
         return true

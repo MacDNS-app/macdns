@@ -1,8 +1,8 @@
 # J21, Rust side: the two halves of the FFI contract that live in the crate.
 #
-#   1. every `#[no_mangle] extern "C"` export catches panics and returns an
-#      appropriate sentinel (`0` / `-1` for integers, NULL for pointers, nothing
-#      for `void`)
+#   1. every `#[no_mangle]` / `#[unsafe(no_mangle)]` `extern "C"` export catches
+#      panics and returns an appropriate sentinel (`0` / `-1` for integers, NULL
+#      for pointers, nothing for `void`)
 #   2. every `CString::into_raw` hand-off is owned by a pointer-returning export
 #      that names its matching `dns_*_free_*` reclaimer, and only that reclaimer
 #      calls `CString::from_raw`
@@ -59,6 +59,10 @@ BEGIN {
     n_void = 0
     n_int = 0
     n_ptr = 0
+    attr_depth = 0
+    attr_bc = 0
+    attr_buf = ""
+    attr_line = 0
 }
 
 function viol(file, lineno, msg) {
@@ -359,11 +363,27 @@ function analyze(file, lineno, name, ret, raw, blank, tally,
     }
 }
 
+# Recognizes `#[no_mangle]`, Rust 2024 `#[unsafe(no_mangle)]`, and `cfg_attr`
+# forms wrapping either one, after comments and string literals are removed.
+function is_no_mangle_attr(inner,   s) {
+    s = inner
+    gsub(/[ \t\r]+/, " ", s)
+    s = il_trim(s)
+    if (s == "no_mangle") return 1
+    if (s ~ /^unsafe[ ]*[(][ ]*no_mangle([ ]*,)?[ ]*[)]$/) return 1
+    if (s ~ /^cfg_attr[ ]*[(].*,[ ]*(no_mangle|unsafe[ ]*[(][ ]*no_mangle([ ]*,)?[ ]*[)])[ ]*[,)]/) return 1
+    return 0
+}
+
 FNR == 1 {
     state = "IDLE"
     is_helper = 0
     doc = ""
     cfgtest_pending = 0
+    attr_depth = 0
+    attr_bc = 0
+    attr_buf = ""
+    attr_line = 0
 }
 
 # Ownership hand-offs are buffered with their line, then matched against the
@@ -397,52 +417,136 @@ FNR == 1 {
 }
 
 {
-    if (state == "IDLE") {
-        if ($0 ~ /^[ \t]*\/\/\//) {
-            doc = doc " " $0
-            next
-        }
-        if ($0 ~ /^[ \t]*#\[no_mangle\]/) {
-            state = "SIG"
-            sig = ""
-            sig_line = FNR
-            is_helper = 0
-            exp_doc = doc
-            doc = ""
-            next
-        }
-        # Attributes between the doc block and `#[no_mangle]` keep the block.
-        if (!($0 ~ /^[ \t]*#\[/)) doc = ""
-        # The int-sentinel helper every `catch_ffi_panic` caller depends on. Not
-        # an export, so it is validated but never counted in the inventory.
-        if ($0 ~ /(^|[^A-Za-z0-9_])fn[ ]+catch_ffi_panic[ ]*[(]/) {
-            state = "SIG"
-            sig = ""
-            sig_line = FNR
-            is_helper = 1
-            helper_seen = 1
-        } else {
-            next
-        }
+    if (state == "IDLE" && attr_depth == 0 && $0 ~ /^[ \t]*\/\/\//) {
+        doc = doc " " $0
+        next
+    }
+    if (state == "SIG" && attr_depth == 0 && il_trim(sig) == "" && $0 ~ /^[ \t]*\/\/\//) {
+        exp_doc = exp_doc " " $0
+        next
     }
 
-    il_guard_raw($0, FILENAME, FNR)
+    if (state != "IDLE") il_guard_raw($0, FILENAME, FNR)
     code = il_decomment($0)
     counted = il_blank_strings(code)
 
-    if (state == "SIG") {
-        o = index(counted, "{")
+    if (state == "IDLE" || state == "SIG") {
+        rem_code = code
+        rem_counted = counted
+        saw_attr = 0
+
+        # Consume in-progress or leading outer attributes (`#[...]`) across
+        # lines so `#[no_mangle]` and Rust 2024 `#[unsafe(no_mangle)]` match
+        # regardless of whitespace or line breaks, while attributes placed
+        # before or after the export marker keep doc comments intact and never
+        # confuse signature parsing.
+        while (1) {
+            if (attr_depth > 0) {
+                saw_attr = 1
+                n = length(rem_counted)
+                close_pos = 0
+                for (i = 1; i <= n; i++) {
+                    c = substr(rem_counted, i, 1)
+                    nextc = (i < n) ? substr(rem_counted, i + 1, 1) : ""
+                    if (attr_bc > 0) {
+                        if (c == "/" && nextc == "*") {
+                            attr_bc++
+                            i++
+                        } else if (c == "*" && nextc == "/") {
+                            attr_bc--
+                            i++
+                        }
+                        continue
+                    }
+                    if (c == "/" && nextc == "*") {
+                        attr_bc = 1
+                        attr_buf = attr_buf " "
+                        i++
+                        continue
+                    }
+                    if (c == "[") {
+                        attr_depth++
+                        attr_buf = attr_buf c
+                    } else if (c == "]") {
+                        attr_depth--
+                        if (attr_depth == 0) {
+                            close_pos = i
+                            break
+                        }
+                        attr_buf = attr_buf c
+                    } else {
+                        attr_buf = attr_buf c
+                    }
+                }
+                if (close_pos == 0) {
+                    attr_buf = attr_buf " "
+                    next
+                }
+                rem_code = substr(rem_code, close_pos + 1)
+                rem_counted = substr(rem_counted, close_pos + 1)
+                if (state == "IDLE" && is_no_mangle_attr(attr_buf)) {
+                    state = "SIG"
+                    sig = ""
+                    sig_line = attr_line
+                    is_helper = 0
+                    exp_doc = doc
+                    doc = ""
+                }
+                attr_buf = ""
+                attr_line = 0
+                attr_bc = 0
+                continue
+            }
+
+            if (match(rem_counted, /^[ \t]+/)) {
+                rem_code = substr(rem_code, RLENGTH + 1)
+                rem_counted = substr(rem_counted, RLENGTH + 1)
+            }
+            if (rem_counted == "") {
+                if (state == "IDLE" && !saw_attr) doc = ""
+                next
+            }
+            if ((state == "IDLE" || il_trim(sig) == "") && match(rem_counted, /^#[ \t]*\[/)) {
+                saw_attr = 1
+                attr_depth = 1
+                attr_bc = 0
+                attr_buf = ""
+                attr_line = FNR
+                rem_code = substr(rem_code, RLENGTH + 1)
+                rem_counted = substr(rem_counted, RLENGTH + 1)
+                continue
+            }
+            break
+        }
+
+        if (state == "IDLE") {
+            doc = ""
+            # The int-sentinel helper every `catch_ffi_panic` caller depends on. Not
+            # an export, so it is validated but never counted in the inventory.
+            if (rem_counted ~ /(^|[^A-Za-z0-9_])fn[ ]+catch_ffi_panic[ ]*[(]/) {
+                state = "SIG"
+                sig = ""
+                sig_line = FNR
+                is_helper = 1
+                helper_seen = 1
+            } else {
+                next
+            }
+        }
+
+        il_guard_raw($0, FILENAME, FNR)
+        o = index(rem_counted, "{")
         if (o == 0) {
-            sig = sig " " code
+            sig = sig " " rem_code
             next
         }
-        parse_sig(sig " " substr(code, 1, o - 1) " {")
+        parse_sig(sig " " substr(rem_code, 1, o - 1) " {")
         exp_name = G_name
         exp_ret = G_ret
         exp_file = FILENAME
         exp_line = sig_line
-        body_raw = substr(code, o)
-        body_blank = substr(counted, o)
+        body_raw = substr(rem_code, o)
+        body_blank = substr(rem_counted, o)
         depth = il_delta(body_blank, "{", "}")
         state = "BODY"
         if (depth <= 0) finish_export()
@@ -491,7 +595,7 @@ function in_test_code(file, lineno) {
 END {
     if (exports == 0) {
         printf("%s\t0\t%s\n", srcdir,
-            "no `#[no_mangle] extern \"C\"` export found — the J21 export scanner no longer matches the crate")
+            "no `#[no_mangle]` / `#[unsafe(no_mangle)]` `extern \"C\"` export found — the J21 export scanner no longer matches the crate")
     }
     for (i = 1; i <= n_deleg; i++) {
         if (!(DELEG_TARGET[i] in GUARDED)) {

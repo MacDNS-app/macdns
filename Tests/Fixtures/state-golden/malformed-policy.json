@@ -1,0 +1,198 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "malformed-policy",
+  "note": "An override whose enabled is 1, not a JSON boolean.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":5,\"isEnabled\":true,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"A\",\"enabled\":1}]}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"configRevision\":5,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":1,\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"qtype\":\"A\",\"value\":\"10.0.0.10\"}],\"isEnabled\":true,\"schemaVersion\":1}",
+            "extracted_revision": 5,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "reason": "*",
+            "status": "invalid_configuration"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "reason": "*",
+            "status": "invalid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 5
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "quarantine_then_create_defaults",
+            "quarantine_name": "state.json.quarantine-5",
+            "reason": "*",
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "quarantine_then_create_defaults",
+            "quarantine_name": "state.json.quarantine-5",
+            "reason": "*",
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 0,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            },
+            "state.json.quarantine-5": "input"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": null,
+            "status": "refused"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "revision": null,
+            "status": "invalid"
+          },
+          "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause."
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": null,
+            "authoritative_revision": null,
+            "detail": null,
+            "next_revision": null,
+            "rollback_document": null,
+            "status": "persistence_failure"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "status": "unknown_transaction"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    }
+  ]
+}

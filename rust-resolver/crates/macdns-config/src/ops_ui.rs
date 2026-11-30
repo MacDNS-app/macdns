@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2025-2026 Marcus Grando
+// SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
+
+//! The Settings ops of `dns_config_validate_json`: `ui_*` over
+//! [`crate::ui_validation`], and `policy_metadata` and
+//! `canonicalize_doh_providers` over [`crate::policy_metadata`]. Shapes and
+//! expected answers: `Tests/Fixtures/config-abi/README.md` and the
+//! `validate-<op>.json` fixtures. Error texts are user-visible.
+
+use crate::domain_name::RESERVED_TLDS;
+use crate::op_meta;
+use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
+use crate::policy_metadata as policy;
+use crate::ui_validation;
+use serde_json::{json, Value};
+
+pub(crate) const UI_VALIDATE_DOMAIN: OpSpec = doc_less("ui_validate_domain", validate_domain);
+pub(crate) const UI_VALIDATE_IP: OpSpec = doc_less("ui_validate_ip", validate_ip);
+pub(crate) const UI_PUBLIC_TLD_WARNING: OpSpec =
+    doc_less("ui_public_tld_warning", public_tld_warning);
+pub(crate) const UI_RESERVED_TLDS: OpSpec = doc_less("ui_reserved_tlds", reserved_tlds);
+pub(crate) const POLICY_METADATA: OpSpec = doc_less("policy_metadata", policy_metadata);
+pub(crate) const CANONICALIZE_DOH_PROVIDERS: OpSpec =
+    doc_less("canonicalize_doh_providers", canonicalize_doh_providers);
+
+const fn doc_less(name: &'static str, run: fn(&OpRequest<'_>) -> Result<Value, OpError>) -> OpSpec {
+    OpSpec {
+        name,
+        doc1: DocUse::Unused,
+        doc2: DocUse::Unused,
+        run,
+    }
+}
+
+fn validate_domain(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &["domain", "allows_single_label_host"])?;
+    let domain = op_meta::string(request.meta, "domain")?;
+    let single_label = op_meta::boolean(request.meta, "allows_single_label_host")?;
+    Ok(json!({
+        "error": ui_validation::validate_domain(domain, single_label).err(),
+        "canonical_host": ui_validation::canonical_host(domain),
+        "comparable_domain": ui_validation::comparable_domain(domain),
+    }))
+}
+
+fn validate_ip(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &["value", "family"])?;
+    let value = op_meta::string(request.meta, "value")?;
+    let result = match op_meta::string(request.meta, "family")? {
+        "ipv4" => ui_validation::validate_ipv4(value),
+        "ipv6" => ui_validation::validate_ipv6(value),
+        "forward_target" => ui_validation::validate_forward_target(value),
+        _ => {
+            return Err(op_meta::invalid(
+                "meta.family must be ipv4, ipv6 or forward_target",
+            ))
+        }
+    };
+    Ok(json!({ "error": result.err() }))
+}
+
+fn public_tld_warning(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &["domain"])?;
+    let domain = op_meta::string(request.meta, "domain")?;
+    Ok(json!({ "warning": ui_validation::public_tld_warning(domain) }))
+}
+
+fn reserved_tlds(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &[])?;
+    Ok(json!({ "tlds": RESERVED_TLDS }))
+}
+
+fn policy_metadata(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &[])?;
+    Ok(json!({
+        "history_retention_day_choices": policy::HISTORY_RETENTION_DAY_CHOICES,
+        "history_popular_count_choices": policy::HISTORY_POPULAR_COUNT_CHOICES,
+        "history_popular_day_choices": policy::HISTORY_POPULAR_DAY_CHOICES,
+        "history_default_enabled": policy::HISTORY_DEFAULT_ENABLED,
+        "history_default_retention_days": policy::HISTORY_DEFAULT_RETENTION_DAYS,
+        "history_default_popular_count": policy::HISTORY_DEFAULT_POPULAR_COUNT,
+        "history_default_popular_days": policy::HISTORY_DEFAULT_POPULAR_DAYS,
+        "doh_provider_ids": policy::DOH_PROVIDER_IDS,
+        "doh_default_provider_ids": policy::DOH_DEFAULT_PROVIDER_IDS,
+        "doh_dispatch_mode_ids": policy::DOH_DISPATCH_MODE_IDS,
+        "doh_default_dispatch_mode": policy::DOH_DEFAULT_DISPATCH_MODE,
+    }))
+}
+
+fn canonicalize_doh_providers(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &["providers"])?;
+    let providers = op_meta::string_array(request.meta, "providers")?;
+    Ok(json!({ "providers": policy::canonicalize_doh_providers(&providers) }))
+}
+
+#[cfg(test)]
+mod tests;

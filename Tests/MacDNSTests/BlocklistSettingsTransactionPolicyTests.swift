@@ -24,7 +24,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
 
             environment.store.bootstrapSettings()
 
-            let settings = try projectedSettings(environment)
+            let settings = try persistedSettings(environment)
             XCTAssertTrue(settings.enabled)
             XCTAssertEqual(settings.level(for: .adsTracking), .normal)
             XCTAssertEqual(settings.level(for: .malwareSecurity), .pro)
@@ -50,7 +50,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
 
             environment.store.bootstrapSettings()
 
-            XCTAssertEqual(try projectedSettings(environment), settings)
+            XCTAssertEqual(try persistedSettings(environment), settings)
             XCTAssertEqual(revision(of: environment.stateFile), revisionAfterBootstrap)
         }
     }
@@ -71,7 +71,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
             environment.store.bootstrapSettings()
 
             XCTAssertEqual(environment.store.settings(), saved)
-            XCTAssertEqual(try projectedSettings(environment), saved)
+            XCTAssertEqual(try persistedSettings(environment), saved)
         }
     }
 
@@ -121,7 +121,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
         environment.store.bootstrapSettings()
 
         XCTAssertEqual(environment.store.settings(), expected)
-        XCTAssertEqual(try projectedSettings(environment), expected)
+        XCTAssertEqual(try persistedSettings(environment), expected)
         XCTAssertEqual(revision(of: environment.stateFile), revisionBefore + 1)
         guard case .valid(let document) = StateFileLock.load(stateFile: environment.stateFile) else {
             return XCTFail("state.json must stay readable")
@@ -137,35 +137,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
         environment.store.bootstrapSettings()
 
         XCTAssertEqual(environment.store.settings(), expected)
-        XCTAssertEqual(try projectedSettings(environment), expected)
-        XCTAssertEqual(revision(of: environment.stateFile), revisionBefore + 1)
-    }
-
-    func testBootstrapKeepsStateWhenNormalizedProjectionCannotBeWritten() throws {
-        let environment = try environment()
-        var legacy = BlocklistSettingsFixtures.ads(environment.blocklistsDir)
-        legacy.categories[0].action = "nxdomain"
-        seedSettings(environment, legacy)
-        let revisionBefore = try XCTUnwrap(revision(of: environment.stateFile))
-        try FileManager.default.removeItem(at: environment.projectionFile)
-        try FileManager.default.createDirectory(
-            at: environment.projectionFile.appendingPathComponent("blocker"),
-            withIntermediateDirectories: true
-        )
-
-        environment.store.bootstrapSettings()
-
-        XCTAssertEqual(revision(of: environment.stateFile), revisionBefore)
-        XCTAssertEqual(environment.store.settings(), legacy)
-
-        try FileManager.default.removeItem(at: environment.projectionFile)
-        var expected = legacy
-        expected.categories[0].action = "null"
-
-        environment.store.bootstrapSettings()
-
-        XCTAssertEqual(environment.store.settings(), expected)
-        XCTAssertEqual(try projectedSettings(environment), expected)
+        XCTAssertEqual(try persistedSettings(environment), expected)
         XCTAssertEqual(revision(of: environment.stateFile), revisionBefore + 1)
     }
 
@@ -188,12 +160,12 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
             )
         )
 
-        environment.manager.markRefreshCompleted(at: Date(timeIntervalSince1970: 1_000))
+        try stampRefreshOnIsolatedLiveSession(environment, at: Date(timeIntervalSince1970: 1_000))
 
         var expected = fallbackSettings
         expected.lastUpdated = Date(timeIntervalSince1970: 1_000)
         XCTAssertEqual(environment.manager.getSettings(), expected)
-        XCTAssertEqual(try projectedSettings(environment), expected)
+        XCTAssertEqual(try persistedSettings(environment), expected)
         XCTAssertEqual(revision(of: environment.stateFile), fallbackRevision + 1)
     }
 
@@ -217,7 +189,7 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
             )
         )
 
-        environment.manager.markRefreshCompleted(at: Date(timeIntervalSince1970: 2_000))
+        try stampRefreshOnIsolatedLiveSession(environment, at: Date(timeIntervalSince1970: 2_000))
 
         guard case .valid(let config) = StateFileLock.load(stateFile: environment.stateFile) else {
             return XCTFail("state.json must stay readable")
@@ -243,7 +215,94 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
 
         let settings = environment.store.settings()
         XCTAssertEqual(settings, BlocklistSettings(dbBasePath: environment.blocklistsDir))
-        XCTAssertEqual(try projectedSettings(environment), settings)
+        XCTAssertEqual(try persistedSettings(environment), settings)
+    }
+
+    /// A file written by a newer MacDNS is not this build's to interpret, so
+    /// both it and the legacy `blocklist_settings.json` stay as they were,
+    /// even when the document holds blocklist settings this build can read.
+    func testBootstrapKeepsTheProjectionOfAFutureSchema() throws {
+        let environment = try environment()
+        var document = fullConfigSnapshot()
+        document["schemaVersion"] = 2
+        document = BlocklistSettingsTransactionPolicy.config(
+            document,
+            settings: BlocklistSettingsFixtures.malware(environment.blocklistsDir)
+        )
+        try JSONSerialization.data(withJSONObject: document).write(to: environment.stateFile)
+        let projection = try JSONCoding.encoder.encode(BlocklistSettingsFixtures.ads(environment.blocklistsDir))
+        try projection.write(to: environment.projectionFile, options: .atomic)
+        let stateBytes = try Data(contentsOf: environment.stateFile)
+
+        environment.store.bootstrapSettings()
+
+        XCTAssertEqual(try Data(contentsOf: environment.projectionFile), projection)
+        XCTAssertEqual(try Data(contentsOf: environment.stateFile), stateBytes)
+    }
+
+    /// The scheduler refuses more than 128 categories, so bootstrap never
+    /// adopts the legacy file over a fragment above the core limits: both
+    /// files stay as they were.
+    func testBootstrapNeverPublishesABlocklistAboveTheCoreLimits() throws {
+        let environment = try environment()
+        let oversized = BlocklistSettings(
+            enabled: true,
+            categories: (0...128).map {
+                CategoryConfig(name: "Category \($0)", identifier: "category_\($0)", level: "multi")
+            },
+            dbBasePath: environment.blocklistsDir
+        )
+        try JSONSerialization.data(
+            withJSONObject: BlocklistSettingsTransactionPolicy.config(fullConfigSnapshot(), settings: oversized)
+        ).write(to: environment.stateFile)
+        let projection = try JSONCoding.encoder.encode(BlocklistSettingsFixtures.ads(environment.blocklistsDir))
+        try projection.write(to: environment.projectionFile, options: .atomic)
+        let stateBytes = try Data(contentsOf: environment.stateFile)
+
+        environment.store.bootstrapSettings()
+
+        XCTAssertEqual(try Data(contentsOf: environment.projectionFile), projection)
+        XCTAssertEqual(try Data(contentsOf: environment.stateFile), stateBytes)
+    }
+
+    /// Settings that need no migration are only checked, so a member a newer
+    /// MacDNS added to the fragment survives a launch of this build and the
+    /// revision stays where the user left it. The legacy file goes, because
+    /// `state.json` holds usable settings.
+    func testBootstrapKeepsUnknownBlocklistMembersAndTheRevision() throws {
+        let environment = try environment()
+        let text = #"{"configRevision":7,"isEnabled":true,"blocklist":{"enabled":true,"futurePolicy":17,"categories":[{"name":"Malware & Security Pro","identifier":"malware_security","level":"tif.medium","action":"null","enabled":true}]}}"#
+        try Data(text.utf8).write(to: environment.stateFile)
+        try JSONCoding.encoder.encode(BlocklistSettingsFixtures.ads(environment.blocklistsDir))
+            .write(to: environment.projectionFile, options: .atomic)
+
+        environment.store.bootstrapSettings()
+
+        XCTAssertEqual(try String(contentsOf: environment.stateFile, encoding: .utf8), text)
+        XCTAssertEqual(revision(of: environment.stateFile), 7)
+        XCTAssertEqual(environment.store.settings().categories.map(\.identifier), ["malware_security"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: environment.projectionFile.path))
+    }
+
+    /// Foundation cannot decode a number beyond `f64`, and the core leaves
+    /// such keys out of the documents the Agent decodes. A `blocklist` holding
+    /// one must never read as missing, or bootstrap would write the default
+    /// profile over the user's settings. The fragment is usable, so the legacy
+    /// file goes.
+    func testBootstrapNeverReplacesABlocklistHoldingANumberBeyondF64() throws {
+        let environment = try environment()
+        let text = #"{"configRevision":3,"isEnabled":true,"blocklist":{"enabled":true,"categories":[{"name":"Malware & Security Pro","identifier":"malware_security","level":"tif.medium","action":"null","enabled":true}],"last_updated":1e310}}"#
+        try Data(text.utf8).write(to: environment.stateFile)
+        let projection = try JSONCoding.encoder.encode(BlocklistSettingsFixtures.malware(environment.blocklistsDir))
+        try projection.write(to: environment.projectionFile, options: .atomic)
+
+        environment.store.bootstrapSettings()
+
+        XCTAssertEqual(try String(contentsOf: environment.stateFile, encoding: .utf8), text)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: environment.projectionFile.path))
+        if case .valid(let document) = StateFileStore.loadRaw(stateFile: environment.stateFile) {
+            XCTAssertNotNil(document[BlocklistSettingsTransactionPolicy.stateKey])
+        }
     }
 
     func testBlocklistSaveDoesNotPinDoHBlockingOfAStateWithoutTheKey() throws {
@@ -312,10 +371,42 @@ final class BlocklistSettingsTransactionPolicyTests: XCTestCase {
         XCTAssertNotNil(environment.store.mutate { _ in settings })
     }
 
-    private func projectedSettings(_ environment: Environment) throws -> BlocklistSettings {
-        try JSONCoding.decoder.decode(
-            BlocklistSettings.self,
-            from: Data(contentsOf: environment.projectionFile)
+    /// The settings `state.json` holds, read with this test's directory.
+    private func persistedSettings(_ environment: Environment) throws -> BlocklistSettings {
+        guard case .valid(let config) = StateFileLock.load(stateFile: environment.stateFile),
+            case .valid(let settings) = BlocklistSettingsTransactionPolicy.persisted(
+                in: config,
+                dbBasePath: environment.blocklistsDir
+            )
+        else {
+            throw NSError(
+                domain: "BlocklistSettingsTransactionPolicyTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "state.json holds no valid blocklist settings"])
+        }
+        return settings
+    }
+
+    /// A refresh completing at `date` in a live resolver session of its own,
+    /// stamped by Rust, the only writer of `last_updated`.
+    private func stampRefreshOnIsolatedLiveSession(_ environment: Environment, at date: Date) throws {
+        let tempDir = try makeHermeticTempDir()
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        defer {
+            _ = ResolverModule.shared.stop(force: true)
+            TestResolverHooks.resetAll()
+            dohServer.stop()
+            blocklistServer.stop()
+            ResolverModule.shared.configurePaths(.live)
+        }
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+        ResolverModule.shared.configurePaths(
+            AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: port).resolverPaths
+        )
+        try ResolverModule.shared.start(port: port)
+        XCTAssertEqual(
+            TestResolverHooks.stampRefreshForActiveSession(stateFile: environment.stateFile, at: date),
+            1,
+            "the live session must stamp the refresh"
         )
     }
 

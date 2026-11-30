@@ -1,0 +1,74 @@
+{
+  "description": "dns_config_validate_json protocol errors: unknown_op. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "name outside the registry",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "empty name",
+      "meta": {
+        "text": "{\"op\":\"\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "names are case-sensitive",
+      "meta": {
+        "text": "{\"op\":\"DOMAIN_CANONICALIZE\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "the first op key wins",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",\"op\":1}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "documents are not read for an unknown op",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\"}"
+      },
+      "doc1": {
+        "text": "not json"
+      },
+      "doc2": {
+        "null_with_length": 1
+      },
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    }
+  ]
+}

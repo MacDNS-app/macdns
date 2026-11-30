@@ -27,7 +27,13 @@ package lockfile is retained as provenance and is not used by the app build.
   header has every DNS TTL, and the SOA MINIMUM, reduced by that age
   (RFC 8484 section 5.1). Response bodies return each DATA frame's
   flow-control credit as it is read (RFC 9113 section 6.9), instead of only
-  when the stream ends.
+  when the stream ends. `HttpsClientStreamBuilder::build` spawns the HTTP/2
+  connection driver through the `RuntimeProvider`'s `Handle::spawn_bg` instead
+  of bare `tokio::spawn`, so session runtimes track and tear down the driver
+  with their own runtime provider. `HttpsClientStream` and every response
+  future it returns keep that handle alive, so a handle that owns its tasks,
+  such as `TokioHandle`, aborts the driver neither when `build` returns nor
+  when the stream is dropped with a query still in flight.
 - `hickory-net/src/xfer/dns_exchange.rs` closes the request queue and returns the
   observed driver error to queued requests before shutting down.
 - `hickory-net/src/xfer/mod.rs` distinguishes a disconnected exchange from a busy

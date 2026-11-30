@@ -313,6 +313,17 @@ pub fn apply_snapshot(
     store: &Arc<NetworkProfileStore>,
     snapshot: NetworkSnapshot,
 ) -> Result<(), String> {
+    let scope = crate::runtime::active_scope().ok_or_else(|| "runtime not started".to_string())?;
+    apply_snapshot_on_scope(store, snapshot, &scope)
+}
+
+/// Applies a host snapshot and starts NAT64 discovery strictly on the
+/// caller-bound `SessionScope`.
+pub fn apply_snapshot_on_scope(
+    store: &Arc<NetworkProfileStore>,
+    snapshot: NetworkSnapshot,
+    scope: &Arc<crate::runtime::SessionScope>,
+) -> Result<(), String> {
     let resolvers = snapshot.resolvers.clone();
     let (generation, token) = store.begin(Some(snapshot));
     log::info!("network profile {}", store.describe());
@@ -321,13 +332,14 @@ pub fn apply_snapshot(
         return Ok(());
     }
     let store = Arc::clone(store);
-    crate::runtime::spawn(async move {
-        tokio::select! {
-            _ = token.cancelled() => {}
-            _ = run_discovery(&store, generation, &resolvers) => {}
-        }
-    })
-    .map(|_| ())
+    scope
+        .spawn(async move {
+            tokio::select! {
+                _ = token.cancelled() => {}
+                _ = run_discovery(&store, generation, &resolvers) => {}
+            }
+        })
+        .map(|_| ())
 }
 
 async fn run_discovery(store: &NetworkProfileStore, generation: u64, resolvers: &[SocketAddr]) {

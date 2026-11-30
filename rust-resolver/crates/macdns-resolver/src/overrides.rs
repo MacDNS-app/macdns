@@ -81,28 +81,6 @@ impl OverrideStore {
         copy
     }
 
-    pub fn set_checked(
-        &self,
-        domain: &str,
-        qtype: RecordType,
-        rdata: Vec<RData>,
-    ) -> Result<(), String> {
-        let normalized = canonicalize(domain, NameRole::OverrideOwner)?;
-        let cname_type = u16::from(RecordType::CNAME);
-        let conflicts = self.map.iter().any(|item| {
-            item.key().domain == normalized
-                && ((qtype == RecordType::CNAME && item.key().qtype != cname_type)
-                    || (qtype != RecordType::CNAME && item.key().qtype == cname_type))
-        });
-        if conflicts {
-            return Err(format!(
-                "CNAME cannot coexist with other records at {domain}"
-            ));
-        }
-        self.set(&normalized, qtype, rdata);
-        Ok(())
-    }
-
     /// Inserts or replaces the record set for `(domain, qtype)`. When a name's
     /// qtype count goes from 0 to 1, the names/wildcards index is updated so
     /// resolve_zone keeps O(1) lookups whichever qtype is added. Mutations are

@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+use super::containment::{
+    create_new_file_at, read_metadata_bounded_nonblocking, rename_entry_at,
+    revalidate_named_ancestry, sync_dir_fd, write_file_atomic_under_dir, VerifiedDirChain,
+};
+use super::paths::remove_entry_verified;
 use super::{BlocklistError, Result};
 use futures::stream::StreamExt;
-use log::debug;
+use log::{debug, warn};
 use ring::digest::{Context, SHA256};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use tokio::io::AsyncWriteExt;
+
+const METADATA_FILE: &str = ".info";
 
 /// Caps a blocklist download so a malicious or corrupted source cannot
 /// exhaust memory or disk.
@@ -76,14 +83,22 @@ impl HttpDownloader {
         let user_agent = format!("macdns-resolver/{}", VERSION);
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
+            .pool_max_idle_per_host(0)
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let url = attempt.url();
-                let allowed_target = url.scheme() == "https"
+                let allowed_prod = url.scheme() == "https"
                     && matches!(
                         url.host_str(),
                         Some("raw.githubusercontent.com" | "cdn.jsdelivr.net")
                     );
+                #[cfg(any(test, feature = "test-hooks"))]
+                let allowed_test = crate::blocklist_scheduler::sources::has_base_url_override()
+                    && matches!(url.scheme(), "http" | "https")
+                    && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
+                #[cfg(not(any(test, feature = "test-hooks")))]
+                let allowed_test = false;
+                let allowed_target = allowed_prod || allowed_test;
                 if attempt.previous().len() > 3 {
                     attempt.error("too many blocklist redirects")
                 } else if !allowed_target {
@@ -98,78 +113,110 @@ impl HttpDownloader {
         Ok(Self { client })
     }
 
-    fn metadata_path(db_dir: &Path) -> std::path::PathBuf {
-        db_dir.join(".info")
-    }
-
-    pub fn load_metadata(&self, db_path: &Path) -> Result<Option<FileMetadata>> {
-        let metadata_path = Self::metadata_path(db_path);
-
-        if !metadata_path.exists() {
-            return Ok(None);
-        }
-
-        match std::fs::read_to_string(&metadata_path) {
-            Ok(content) => match serde_json::from_str(&content) {
-                Ok(metadata) => Ok(Some(metadata)),
+    /// `.info` of the base directory `base_name` inside `dir`. A missing,
+    /// unreadable or unparsable file reads as no metadata, so the next
+    /// refresh downloads unconditionally. A symlink or FIFO is never opened.
+    pub(crate) fn load_metadata_in(
+        &self,
+        dir: &VerifiedDirChain,
+        base_name: &OsStr,
+    ) -> Option<FileMetadata> {
+        let base = match dir.descend(Path::new(base_name), false) {
+            Ok(base) => base,
+            Err(BlocklistError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return None
+            }
+            Err(error) => {
+                warn!(
+                    "blocklist metadata of {} ignored: {}",
+                    dir.path().join(base_name).display(),
+                    error
+                );
+                return None;
+            }
+        };
+        match read_metadata_bounded_nonblocking(base.dir_fd()) {
+            Ok(Some(bytes)) => match serde_json::from_slice(&bytes) {
+                Ok(metadata) => Some(metadata),
                 Err(e) => {
                     debug!("Failed to parse metadata file: {}", e);
-                    Ok(None)
+                    None
                 }
             },
+            Ok(None) => None,
+            Err(error @ BlocklistError::Containment(_)) => {
+                warn!(
+                    "blocklist metadata of {} ignored: {}",
+                    base.path().display(),
+                    error
+                );
+                None
+            }
             Err(e) => {
                 debug!("Failed to read metadata file: {}", e);
-                Ok(None)
+                None
             }
         }
     }
 
-    pub fn save_metadata(&self, db_path: &Path, metadata: &FileMetadata) -> Result<()> {
-        std::fs::create_dir_all(db_path)?;
-
-        // Atomic write through temp and rename. A crash between truncate and
-        // write would otherwise leave `.info` empty or partial. load_metadata
-        // then returns None, and the next refresh discards the cached digest
-        // and rebuilds the LMDB even when the upstream bytes are unchanged.
-        //
-        // `with_extension` cannot be used to derive `.info.tmp` because
-        // `.info` has no extension (the leading dot is part of the
-        // filename, treated as a hidden file). `with_file_name` swaps the
-        // whole filename and produces the expected `db_path/.info.tmp`.
-        let metadata_path = Self::metadata_path(db_path);
-        let tmp_path = metadata_path.with_file_name(".info.tmp");
+    /// Replaces `.info` of the base directory `base_name` inside `dir`,
+    /// creating the directory when missing. A torn write would make the next
+    /// refresh discard the cached digest and rebuild an unchanged list, so the
+    /// file is written atomically by descriptor. `dir` is revalidated before
+    /// the base is made, so a directory that left the trusted tree is
+    /// `Containment` and gains nothing.
+    pub(crate) fn save_metadata_in(
+        &self,
+        dir: &VerifiedDirChain,
+        base_name: &OsStr,
+        metadata: &FileMetadata,
+    ) -> Result<()> {
+        revalidate_named_ancestry(dir, None, None)?;
+        let base = dir.descend(Path::new(base_name), true)?;
         let json = serde_json::to_string_pretty(metadata).map_err(std::io::Error::other)?;
-        {
-            let mut file = std::fs::File::create(&tmp_path)?;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-        }
-        std::fs::rename(&tmp_path, &metadata_path)?;
-        super::paths::sync_dir(db_path)?;
+        write_file_atomic_under_dir(&base, OsStr::new(METADATA_FILE), json.as_bytes())
+    }
 
-        Ok(())
+    #[cfg(test)]
+    pub fn load_metadata(&self, db_path: &Path) -> Result<Option<FileMetadata>> {
+        match super::paths::open_base_parent(db_path, false) {
+            Ok((dir, base_name)) => Ok(self.load_metadata_in(&dir, &base_name)),
+            Err(BlocklistError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn save_metadata(&self, db_path: &Path, metadata: &FileMetadata) -> Result<()> {
+        let (dir, base_name) = super::paths::open_base_parent(db_path, true)?;
+        self.save_metadata_in(&dir, &base_name, metadata)
     }
 
     /// Async download with ETag cache. Callers must `.await` this on the
     /// ambient Tokio runtime.
     ///
-    /// Streams the response body directly to `temp_target` while hashing it
-    /// incrementally, so a 500 MB upstream blocklist never sits in memory
-    /// alongside live resolver traffic. The body is written first to a
-    /// `.partial` sibling and renamed into place atomically. A crash
-    /// mid-download leaves the partial behind for the next refresh to
-    /// overwrite, never a half-written `temp_target`.
-    pub async fn download_with_cache(
+    /// Streams the response body directly to `temp_name` inside `dir` while
+    /// hashing it incrementally, so a 500 MB upstream blocklist never sits in
+    /// memory alongside live resolver traffic. The body is written first to a
+    /// `.partial` sibling, created with `O_EXCL | O_NOFOLLOW`, and renamed
+    /// into place by descriptor. A crash mid-download leaves the partial
+    /// behind for the next refresh to remove, never a half-written
+    /// `temp_name`. `base_name` is the base directory whose `.info` supplies
+    /// the ETag.
+    pub(crate) async fn download_with_cache(
         &self,
         url: &str,
-        db_path: &Path,
-        temp_target: &Path,
+        dir: &VerifiedDirChain,
+        base_name: &OsStr,
+        temp_name: &OsStr,
         force: bool,
     ) -> Result<DownloadResult> {
         let mut request = self.client.get(url);
 
         if !force {
-            if let Some(metadata) = self.load_metadata(db_path)? {
+            if let Some(metadata) = self.load_metadata_in(dir, base_name) {
                 if let Some(etag) = metadata.etag {
                     request = request.header("If-None-Match", etag);
                 }
@@ -209,13 +256,11 @@ impl HttpDownloader {
             }
         }
 
-        if let Some(parent) = temp_target.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
         // `with_extension` replaces only the last extension, so
         // `foo.txt.<generation>.tmp` becomes `foo.txt.<generation>.partial`.
-        let partial = temp_target.with_extension("partial");
-        let mut file = tokio::fs::File::create(&partial).await?;
+        let partial: OsString = Path::new(temp_name).with_extension("partial").into();
+        remove_entry_verified(dir, &partial)?;
+        let mut file = tokio::fs::File::from_std(create_new_file_at(dir.dir_fd(), &partial)?);
         let mut hasher = Context::new(&SHA256);
         let mut total: u64 = 0;
         let mut stream = response.bytes_stream();
@@ -224,7 +269,7 @@ impl HttpDownloader {
             total = total.saturating_add(chunk.len() as u64);
             if total > MAX_RESPONSE_SIZE {
                 drop(file);
-                let _ = tokio::fs::remove_file(&partial).await;
+                let _ = remove_entry_verified(dir, &partial);
                 return Err(BlocklistError::Parse(format!(
                     "Response too large: > {} MB",
                     MAX_RESPONSE_SIZE / 1024 / 1024
@@ -236,13 +281,15 @@ impl HttpDownloader {
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        tokio::fs::rename(&partial, temp_target).await?;
-        if let Some(parent) = temp_target.parent() {
-            let parent = parent.to_path_buf();
-            tokio::task::spawn_blocking(move || super::paths::sync_dir(&parent))
-                .await
-                .map_err(std::io::Error::other)??;
-        }
+        let rename_dir = dir.clone();
+        let target = temp_name.to_os_string();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            revalidate_named_ancestry(&rename_dir, None, None)?;
+            rename_entry_at(rename_dir.dir_fd(), &partial, &target)?;
+            sync_dir_fd(rename_dir.dir_fd())
+        })
+        .await
+        .map_err(std::io::Error::other)??;
 
         let sha256 = hex_digest(hasher.finish().as_ref());
         Ok(DownloadResult::Success { etag, sha256 })
@@ -285,5 +332,26 @@ mod tests {
         assert_eq!(metadata.pending_sha256, None);
         assert_eq!(metadata.pending_domain_count, None);
         assert!(!metadata.confirms_pending("deadbeef"));
+    }
+
+    #[test]
+    fn metadata_save_creates_nothing_once_the_directory_left_the_tree() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = super::super::containment::open_trusted_blocklists_root(&dir, true).unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+
+        let result = HttpDownloader::new().unwrap().save_metadata_in(
+            &root,
+            OsStr::new("ads_tracking_multi.db"),
+            &FileMetadata::default(),
+        );
+
+        assert!(
+            matches!(result, Err(BlocklistError::Containment(_))),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
     }
 }

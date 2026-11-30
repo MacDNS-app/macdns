@@ -25,12 +25,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use writer::{Control, Inbound, Writer};
 
-pub(crate) const RETENTION_DAYS_CHOICES: [u32; 4] = [7, 14, 30, 90];
-pub(crate) const POPULAR_COUNT_CHOICES: [u32; 6] = [0, 100, 250, 500, 1000, 2000];
-pub(crate) const POPULAR_DAYS_CHOICES: [u32; 4] = [1, 7, 14, 30];
+pub(crate) use macdns_config::policy_metadata::{
+    HISTORY_POPULAR_COUNT_CHOICES as POPULAR_COUNT_CHOICES,
+    HISTORY_POPULAR_DAY_CHOICES as POPULAR_DAYS_CHOICES,
+    HISTORY_RETENTION_DAY_CHOICES as RETENTION_DAYS_CHOICES,
+};
 
 const EVENT_QUEUE_CAPACITY: usize = 8192;
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(5);
+#[allow(dead_code)]
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How a client lookup was answered. The strings are persisted in the
@@ -278,6 +281,7 @@ impl History {
         self.request(Control::Clear, CLEAR_TIMEOUT).unwrap_or(false)
     }
 
+    #[allow(dead_code)]
     fn flush(&self) -> bool {
         if !self.writer_running() {
             return true;
@@ -290,6 +294,32 @@ impl History {
             );
         }
         flushed
+    }
+
+    fn begin_flush_wait(&self, timeout: Duration) -> FlushWaitOutcome {
+        if !self.writer_running() {
+            return FlushWaitOutcome::WriterGone;
+        }
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        if !self.send(Control::Flush(reply)) {
+            return FlushWaitOutcome::WriterGone;
+        }
+        if timeout.is_zero() {
+            return match answer.try_recv() {
+                Ok(ok) => FlushWaitOutcome::Completed { ok },
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => FlushWaitOutcome::WriterGone,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    FlushWaitOutcome::Pending(PendingHistoryFlush { rx: answer })
+                }
+            };
+        }
+        match answer.recv_timeout(timeout) {
+            Ok(ok) => FlushWaitOutcome::Completed { ok },
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => FlushWaitOutcome::WriterGone,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                FlushWaitOutcome::Pending(PendingHistoryFlush { rx: answer })
+            }
+        }
     }
 
     fn popular(&self) -> Arc<HashSet<CacheKey>> {
@@ -313,32 +343,36 @@ impl History {
     /// Starts the writer on first use. A thread that cannot be spawned leaves
     /// the store unavailable and recording off for the session.
     fn ensure_writer(&self) -> bool {
-        let mut state = lock(&self.writer);
-        let (events, controls) = match std::mem::replace(&mut *state, WriterState::Failed) {
-            WriterState::NotStarted(events, controls) => (events, controls),
-            WriterState::Running => {
-                *state = WriterState::Running;
-                return true;
+        let spawned = {
+            let mut state = lock(&self.writer);
+            let (events, controls) = match std::mem::replace(&mut *state, WriterState::Failed) {
+                WriterState::NotStarted(events, controls) => (events, controls),
+                WriterState::Running => {
+                    *state = WriterState::Running;
+                    return true;
+                }
+                WriterState::Failed => return false,
+            };
+            let writer = Writer::new(Arc::clone(&self.shared), events, controls);
+            match spawn_writer_thread(writer) {
+                Ok(_) => {
+                    *state = WriterState::Running;
+                    Ok(())
+                }
+                Err(e) => {
+                    self.shared.recording.store(false, Ordering::Relaxed);
+                    self.shared
+                        .set_unavailable(Some(format!("history writer failed to start: {e}")));
+                    Err(e)
+                }
             }
-            WriterState::Failed => return false,
         };
-        let writer = Writer::new(Arc::clone(&self.shared), events, controls);
-        match std::thread::Builder::new()
-            .name("macdns-history-writer".to_owned())
-            .spawn(move || writer.run())
-        {
-            Ok(_) => {
-                *state = WriterState::Running;
-                true
-            }
-            Err(e) => {
-                log::error!("lookup history: writer failed to start: {}", e);
-                self.shared.recording.store(false, Ordering::Relaxed);
-                self.shared
-                    .set_unavailable(Some(format!("history writer failed to start: {e}")));
-                false
-            }
+        // Logged after the writer slot drops: the host log callback runs
+        // synchronously, and a resolver stop reads that slot on its deadline.
+        if let Err(e) = &spawned {
+            log::error!("lookup history: writer failed to start: {}", e);
         }
+        spawned.is_ok()
     }
 
     fn writer_running(&self) -> bool {
@@ -368,6 +402,22 @@ impl History {
         let _ = self.events.try_send(Inbound::Wake);
         true
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_WRITER_SPAWN_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn spawn_writer_thread(writer: Writer) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    if FORCE_WRITER_SPAWN_FAILURE.with(std::cell::Cell::get) {
+        drop(writer);
+        return Err(std::io::Error::other("forced writer spawn failure"));
+    }
+    std::thread::Builder::new()
+        .name("macdns-history-writer".to_owned())
+        .spawn(move || writer.run())
 }
 
 /// Query-path hand-off. Never blocks.
@@ -438,9 +488,52 @@ pub(crate) fn clear() -> bool {
     instance().clear()
 }
 
+/// Handle for a flush control message already queued to the history writer
+/// whose acknowledgement outlived the caller's initial wait budget.
+pub(crate) struct PendingHistoryFlush {
+    rx: Receiver<bool>,
+}
+
+impl PendingHistoryFlush {
+    /// Blocks until the history writer finishes processing the flush request
+    /// (or disconnects). Returns the writer's commit acknowledgement, or `false`
+    /// if the writer disconnected.
+    pub(crate) fn wait_until_acknowledged(self) -> bool {
+        self.rx.recv().unwrap_or(false)
+    }
+}
+
+pub(crate) enum FlushWaitOutcome {
+    Completed { ok: bool },
+    WriterGone,
+    Pending(PendingHistoryFlush),
+}
+
 /// Commits every event recorded before this call, waiting a bounded time.
+#[allow(dead_code)]
 pub(crate) fn flush() -> bool {
     HISTORY.get().is_none_or(History::flush)
+}
+
+/// Sends a `Control::Flush` to the history writer and waits up to `timeout`.
+/// Unlike `flush()`, a timeout preserves the reply receiver in
+/// `FlushWaitOutcome::Pending` so a shutdown finalizer can await the writer's
+/// real acknowledgement without losing it.
+pub(crate) fn begin_flush_wait(timeout: Duration) -> FlushWaitOutcome {
+    match HISTORY.get() {
+        Some(history) => history.begin_flush_wait(timeout),
+        None => FlushWaitOutcome::WriterGone,
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn set_flush_delay_ms(ms: u64) {
+    writer::set_flush_delay_ms(ms);
+}
+
+#[cfg(test)]
+pub(crate) fn failed_commit_count_for_test() -> u64 {
+    writer::failed_commit_count()
 }
 
 /// The `(name, qtype)` keys prefetch keeps fresh regardless of idle time.

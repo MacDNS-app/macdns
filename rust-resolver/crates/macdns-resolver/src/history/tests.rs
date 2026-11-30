@@ -1757,3 +1757,51 @@ fn history_disabled_and_unavailable_states_win_over_queries() {
     let missing = view(&dir.path().join("missing").join("query-history.sqlite"));
     assert_eq!(ask(&missing, summary)["status"], "unavailable");
 }
+
+static STALLING_WRITER_ERROR_ENTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+extern "C" fn stall_on_writer_error(
+    _level: i32,
+    _target: *const std::os::raw::c_char,
+    msg: *const std::os::raw::c_char,
+) {
+    // SAFETY: the logging callback owns a valid C string for this call.
+    let msg = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy();
+    if msg.contains("writer failed to start") {
+        STALLING_WRITER_ERROR_ENTERED.store(true, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// A resolver stop asks the writer for its final flush on a deadline. A
+/// writer that fails to start must not hold the writer slot while the host
+/// logs the failure.
+#[test]
+fn history_writer_start_failure_log_never_holds_the_flush_wait() {
+    let history = Arc::new(History::new());
+    STALLING_WRITER_ERROR_ENTERED.store(false, Ordering::SeqCst);
+    let _callback = crate::log_hooks::install_test_log_callback(stall_on_writer_error);
+
+    let starting = {
+        let history = Arc::clone(&history);
+        std::thread::spawn(move || {
+            FORCE_WRITER_SPAWN_FAILURE.with(|f| f.set(true));
+            history.ensure_writer()
+        })
+    };
+    let wait_started = std::time::Instant::now();
+    while !STALLING_WRITER_ERROR_ENTERED.load(Ordering::SeqCst) {
+        assert!(wait_started.elapsed() < std::time::Duration::from_secs(3));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let started = std::time::Instant::now();
+    let outcome = history.begin_flush_wait(std::time::Duration::ZERO);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(200),
+        "begin_flush_wait waited {elapsed:?} on a host log callback"
+    );
+    assert!(matches!(outcome, FlushWaitOutcome::WriterGone));
+    assert!(!starting.join().unwrap());
+}

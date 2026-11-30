@@ -1,0 +1,42 @@
+{
+  "description": "dns_config_validate_json protocol errors: null_input. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "meta is NULL, 0",
+      "meta": null,
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "null_input",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta is NULL with a non-zero length",
+      "meta": {
+        "null_with_length": 4
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "null_input",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta is checked before the documents",
+      "meta": null,
+      "doc1": {
+        "text": "not json"
+      },
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "null_input",
+        "part": "meta"
+      }
+    }
+  ]
+}

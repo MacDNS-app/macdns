@@ -1,0 +1,82 @@
+{
+  "comment": [
+    "Swift: ConfigRevisionPolicy.canonicalPayload.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "revision_canonical_payload",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "drops configRevision and timestamp, sorts keys",
+      "note": "Approved writes / unescaped, as serde_json does.",
+      "meta": {
+        "op": "revision_canonical_payload"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"timestamp\":1,\"b\":1,\"a\":\"x/y\"}"
+      },
+      "baseline": {
+        "payload": "{\"a\":\"x\\/y\",\"b\":1}"
+      },
+      "approved": {
+        "payload": "{\"a\":\"x/y\",\"b\":1}"
+      }
+    },
+    {
+      "name": "decision 6 numbers",
+      "note": "Decision 6",
+      "meta": {
+        "op": "revision_canonical_payload"
+      },
+      "doc1": {
+        "text": "{\"n\":[7.1,7.10000000000000000,1e16,2.0000000000000001,1.200,7.0]}"
+      },
+      "baseline": {
+        "payload": "{\"n\":[7.0999999999999996,7.1,10000000000000000,2,1.2,7]}"
+      },
+      "approved": {
+        "payload": "{\"n\":[7.1,7.1,10000000000000000,2.0000000000000001,1.2,7]}"
+      }
+    },
+    {
+      "name": "nested objects sort too",
+      "meta": {
+        "op": "revision_canonical_payload"
+      },
+      "doc1": {
+        "text": "{\"z\":{\"b\":[{\"d\":1,\"c\":2}],\"a\":null}}"
+      },
+      "baseline": {
+        "payload": "{\"z\":{\"a\":null,\"b\":[{\"c\":2,\"d\":1}]}}"
+      }
+    },
+    {
+      "name": "blocklist is kept",
+      "meta": {
+        "op": "revision_canonical_payload"
+      },
+      "doc1": {
+        "text": "{\"blocklist\":{\"enabled\":true},\"isEnabled\":false}"
+      },
+      "baseline": {
+        "payload": "{\"blocklist\":{\"enabled\":true},\"isEnabled\":false}"
+      }
+    },
+    {
+      "name": "leading U+FEFF",
+      "note": "CTO 1B decision (b)",
+      "meta": {
+        "op": "revision_canonical_payload"
+      },
+      "doc1": {
+        "text": "{\"a\":\"﻿x\"}"
+      },
+      "baseline": {
+        "payload": "{\"a\":\"x\"}"
+      },
+      "approved": {
+        "payload": "{\"a\":\"﻿x\"}"
+      }
+    }
+  ]
+}

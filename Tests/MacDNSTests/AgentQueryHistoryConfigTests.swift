@@ -147,6 +147,20 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
         }
     }
 
+    /// `state.json` read back by Foundation holds `30.0` as a double. The
+    /// launch judges it by its value, as the core's `history_settings` does.
+    func testLaunchReadsAPersistedDoubleByItsValue() {
+        var configured: [QueryHistorySettings] = []
+
+        let applied = MacDNSAgent.configureHistoryAtLaunch(config: ["queryHistoryRetentionDays": 30.0]) { settings in
+            configured.append(settings)
+            return true
+        }
+
+        XCTAssertTrue(applied)
+        XCTAssertEqual(configured, [.default])
+    }
+
     func testRejectedLaunchConfigureReportsHistoryOff() {
         XCTAssertFalse(MacDNSAgent.configureHistoryAtLaunch(config: custom) { _ in false })
     }
@@ -192,6 +206,34 @@ final class AgentQueryHistoryConfigTests: XCTestCase {
             ),
             .default
         )
+    }
+
+    func testSaveOutcomeNamesEachVerdict() {
+        var turnedOff = QueryHistorySettings.default.stateDictionary
+        turnedOff["queryHistoryEnabled"] = false
+
+        XCTAssertEqual(MacDNSAgent.historySettingsOutcome(old: custom, new: custom), .unchanged)
+        XCTAssertEqual(
+            MacDNSAgent.historySettingsOutcome(old: [:], new: turnedOff),
+            .apply(QueryHistorySettings(enabled: false, retentionDays: 30, popularCount: 0, popularDays: 7))
+        )
+        XCTAssertEqual(
+            MacDNSAgent.historySettingsOutcome(old: ["queryHistoryRetentionDays": 8], new: [:]),
+            .apply(.default)
+        )
+        XCTAssertEqual(
+            MacDNSAgent.historySettingsOutcome(old: [:], new: ["queryHistoryRetentionDays": 8]),
+            .rejected(reason: "queryHistoryRetentionDays 8 is not one of 7, 14, 30, 90")
+        )
+    }
+
+    /// Both documents are persisted ones, so a whole number written as a
+    /// double counts by its value on either side.
+    func testSaveOutcomeReadsAPersistedDoubleByItsValue() {
+        let persisted: [String: Any] = ["queryHistoryRetentionDays": 30.0]
+
+        XCTAssertEqual(MacDNSAgent.historySettingsOutcome(old: persisted, new: persisted), .unchanged)
+        XCTAssertEqual(MacDNSAgent.historySettingsOutcome(old: [:], new: persisted), .unchanged)
     }
 
     // MARK: - Clear

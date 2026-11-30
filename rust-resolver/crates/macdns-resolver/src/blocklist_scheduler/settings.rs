@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! Translation from blocklist_settings.json (macdns format) into the
+//! Translation of the blocklist selection (macdns format) into the
 //! in-memory `BlocklistConfig` consumed by the scheduler.
 
 use super::categories::MacdnsBlocklistSettings;
-use crate::lmdb::paths::{resolve_current_db_path, resolve_existing_current_db_path};
+use crate::lmdb::containment::{open_trusted_blocklists_root, stat_at_nofollow, VerifiedDirChain};
+use crate::lmdb::paths::{
+    resolve_current_db_path_strict, resolve_existing_current_db_path_strict, with_context,
+};
 use crate::lmdb::{BlockAction, BlocklistConfig, BlocklistEntry, BlocklistError, Result};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(test)]
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+#[cfg(test)]
 const MAX_CATEGORIES: usize = 128;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -43,12 +49,14 @@ pub(super) struct TranslatedConfig {
 ///
 /// The stable pointer directory scheme is `{identifier}_{url_file_stem}.db`,
 /// where `url_file_stem` is what `CategoryLevel::toLevelString` persists as
-/// the `level` field in blocklist_settings.json. When that directory contains
-/// `.current`, the live LMDB path is resolved from the pointer so reloads can
-/// open a content-versioned env without colliding with the previous mmap.
+/// the `level` field of the `blocklist` fragment in `state.json`. When that
+/// directory contains `.current`, the live LMDB path is resolved from the
+/// pointer so reloads can open a content-versioned env without colliding with
+/// the previous mmap.
 ///
 /// The tag is the identifier only, with no level suffix. It must equal what
 /// the App decodes from lookup history with `BlocklistCategory.fromIdentifier`.
+#[cfg(test)]
 pub fn translate(
     settings: &MacdnsBlocklistSettings,
     blocklists_dir: &Path,
@@ -74,6 +82,8 @@ pub(super) fn translate_with_generation(
     }
 
     let effective_dir = effective_blocklists_dir(settings, blocklists_dir)?;
+    let verified_dir = open_effective_dir(blocklists_dir, &effective_dir)?;
+    let verified_dir = verified_dir.as_ref();
     let mut selected_base_paths = Vec::new();
     let mut full_tif_generation = FullTifGeneration::NotSelected;
     let mut retired_full_tif_path = None;
@@ -98,7 +108,7 @@ pub(super) fn translate_with_generation(
                 ["fake", "tif-1", "tif-2"]
                     .map(|stem| base_db_path(&effective_dir, &cat.identifier, stem)),
             );
-            let fake_path = resolve_db_path(&effective_dir, &cat.identifier, "fake")?;
+            let fake_path = resolve_db_path(verified_dir, &effective_dir, &cat.identifier, "fake")?;
             blocklists.push(BlocklistEntry {
                 name: cat.name.clone(),
                 tag: cat.identifier.clone(),
@@ -106,7 +116,7 @@ pub(super) fn translate_with_generation(
                 action,
             });
 
-            let (paths, generation) = resolve_full_tif_generation(&effective_dir)?;
+            let (paths, generation) = resolve_full_tif_generation(verified_dir)?;
             full_tif_generation = generation;
             if generation.migration_pending() {
                 retired_full_tif_path = Some(effective_dir.join("malware_security_tif.db"));
@@ -124,7 +134,7 @@ pub(super) fn translate_with_generation(
 
         for stem in db_stems_for_selection(&cat.identifier, &cat.level) {
             selected_base_paths.push(base_db_path(&effective_dir, &cat.identifier, &stem));
-            let db_path = resolve_db_path(&effective_dir, &cat.identifier, &stem)?;
+            let db_path = resolve_db_path(verified_dir, &effective_dir, &cat.identifier, &stem)?;
             blocklists.push(BlocklistEntry {
                 name: cat.name.clone(),
                 tag: cat.identifier.clone(),
@@ -149,60 +159,130 @@ fn base_db_path(effective_dir: &Path, identifier: &str, stem: &str) -> PathBuf {
     effective_dir.join(format!("{identifier}_{stem}.db"))
 }
 
-fn resolve_db_path(effective_dir: &Path, identifier: &str, stem: &str) -> Result<PathBuf> {
+/// Opens the effective directory through the trusted `blocklists/` root.
+/// `None` when either does not exist yet, which makes every base absent. A
+/// symlink or non-directory on the way is `Containment`.
+fn open_effective_dir(
+    blocklists_dir: &Path,
+    effective_dir: &Path,
+) -> Result<Option<VerifiedDirChain>> {
+    let not_found = |error: &BlocklistError| matches!(error, BlocklistError::Io(io) if io.kind() == std::io::ErrorKind::NotFound);
+    let root = match open_trusted_blocklists_root(blocklists_dir, false) {
+        Ok(root) => root,
+        Err(error) if not_found(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let relative = effective_dir
+        .strip_prefix(normalize_lexical(blocklists_dir))
+        .map_err(|_| {
+            BlocklistError::Config(format!(
+                "blocklist db_base_path must stay under {}: {}",
+                blocklists_dir.display(),
+                effective_dir.display()
+            ))
+        })?;
+    match root.descend(relative, false) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if not_found(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn resolve_db_path(
+    verified_dir: Option<&VerifiedDirChain>,
+    effective_dir: &Path,
+    identifier: &str,
+    stem: &str,
+) -> Result<PathBuf> {
     let base_path = base_db_path(effective_dir, identifier, stem);
-    resolve_current_db_path(&base_path).map_err(|error| {
-        BlocklistError::Config(format!(
-            "enabled category '{}' level '{}' has invalid db '{}': {}",
-            identifier,
-            stem,
-            base_path.display(),
-            error
-        ))
+    let Some(dir) = verified_dir else {
+        return Ok(base_path);
+    };
+    let base_name = base_path.file_name().unwrap_or_default();
+    resolve_current_db_path_strict(dir, base_name).map_err(|error| {
+        with_context(
+            error,
+            format!(
+                "enabled category '{}' level '{}' has invalid db '{}'",
+                identifier,
+                stem,
+                base_path.display()
+            ),
+        )
     })
 }
 
-fn resolve_full_tif_generation(effective_dir: &Path) -> Result<(Vec<PathBuf>, FullTifGeneration)> {
-    let legacy_base = effective_dir.join("malware_security_tif.db");
-    let part1_base = effective_dir.join("malware_security_tif-1.db");
-    let part2_base = effective_dir.join("malware_security_tif-2.db");
-    let retired_stable_present = legacy_base.exists();
+/// Live Full TIF selection. Both split parts win when both resolve. A part
+/// that is only pending (`Ok(None)`) falls back to the legacy env, or to the
+/// fake list alone when there is none. A part whose pointer is a plain name
+/// outside the grammar (`InvalidPointerName`) falls back only to a legacy env
+/// that validates. Every other error, `Containment` included, fails the
+/// selection so the previous live snapshot stays.
+fn resolve_full_tif_generation(
+    verified_dir: Option<&VerifiedDirChain>,
+) -> Result<(Vec<PathBuf>, FullTifGeneration)> {
+    let Some(dir) = verified_dir else {
+        return Ok((Vec::new(), FullTifGeneration::FakeOnly));
+    };
+    let legacy_name = OsStr::new("malware_security_tif.db");
+    let retired_stable_present = stat_at_nofollow(dir.dir_fd(), legacy_name)?.is_some();
 
-    let part1 = resolve_split_part(&part1_base);
-    let part2 = resolve_split_part(&part2_base);
-    if let (Some(part1), Some(part2)) = (part1, part2) {
-        return Ok((
-            vec![part1, part2],
-            FullTifGeneration::Split {
-                retired_stable_present,
-            },
-        ));
-    }
+    let part1 = resolve_split_part(dir, OsStr::new("malware_security_tif-1.db"))?;
+    let part2 = resolve_split_part(dir, OsStr::new("malware_security_tif-2.db"))?;
+    let invalid_name = match (part1, part2) {
+        (SplitPart::Ready(part1), SplitPart::Ready(part2)) => {
+            return Ok((
+                vec![part1, part2],
+                FullTifGeneration::Split {
+                    retired_stable_present,
+                },
+            ))
+        }
+        (SplitPart::InvalidName(error), _) | (_, SplitPart::InvalidName(error)) => Some(error),
+        _ => None,
+    };
 
-    match resolve_existing_current_db_path(&legacy_base)? {
-        Some(legacy) => Ok((vec![legacy], FullTifGeneration::Legacy)),
-        None => Ok((Vec::new(), FullTifGeneration::FakeOnly)),
+    let legacy = resolve_existing_current_db_path_strict(dir, legacy_name)
+        .map_err(|error| with_context(error, "legacy Full TIF database is invalid".into()))?;
+    match (legacy, invalid_name) {
+        (Some(legacy), _) => Ok((vec![legacy], FullTifGeneration::Legacy)),
+        (None, Some(error)) => Err(error),
+        (None, None) => Ok((Vec::new(), FullTifGeneration::FakeOnly)),
     }
 }
 
-fn resolve_split_part(base_path: &Path) -> Option<PathBuf> {
-    match resolve_existing_current_db_path(base_path) {
-        Ok(Some(path)) => Some(path),
+enum SplitPart {
+    Ready(PathBuf),
+    Pending,
+    InvalidName(BlocklistError),
+}
+
+fn resolve_split_part(dir: &VerifiedDirChain, base_name: &OsStr) -> Result<SplitPart> {
+    let base_path = dir.path().join(base_name);
+    match resolve_existing_current_db_path_strict(dir, base_name) {
+        Ok(Some(path)) => Ok(SplitPart::Ready(path)),
         Ok(None) => {
             log::warn!(
                 "Full TIF split part is unavailable: {}",
                 base_path.display()
             );
-            None
+            Ok(SplitPart::Pending)
         }
-        Err(error) => {
+        Err(error @ BlocklistError::InvalidPointerName(_)) => {
             log::warn!(
                 "Full TIF split part is invalid and will not be selected: {}: {}",
                 base_path.display(),
                 error
             );
-            None
+            Ok(SplitPart::InvalidName(with_context(
+                error,
+                format!("Full TIF split part {} is invalid", base_path.display()),
+            )))
         }
+        Err(error) => Err(with_context(
+            error,
+            format!("Full TIF split part {} is invalid", base_path.display()),
+        )),
     }
 }
 
@@ -236,15 +316,8 @@ fn effective_blocklists_dir(
             resolved.display()
         )));
     }
-    if let (Ok(base_real), Ok(resolved_real)) = (base.canonicalize(), resolved.canonicalize()) {
-        if !resolved_real.starts_with(&base_real) {
-            return Err(BlocklistError::Config(format!(
-                "blocklist db_base_path resolves outside {}: {}",
-                base_real.display(),
-                resolved_real.display()
-            )));
-        }
-    }
+    // Symlinks below `blocklists_dir` are refused when the path is opened
+    // (`open_effective_dir`), so no canonicalization is needed here.
     Ok(resolved)
 }
 
@@ -275,11 +348,15 @@ fn db_stems_for_selection(identifier: &str, level: &str) -> Vec<String> {
     stems.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// The scheduler applies the result via `blocklist::reload_from_config`.
+/// The file loader of `blocklist_settings.json`, the projection earlier
+/// builds fed the scheduler. Only tests read one now: the scheduler reads the
+/// `blocklist` fragment of `state.json` (`state_source`).
+#[cfg(test)]
 pub fn load_config(settings_path: &Path, blocklists_dir: &Path) -> Result<BlocklistConfig> {
     Ok(load_config_with_generation(settings_path, blocklists_dir)?.config)
 }
 
+#[cfg(test)]
 pub(super) fn load_config_with_generation(
     settings_path: &Path,
     blocklists_dir: &Path,
@@ -817,5 +894,173 @@ mod tests {
 
         let err = load_config(&path, temp.path()).unwrap_err();
         assert!(format!("{err:?}").contains("categories"));
+    }
+
+    // Strict live selection
+
+    use crate::lmdb::containment::test_support::{is_containment, mkfifo, within_two_seconds};
+    use std::os::unix::fs::symlink;
+
+    const MD5_A: &str = "0123456789abcdef0123456789abcdef";
+    const MD5_B: &str = "123456789abcdef0123456789abcdef0";
+
+    fn ads_settings(db_base_path: &str) -> MacdnsBlocklistSettings {
+        let mut settings = sample_settings();
+        settings.db_base_path = db_base_path.into();
+        settings.categories.truncate(1);
+        settings
+    }
+
+    #[test]
+    fn a_fresh_blocklists_dir_is_pending_everywhere() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        std::fs::create_dir(&dir).unwrap();
+
+        let ads = translate_with_generation(&ads_settings(""), &dir).unwrap();
+        let tif = translate_with_generation(&full_tif_settings(&dir), &dir).unwrap();
+
+        assert_eq!(
+            ads.config.blocklists[0].db_path,
+            dir.join("ads_tracking_multi.db")
+        );
+        assert_eq!(tif.full_tif_generation, FullTifGeneration::FakeOnly);
+        assert_eq!(
+            full_tif_paths(&tif),
+            vec![dir.join("malware_security_fake.db")]
+        );
+    }
+
+    #[test]
+    fn a_configured_subdirectory_with_a_pointerless_legacy_env_selects_it() {
+        let temp = TempDir::new().unwrap();
+        let configured = temp.path().join("configured");
+        drop(
+            crate::lmdb::BlocklistDb::open_for_write(configured.join("ads_tracking_multi.db"))
+                .unwrap(),
+        );
+
+        let out = translate(&ads_settings("configured"), temp.path()).unwrap();
+
+        assert_eq!(
+            out.blocklists[0].db_path,
+            configured.join("ads_tracking_multi.db")
+        );
+    }
+
+    #[test]
+    fn a_symlink_at_the_root_the_subdirectory_or_a_version_is_containment() {
+        let temp = TempDir::new().unwrap();
+        let external = temp.path().join("external");
+        drop(
+            crate::lmdb::BlocklistDb::open_for_write(external.join("ads_tracking_multi.db"))
+                .unwrap(),
+        );
+        let link_root = temp.path().join("linked-blocklists");
+        symlink(&external, &link_root).unwrap();
+        assert!(is_containment(&translate(&ads_settings(""), &link_root)));
+
+        let dir = temp.path().join("blocklists");
+        std::fs::create_dir(&dir).unwrap();
+        symlink(&external, dir.join("configured")).unwrap();
+        assert!(is_containment(&translate(
+            &ads_settings("configured"),
+            &dir
+        )));
+
+        let base = dir.join("ads_tracking_multi.db");
+        std::fs::create_dir(&base).unwrap();
+        let version = format!("ads_tracking_multi.{MD5_A}.db");
+        std::fs::write(base.join(".current"), &version).unwrap();
+        symlink(external.join("ads_tracking_multi.db"), dir.join(&version)).unwrap();
+        assert!(is_containment(&translate(&ads_settings(""), &dir)));
+
+        assert!(!external.join("ads_tracking_multi.db/.current").exists());
+    }
+
+    #[test]
+    fn a_fifo_at_current_data_or_lock_is_refused_without_blocking() {
+        for fifo in [".current", "data.mdb", "lock.mdb"] {
+            let temp = TempDir::new().unwrap();
+            let dir = temp.path().to_path_buf();
+            let versioned = publish_valid_versioned_db(&dir.join("ads_tracking_multi.db"), MD5_A);
+            let target = match fifo {
+                ".current" => dir.join("ads_tracking_multi.db/.current"),
+                name => versioned.join(name),
+            };
+            std::fs::remove_file(&target).unwrap();
+            mkfifo(&target);
+
+            let result = within_two_seconds(move || translate(&ads_settings(""), &dir));
+            assert!(is_containment(&result), "{fifo}: {result:?}");
+        }
+    }
+
+    /// A broken in-tree `.current` symlink on a split part keeps the live
+    /// snapshot (the selection fails) instead of dropping to the fake list.
+    #[test]
+    fn full_tif_symlinked_split_pointer_is_containment_not_fake_only() {
+        let temp = TempDir::new().unwrap();
+        let settings = full_tif_settings(temp.path());
+        publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
+        let part1 = temp.path().join("malware_security_tif-1.db");
+        std::fs::create_dir(&part1).unwrap();
+        symlink(temp.path().join("missing-pointer"), part1.join(".current")).unwrap();
+
+        assert!(is_containment(&translate_with_generation(
+            &settings,
+            temp.path()
+        )));
+        assert_eq!(
+            crate::lmdb::paths::resolve_existing_current_db_path(&part1).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn full_tif_pointer_to_another_base_fails_the_selection_even_with_legacy() {
+        let temp = TempDir::new().unwrap();
+        let settings = full_tif_settings(temp.path());
+        publish_valid_versioned_db(&temp.path().join("malware_security_tif.db"), MD5_A);
+        publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
+        let part1 = temp.path().join("malware_security_tif-1.db");
+        std::fs::create_dir(&part1).unwrap();
+        std::fs::write(part1.join(".current"), format!("other.{MD5_A}.db")).unwrap();
+
+        assert!(is_containment(&translate_with_generation(
+            &settings,
+            temp.path()
+        )));
+    }
+
+    #[test]
+    fn full_tif_invalid_pointer_name_without_legacy_fails() {
+        let temp = TempDir::new().unwrap();
+        let settings = full_tif_settings(temp.path());
+        let part1 = temp.path().join("malware_security_tif-1.db");
+        std::fs::create_dir(&part1).unwrap();
+        std::fs::write(part1.join(".current"), "missing-version.db").unwrap();
+
+        assert!(matches!(
+            translate_with_generation(&settings, temp.path()),
+            Err(BlocklistError::InvalidPointerName(_))
+        ));
+    }
+
+    #[test]
+    fn full_tif_split_pointer_to_a_missing_version_fails_hard_even_with_legacy() {
+        let temp = TempDir::new().unwrap();
+        let settings = full_tif_settings(temp.path());
+        publish_valid_versioned_db(&temp.path().join("malware_security_tif.db"), MD5_A);
+        publish_valid_versioned_db(&temp.path().join("malware_security_tif-2.db"), MD5_B);
+        let part1 = temp.path().join("malware_security_tif-1.db");
+        std::fs::create_dir(&part1).unwrap();
+        std::fs::write(
+            part1.join(".current"),
+            format!("malware_security_tif-1.{MD5_A}.db"),
+        )
+        .unwrap();
+
+        assert!(translate_with_generation(&settings, temp.path()).is_err());
     }
 }

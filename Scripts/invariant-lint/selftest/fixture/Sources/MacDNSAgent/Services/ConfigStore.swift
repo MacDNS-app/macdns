@@ -1,12 +1,12 @@
 import Foundation
 
-// The agent's config transaction. Every state-file write is serialized through
-// the shared flock, so the agent and the App fallback cannot interleave.
+// The agent's blocklist edit. The configuration core writes the state file
+// under the lock this thread holds, so the agent and the App fallback cannot
+// interleave.
 struct ConfigStore {
-    func save(_ config: FullConfig) throws {
-        let encoded = try JSONEncoder().encode(config)
-        try StateFileLock.withExclusiveLock {
-            try encoded.write(to: PathResolver.stateFile)
+    func save(_ fragment: Data) throws {
+        try ConfigBindings.withStateFileLock(stateFile: PathResolver.stateFile) {
+            _ = StateFileStore.mutateBlocklist(stateFile: PathResolver.stateFile, fragment: fragment)
         }
     }
 }

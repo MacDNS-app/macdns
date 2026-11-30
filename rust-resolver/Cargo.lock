@@ -1146,6 +1146,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "macdns-config"
+version = "0.1.0"
+dependencies = [
+ "idna",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "macdns-resolver"
 version = "1.0.0"
 dependencies = [
@@ -1160,7 +1170,9 @@ dependencies = [
  "hickory-resolver",
  "http",
  "idna",
+ "libc",
  "log",
+ "macdns-config",
  "moka",
  "num_cpus",
  "postcard",

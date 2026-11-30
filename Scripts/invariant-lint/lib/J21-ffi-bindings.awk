@@ -1,9 +1,11 @@
-# Finds single-line Swift `property = sym("symbol")` bindings and rejects
-# incomplete or unsupported bindings rather than silently skipping them.
+# Finds single-line Swift `sym("symbol")` bindings (`property = sym("symbol")`,
+# `self.property = sym("symbol")`, `let property = sym("symbol")`, and
+# `let property: Type = sym("symbol")`) and rejects incomplete or unsupported
+# bindings rather than silently skipping them.
 # Output: <file> <line> <producer|free|error> <property or diagnostic>, tab-separated.
 
 BEGIN {
-    binding_re = "(^|[^A-Za-z0-9_.])(self[.])?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*sym([ \t]*[(]|[ \t]*$)"
+    binding_re = "(^|[^A-Za-z0-9_.])((let|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*([ \t]*:[ \t]*[^=;,{}]+)?|(self[.])?[A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*sym([ \t]*[(]|[ \t]*$)"
 }
 
 {
@@ -13,8 +15,10 @@ BEGIN {
     while (match(counted, binding_re)) {
         end = RSTART + RLENGTH
         name = substr(counted, RSTART, RLENGTH)
-        sub(/[ \t]*=.*/, "", name)
-        sub(/^.*[^A-Za-z0-9_]/, "", name)
+        sub(/^[^A-Za-z0-9_]*/, "", name)
+        sub(/^(let|var)[ \t]+/, "", name)
+        sub(/^self[.]/, "", name)
+        sub(/[ \t]*[:=].*$/, "", name)
         tail = substr(code, end)
         if (substr(counted, end - 1, 1) == "(" && match(tail, /^[ \t]*"[A-Za-z_][A-Za-z0-9_]*"[ \t]*[)]/)) {
             symbol = substr(tail, RSTART, RLENGTH)

@@ -25,19 +25,30 @@ BEGIN {
     pvar_re = "(^|[^A-Za-z0-9_])" pvar "([^A-Za-z0-9_]|$)"
     let_re = "(^|[^A-Za-z0-9_])let[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*"
     defer_re = "(^|[^A-Za-z0-9_])defer[ \t]*[{]"
+    recv_chain_re = "([A-Za-z_][A-Za-z0-9_]*[ \t]*[?]?[ \t]*[.][ \t]*)*"
 }
 
 function region_reset(lineno,   key, n, i, parts) {
     fn_line = lineno
     uses_producer = 0
+    sym_bound_here = 0
     defers = ""
+    for (key in pvar_prop) delete pvar_prop[key]
+    for (key in fvar_prop) delete fvar_prop[key]
     for (key in producer_alias) delete producer_alias[key]
     for (key in free_alias) delete free_alias[key]
     for (key in results) delete results[key]
     for (key in declared) delete declared[key]
+    for (key in receivers) delete receivers[key]
+    pvar_prop[pvar] = 1
     producer_alias[pvar] = 1
     n = split(fvars, parts, "|")
-    for (i = 1; i <= n; i++) if (parts[i] != "") free_alias[parts[i]] = 1
+    for (i = 1; i <= n; i++) {
+        if (parts[i] != "") {
+            fvar_prop[parts[i]] = 1
+            free_alias[parts[i]] = 1
+        }
+    }
     producer_calls = 0
     result_count = 0
     ddepth = 0
@@ -45,8 +56,8 @@ function region_reset(lineno,   key, n, i, parts) {
     unsafe_free = 0
 }
 
-function region_end(   ptr, alias, ok) {
-    if (uses_producer) {
+function region_end(   ptr, alias, ok, free_re) {
+    if (uses_producer && !(sym_bound_here && producer_calls == 0)) {
         call_sites++
         if (unresolved != "") printf("%d\t%s\n", fn_line, unresolved)
         if (producer_calls == 0 || producer_calls != result_count) {
@@ -56,7 +67,12 @@ function region_end(   ptr, alias, ok) {
         for (ptr in results) {
             ok = 0
             for (alias in free_alias) {
-                if (defers ~ "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*[?]?[ \t]*[(][ \t]*" ptr "[ \t]*[)]") ok = 1
+                if (alias in fvar_prop) {
+                    free_re = "(^|[^A-Za-z0-9_.])" recv_chain_re alias "[ \t]*[?]?[ \t]*[(][ \t]*" ptr "[ \t]*[)]"
+                } else {
+                    free_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*[?]?[ \t]*[(][ \t]*" ptr "[ \t]*[)]"
+                }
+                if (defers ~ free_re) ok = 1
             }
             if (!ok) {
                 printf("%d\t%s\n", results[ptr],
@@ -71,7 +87,17 @@ function region_end(   ptr, alias, ok) {
     state = "SCAN"
 }
 
-function scan_bindings(code,   rest, binding, id, rhs, source, suffix, relevant) {
+function record_receiver(chain,   recv, root_recv) {
+    recv = chain
+    sub(/[.][ \t]*[A-Za-z_][A-Za-z0-9_]*$/, "", recv)
+    sub(/^self[ \t]*[.][ \t]*/, "", recv)
+    if (match(recv, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+        root_recv = substr(recv, 1, RLENGTH)
+        if (root_recv != "self" && root_recv != "Self") receivers[root_recv] = 1
+    }
+}
+
+function scan_bindings(code,   rest, binding, id, rhs, chain, has_receiver, is_self_recv, source, suffix, matches_prod, matches_free, relevant) {
     rest = code
     while (match(rest, let_re)) {
         binding = substr(rest, RSTART, RLENGTH)
@@ -79,20 +105,25 @@ function scan_bindings(code,   rest, binding, id, rhs, source, suffix, relevant)
         sub(/[ \t]*=.*/, "", binding)
         id = binding
         rhs = substr(rest, RSTART + RLENGTH)
-        source = rhs
-        sub(/^self[.]/, "", source)
-        if (!match(source, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+        if (!match(rhs, "^" recv_chain_re "[A-Za-z_][A-Za-z0-9_]*")) {
             rest = rhs
             continue
         }
-        suffix = il_trim(substr(source, RLENGTH + 1))
-        source = substr(source, 1, RLENGTH)
-        relevant = (id in producer_alias || id in free_alias || id in results || source in producer_alias || source in free_alias)
-        if (relevant && (id in declared || id in producer_alias || id in free_alias || id in results)) {
+        chain = substr(rhs, 1, RLENGTH)
+        suffix = il_trim(substr(rhs, RLENGTH + 1))
+        has_receiver = (index(chain, ".") > 0)
+        is_self_recv = (chain ~ /^self[ \t]*[.][ \t]*[A-Za-z_][A-Za-z0-9_]*$/)
+        source = chain
+        sub(/^.*[.][ \t]*/, "", source)
+        matches_prod = ((!has_receiver || is_self_recv) && (source in producer_alias)) || (has_receiver && (source in pvar_prop))
+        matches_free = ((!has_receiver || is_self_recv) && (source in free_alias)) || (has_receiver && (source in fvar_prop))
+        relevant = (id in producer_alias || id in free_alias || id in results || id in receivers || matches_prod || matches_free)
+        if (relevant && (id in declared || id in producer_alias || id in free_alias || id in results || id in receivers)) {
             unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " id
         }
         declared[id] = 1
-        if (source in producer_alias) {
+        if (matches_prod) {
+            if (has_receiver) record_receiver(chain)
             if (suffix ~ /^[?]?[ \t]*[(]/) {
                 results[id] = FNR
                 result_count++
@@ -102,7 +133,8 @@ function scan_bindings(code,   rest, binding, id, rhs, source, suffix, relevant)
                 unresolved = "unsupported producer alias binding: " id
             }
         }
-        if (source in free_alias) {
+        if (matches_free) {
+            if (has_receiver) record_receiver(chain)
             if (suffix == "" || suffix ~ /^(,|else([^A-Za-z0-9_]|$)|[;}])/) {
                 free_alias[id] = 1
             } else {
@@ -163,23 +195,46 @@ function scan_scope_aliases(code, header,   alias) {
     for (alias in results) {
         if (alias_shadowed(code, alias, header)) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
     }
+    for (alias in receivers) {
+        if (alias_shadowed(code, alias, header)) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
+    }
 }
 
-function scan_body_line(code,   alias, rest, call_re, assign_re) {
-    if (code ~ pvar_re && code !~ /sym[ ]*[(]/) uses_producer = 1
-    for (alias in producer_alias) {
-        assign_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*=[^=]"
-        if (code ~ assign_re && code !~ /sym[ \t]*[(]/) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
+function scan_body_line(code,   is_sym_bind, alias, rest, call_re, assign_re) {
+    is_sym_bind = (ddepth == 0 && code !~ defer_re && code ~ /=[ \t]*sym[ \t]*[(]/)
+    if (is_sym_bind && code ~ pvar_re) sym_bound_here = 1
+    if (code ~ pvar_re && !is_sym_bind) uses_producer = 1
+    if (!is_sym_bind) {
+        for (alias in producer_alias) {
+            if (alias in pvar_prop) {
+                assign_re = "(^|[^A-Za-z0-9_.])" recv_chain_re alias "[ \t]*=[^=]"
+            } else {
+                assign_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*=[^=]"
+            }
+            if (code ~ assign_re) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
+        }
+        for (alias in free_alias) {
+            if (alias in fvar_prop) {
+                assign_re = "(^|[^A-Za-z0-9_.])" recv_chain_re alias "[ \t]*=[^=]"
+            } else {
+                assign_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*=[^=]"
+            }
+            if (code ~ assign_re) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
+        }
+        for (alias in receivers) {
+            assign_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*=[^=]"
+            if (code ~ assign_re) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
+        }
+        scan_bindings(code)
+        scan_scope_aliases(code, 0)
     }
-    for (alias in free_alias) {
-        assign_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*=[^=]"
-        if (code ~ assign_re && code !~ /sym[ \t]*[(]/) unresolved = "unsupported FFI ownership scope: alias is shadowed or reassigned: " alias
-    }
-    scan_bindings(code)
-    scan_scope_aliases(code, 0)
     for (alias in producer_alias) {
         rest = code
-        call_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*[?]?[ \t]*[(]"
+        if (alias in pvar_prop) {
+            call_re = "(^|[^A-Za-z0-9_.])" recv_chain_re alias "[ \t]*[?]?[ \t]*[(]"
+        } else {
+            call_re = "(^|[^A-Za-z0-9_.])(self[.])?" alias "[ \t]*[?]?[ \t]*[(]"
+        }
         while (match(rest, call_re)) {
             producer_calls++
             rest = substr(rest, RSTART + RLENGTH)
@@ -187,7 +242,8 @@ function scan_body_line(code,   alias, rest, call_re, assign_re) {
     }
     scan_defers(code)
     if (code ~ /(^|[^A-Za-z0-9_])func[ \t]+[A-Za-z0-9_]+/) unresolved = "unsupported FFI ownership scope: nested function scope"
-    if (code ~ /(^|[^A-Za-z0-9_])free[ ]*[(]/ || code ~ /[.]deallocate[ ]*[(]/) unsafe_free = 1
+    if (code ~ /[.]deallocate[ ]*[(]/ || code ~ /(Darwin|Glibc)[.]free[ ]*[(]/) unsafe_free = 1
+    if (!("free" in free_alias) && code ~ /(^|[^A-Za-z0-9_.])free[ ]*[(]/) unsafe_free = 1
 }
 
 FNR == 1 {

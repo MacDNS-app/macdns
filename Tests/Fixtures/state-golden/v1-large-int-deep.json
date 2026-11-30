@@ -1,0 +1,244 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v1-large-int-deep",
+  "note": "A 50-digit integer and 100000000000000000e127 nested 20 levels deep, at the top level and inside an unknown key of a zone.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":3,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]]}]}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"schemaVersion\":1}",
+            "extracted_revision": 3,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: the 50-digit integers and 100000000000000000e127 keep every digit.",
+          "approved": {
+            "document": "{\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"schemaVersion\":1}",
+            "extracted_revision": 3,
+            "status": "valid"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsOverrides\":[],\"schemaVersion\":1}",
+            "extracted_revision": 3,
+            "status": "valid",
+            "ui_document": "{\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsOverrides\":[],\"schemaVersion\":1}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: the 50-digit integer and 100000000000000000e127 keep their exact value at every depth.",
+          "approved": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"dnsOverrides\":[],\"schemaVersion\":1}",
+            "extracted_revision": 3,
+            "status": "valid",
+            "ui_document": "{\"schemaVersion\":1,\"configRevision\":3,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"customZones\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]]}],\"dnsOverrides\":[]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 3,
+            "status": "loaded",
+            "ui_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6: the 50-digit integer and 100000000000000000e127 keep their exact value at every depth.",
+          "approved": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":3,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 3,
+            "status": "loaded",
+            "ui_document": "{\"configRevision\":3,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]],\"customZones\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,100000000000000000e127]]]]]]]]]]]]]]]]]]]]}],\"dnsOverrides\":[],\"isEnabled\":false,\"dnssecEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"prefetchEnabled\":true,\"serveExpiredEnabled\":true,\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"dohDispatchMode\":\"staggeredParallel\",\"dnsAnswerRefinementEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"blockDohDotEnabled\":false,\"allowlist\":[]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 3
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": 4,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"configRevision\" : 4,\n  \"customZones\" : [\n\n  ],\n  \"deep\" : [\n    [\n      [\n        [\n          [\n            [\n              [\n                [\n                  [\n                    [\n                      [\n                        [\n                          [\n                            [\n                              [\n                                [\n                                  [\n                                    [\n                                      [\n                                        [\n                                          12345678901234567890123456789012345678900000000000,\n                                          1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n                                        ]\n                                      ]\n                                    ]\n                                  ]\n                                ]\n                              ]\n                            ]\n                          ]\n                        ]\n                      ]\n                    ]\n                  ]\n                ]\n              ]\n            ]\n          ]\n        ]\n      ]\n    ]\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"configRevision\" : 4,\n  \"customZones\" : [\n\n  ],\n  \"deep\" : [\n    [\n      [\n        [\n          [\n            [\n              [\n                [\n                  [\n                    [\n                      [\n                        [\n                          [\n                            [\n                              [\n                                [\n                                  [\n                                    [\n                                      [\n                                        [\n                                          12345678901234567890123456789012345678901234567890,\n                                          100000000000000000e127\n                                        ]\n                                      ]\n                                    ]\n                                  ]\n                                ]\n                              ]\n                            ]\n                          ]\n                        ]\n                      ]\n                    ]\n                  ]\n                ]\n              ]\n            ]\n          ]\n        ]\n      ]\n    ]\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: the 50-digit integer keeps every digit."
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 3,
+            "detail": null,
+            "next_revision": 4,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678900000000000,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 3,
+            "detail": null,
+            "next_revision": 4,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[{\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"deep\":[[[[[[[[[[[[[[[[[[[[12345678901234567890123456789012345678901234567890,1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]]]]]]]]]]]]]]]]]]]],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "note": "Decision 6: the 50-digit integer keeps every digit."
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 4,\n  \"customZones\" : [\n\n  ],\n  \"deep\" : [\n    [\n      [\n        [\n          [\n            [\n              [\n                [\n                  [\n                    [\n                      [\n                        [\n                          [\n                            [\n                              [\n                                [\n                                  [\n                                    [\n                                      [\n                                        [\n                                          12345678901234567890123456789012345678900000000000,\n                                          1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n                                        ]\n                                      ]\n                                    ]\n                                  ]\n                                ]\n                              ]\n                            ]\n                          ]\n                        ]\n                      ]\n                    ]\n                  ]\n                ]\n              ]\n            ]\n          ]\n        ]\n      ]\n    ]\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"configRevision\" : 4,\n  \"customZones\" : [\n\n  ],\n  \"deep\" : [\n    [\n      [\n        [\n          [\n            [\n              [\n                [\n                  [\n                    [\n                      [\n                        [\n                          [\n                            [\n                              [\n                                [\n                                  [\n                                    [\n                                      [\n                                        [\n                                          12345678901234567890123456789012345678901234567890,\n                                          100000000000000000e127\n                                        ]\n                                      ]\n                                    ]\n                                  ]\n                                ]\n                              ]\n                            ]\n                          ]\n                        ]\n                      ]\n                    ]\n                  ]\n                ]\n              ]\n            ]\n          ]\n        ]\n      ]\n    ]\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: the 50-digit integer keeps every digit."
+        }
+      ]
+    }
+  ]
+}

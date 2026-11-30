@@ -1,0 +1,109 @@
+{
+  "description": "dns_config_validate_json protocol errors: invalid_argument. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "raw 0x00 byte in meta",
+      "meta": {
+        "hex": "7b226f70223a2278227d00"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "raw 0x00 byte inside a string",
+      "meta": {
+        "hex": "7b226f70223a22610062227d"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta is an array",
+      "meta": {
+        "text": "[]"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta is a string",
+      "meta": {
+        "text": "\"no_such_op\""
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta has no op",
+      "meta": {
+        "text": "{}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "op is a number",
+      "meta": {
+        "text": "{\"op\":1}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "op is null",
+      "meta": {
+        "text": "{\"op\":null}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "the first op key wins",
+      "meta": {
+        "text": "{\"op\":1,\"op\":\"no_such_op\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_argument",
+        "part": "meta"
+      }
+    }
+  ]
+}

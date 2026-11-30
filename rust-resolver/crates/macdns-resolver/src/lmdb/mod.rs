@@ -3,6 +3,8 @@
 
 pub mod allowlist;
 pub mod config;
+#[cfg(unix)]
+pub(crate) mod containment;
 pub mod db;
 pub mod domain;
 pub mod http;
@@ -35,6 +37,14 @@ pub enum BlocklistError {
     Config(String),
     #[error("Validation error: {0}")]
     Validation(String),
+    /// A path under `blocklists/` is a symlink, a non-directory, a FIFO or
+    /// device, or was moved or swapped while in use. Never repaired or
+    /// followed.
+    #[error("Containment error: {0}")]
+    Containment(String),
+    /// A `.current` pointer is a plain name outside the publisher's grammar.
+    #[error("Invalid pointer name: {0}")]
+    InvalidPointerName(String),
 }
 
 pub type Result<T> = std::result::Result<T, BlocklistError>;

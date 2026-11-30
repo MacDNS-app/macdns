@@ -178,11 +178,14 @@ struct OverridesPopover: View {
         return true
     }
 
+    /// A refused add keeps the form open with the reason.
     private func addOverride() {
         guard validateOverride() else { return }
-        viewModel.dnsOverrides.append(
-            DNSOverride(domain: domain, value: value, qtype: qtype)
-        )
+        let added = viewModel.dnsOverrides + [DNSOverride(domain: domain, value: value, qtype: qtype)]
+        if let rejection = viewModel.applyPolicyEdit(overrides: added) {
+            validationError = rejection
+            return
+        }
         resetForm()
     }
 
@@ -200,6 +203,8 @@ struct OverrideMenuRow: View {
     @ObservedObject var viewModel: AppViewModel
     let textColor: Color
     @State private var isHovered = false
+    /// Why the last toggle was refused, shown as the row's help.
+    @State private var toggleError: String?
 
     private var cnameConflictMessage: String? {
         guard !override.enabled else { return nil }
@@ -242,14 +247,15 @@ struct OverrideMenuRow: View {
         .contentShape(Rectangle())
         .onTapGesture {
             guard cnameConflictMessage == nil else { return }
-            if let index = viewModel.dnsOverrides.firstIndex(where: { $0.id == override.id }) {
-                viewModel.dnsOverrides[index].enabled.toggle()
-            }
+            guard let index = viewModel.dnsOverrides.firstIndex(where: { $0.id == override.id }) else { return }
+            var overrides = viewModel.dnsOverrides
+            overrides[index].enabled.toggle()
+            toggleError = viewModel.applyPolicyEdit(overrides: overrides)
         }
         .onHover { hovering in
             isHovered = hovering
         }
-        .help(cnameConflictMessage ?? "")
+        .help(cnameConflictMessage ?? toggleError ?? "")
     }
 
 }

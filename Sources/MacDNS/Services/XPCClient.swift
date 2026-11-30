@@ -58,6 +58,28 @@ extension FullConfigReadResponse {
             )
         }
     }
+
+    /// `loadResult` with what the App can compare the configuration by. Only
+    /// an Agent that sent both exact fields is read exactly. An older Agent
+    /// sends neither.
+    var authoritativeResult: Result<AuthoritativeConfig, XPCError> {
+        loadResult.map { config in
+            guard
+                extractedRevision != nil,
+                let canonicalDocumentBase64,
+                let canonical = Data(base64Encoded: canonicalDocumentBase64)
+            else {
+                return AuthoritativeConfig(
+                    displayConfig: config,
+                    provenance: .legacyAgentWithoutExactMetadata
+                )
+            }
+            return AuthoritativeConfig(
+                displayConfig: config,
+                provenance: .rustExact(canonicalDocument: canonical)
+            )
+        }
+    }
 }
 
 class XPCClient {
@@ -88,7 +110,8 @@ class XPCClient {
     /// per App session: enough to diagnose a rejected Agent, not enough to flood.
     private var didLogConnectionInvalidation = false
 
-    private let defaultTimeout: TimeInterval = 5.0
+    /// The deadline of every read, `getFullConfigAsync` included.
+    let defaultTimeout: TimeInterval = 5.0
 
     /// Starting the resolver, validating and activating each wait for one
     /// license operation in the Agent. The margin covers XPC and, on resolver
@@ -225,16 +248,26 @@ class XPCClient {
     func getFullConfigAsync(
         timeout: TimeInterval? = nil
     ) async -> Result<[String: Any], XPCError> {
+        await readAuthoritativeConfigAsync(timeout: timeout).map(\.displayConfig)
+    }
+
+    /// The Agent's configuration and what the App can compare it by, within
+    /// one bounded read.
+    func readAuthoritativeConfigAsync(
+        timeout: TimeInterval? = nil
+    ) async -> Result<AuthoritativeConfig, XPCError> {
         await withResultTimeout(seconds: timeout) { [self] in
             guard let response = await self.readFullConfigResponse() else {
-                return await self.getFullConfigWithoutReason()
+                return await self.getFullConfigWithoutReason().map {
+                    AuthoritativeConfig(displayConfig: $0, provenance: .legacyAgentWithoutExactMetadata)
+                }
             }
             if response.status != .loaded {
                 self.logger.error(
                     "Agent could not serve the configuration: \(response.status.rawValue, privacy: .public)"
                 )
             }
-            return response.loadResult
+            return response.authoritativeResult
         }
     }
 

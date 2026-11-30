@@ -3,13 +3,12 @@
 
 // ## In-process dylib contract
 //
-// - `ResolverModule.shared` is the sole owner of the dylib handle. `dlopen`
-//   runs at most once per agent lifetime (idempotent `load()`) and the handle
-//   is never `dlclose`d, so resolved symbol pointers stay valid for the whole
-//   process. `RTLD_NODELETE` is unnecessary for the same reason.
-// - Every read and write of `startTime` goes through `stateLock`. `start()` and
-//   `stop()` write it on the agent setup queue, and `isWarmingUp()` reads it on
-//   the CaptivePortalDetector queue.
+// - `CoreDylib.shared` is the sole owner of the dylib handle. `dlopen` runs at
+//   most once per process lifetime and the handle is never `dlclose`d, so
+//   resolved symbol pointers stay valid for the whole process.
+// - Every read and write of `startTime`, `paths`, `bindingsLoaded` and
+//   `maintenanceTimerRequested` goes through `stateLock`. `start()` and `stop()` write `startTime` on the agent
+//   setup queue, and `isWarmingUp()` reads it on the CaptivePortalDetector queue.
 // - Every `@convention(c)` closure handed to the dylib is non-capturing and
 //   reaches only global singletons. Rust invokes them from its own threads,
 //   and a capture would need a heap trampoline the Rust side cannot free.
@@ -27,12 +26,16 @@ import Shared
 
 private typealias DnsInitFn = @convention(c) (UInt16) -> Int32
 private typealias DnsShutdownFn = @convention(c) (Int32) -> Int32
+private typealias DnsShutdownWithTimeoutFn = @convention(c) (Int32, UInt64) -> Int32
+private typealias DnsLifecycleStateFn = @convention(c) () -> Int32
+private typealias DnsWaitUntilStoppedFn = @convention(c) (UInt64) -> Int32
+private typealias DnsCurrentSessionGenerationFn = @convention(c) () -> UInt64
+private typealias DnsBoundPortFn = @convention(c) () -> UInt16
 private typealias DnsIsReadyFn = @convention(c) () -> Int32
 private typealias DnsSetProxyBypassRequestedFn = @convention(c) (Int32) -> Int32
 private typealias DnsConfigureProxyControlFn =
     @convention(c) (UnsafePointer<UInt8>, Int, UnsafePointer<UInt8>, Int) -> Int32
 private typealias DnsClearProxyControlFn = @convention(c) () -> Int32
-private typealias DnsReloadBlFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsStatsSnapshotFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 private typealias DnsEnableFwdFn = @convention(c) (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Int32
 private typealias DnsDisableFwdFn = @convention(c) () -> Int32
@@ -40,13 +43,13 @@ private typealias DnsProbeRecursiveResolutionFn = @convention(c) () -> Int32
 private typealias DnsProbeNetworkDNSFn = @convention(c) (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Int32
 private typealias DnsFlushCacheFn = @convention(c) () -> Void
 private typealias DnsNetworkChgFn = @convention(c) () -> Void
-private typealias DnsSnapshotCacheFn = @convention(c) () -> Int32
+private typealias DnsMaintenanceTimerFn = @convention(c) () -> Int32
 private typealias DnsSetCachePathFn = @convention(c) (UnsafePointer<CChar>) -> Void
-private typealias BlockedCCallback =
+private typealias BlockedSampledCCallback =
     @convention(c) (
-        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>
+        UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UInt64
     ) -> Void
-private typealias DnsSetBlockedCbFn = @convention(c) (BlockedCCallback) -> Void
+private typealias DnsSetBlockedSampledCbFn = @convention(c) (BlockedSampledCCallback?) -> Int32
 private typealias QueryCCallback =
     @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>) -> Void
 private typealias ReplyCCallback =
@@ -73,11 +76,14 @@ private typealias DnsSetLogCbFn = @convention(c) (LogCCallback) -> Int32
 // Blocklist scheduler and allowlist FFI. Allowlist calls return 1 on success
 // and -1 on error. The list call returns a heap-allocated JSON C-string that
 // the caller frees with `dns_allowlist_free_json`, or NULL.
-private typealias DnsConfigureBlocklistFn = @convention(c) (UnsafePointer<CChar>) -> Int32
-private typealias DnsForceBlocklistUpdateStatusFn = @convention(c) () -> Int32
-private typealias DnsStartBlocklistSchedulerFn = @convention(c) () -> Int32
-private typealias BlocklistRefreshCCallback = @convention(c) () -> Void
-private typealias DnsSetBlocklistRefreshCbFn = @convention(c) (BlocklistRefreshCCallback) -> Void
+// `(state_path, blocklists_dir, expected_session)`: 1 ok, 0 error,
+// 3 session retired, -1 panic.
+private typealias DnsBlocklistFromStateFn =
+    @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UInt64) -> Int32
+private typealias DnsForceBlocklistUpdateForSessionFn = @convention(c) (UInt64) -> Int32
+private typealias DnsStartBlocklistSchedulerForSessionFn = @convention(c) (UInt64) -> Int32
+// `(state_path)`: 1 synced, 0 nothing written (the reason is logged), -1 panic.
+private typealias DnsConfigSyncAllowlistFromStateFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistSetPathFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistListFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
 private typealias DnsApplyPolicySnapshotFn =
@@ -94,6 +100,14 @@ private typealias DnsConfigureHistoryFn = @convention(c) (Int32, Int32, Int32, I
 private typealias DnsHistoryQueryFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
 private typealias DnsHistoryFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 private typealias DnsHistoryClearFn = @convention(c) () -> Int32
+
+/// Lifecycle state reported by `dns_lifecycle_state()`.
+enum ResolverLifecycleState: Equatable {
+    case stopped
+    case serving
+    case draining
+    case unknown
+}
 
 /// Layout mirror of `StatsSnapshot` in
 /// `rust-resolver/crates/macdns-resolver/src/stats.rs`: eleven `UInt64` fields
@@ -154,21 +168,81 @@ enum PolicySnapshotApplyResult: Equatable {
 }
 
 final class ResolverModule {
+    /// Filesystem paths passed to the Rust resolver engine. Production uses
+    /// `.live`; hermetic tests inject isolated temporary paths.
+    struct Paths: Equatable {
+        let resolverCacheFile: URL
+        let queryHistoryDB: URL
+        /// The `state.json` the blocklist selection is read from.
+        let stateFile: URL
+        let blocklistsDir: URL
+        let allowlistDB: URL
+
+        static var live: Paths {
+            Paths(
+                resolverCacheFile: PathResolver.resolverCacheFile,
+                queryHistoryDB: PathResolver.queryHistoryDB,
+                stateFile: PathResolver.stateFile,
+                blocklistsDir: PathResolver.blocklistsDir,
+                allowlistDB: PathResolver.allowlistDB
+            )
+        }
+    }
+
     static let shared = ResolverModule()
+
+    /// Default teardown timeout matching `dns_shutdown` (5 s) when the caller
+    /// does not supply an explicit monotonic deadline.
+    static let defaultShutdownTimeoutMs: UInt64 = 5_000
 
     /// Size `RawResolverStats` must have to be layout-compatible with the
     /// `#[repr(C)]` Rust struct. Pinned on the Rust side by
     /// `struct_layout_is_eleven_u64_fields` in stats.rs.
     static let resolverStatsByteCount = 11 * MemoryLayout<UInt64>.size
 
-    private var handle: UnsafeMutableRawPointer?
+    /// Where the blocked callback registered by `start()` writes. The C
+    /// callback cannot capture, so tests that read back the Agent's own
+    /// BLOCKED lines swap this sink instead of registering a second callback.
+    private static let blockedLineLoggerLock = NSLock()
+    private static var blockedLineLogger: BlockedLineLogging = AgentLogger.shared
+
+    static func setBlockedLineLogger(_ logger: BlockedLineLogging) {
+        blockedLineLoggerLock.withLock { blockedLineLogger = logger }
+    }
+
+    static func resetBlockedLineLoggerToLive() {
+        setBlockedLineLogger(AgentLogger.shared)
+    }
+
+    /// Set only by tests, before `load()` registers the Rust log callback.
+    /// Without an override `load()` registers a callback that writes straight
+    /// to `AgentLogger.shared`, so production log lines never take this lock:
+    /// the resolver logs synchronously, including from a stop bound to a
+    /// deadline.
+    private static let resolverLogLineLoggerLock = NSLock()
+    private static var resolverLogLineLoggerOverride: ResolverLogLineLogging?
+
+    static func setResolverLogLineLogger(_ logger: ResolverLogLineLogging) {
+        resolverLogLineLoggerLock.withLock { resolverLogLineLoggerOverride = logger }
+    }
+
+    static func resetResolverLogLineLoggerToLive() {
+        resolverLogLineLoggerLock.withLock { resolverLogLineLoggerOverride = nil }
+    }
+
+    private var bindingsLoaded = false
     private var fnInit: DnsInitFn?
     private var fnShutdown: DnsShutdownFn?
+    private var fnShutdownWithTimeout: DnsShutdownWithTimeoutFn?
+    private var fnLifecycleState: DnsLifecycleStateFn?
+    private var fnWaitUntilStopped: DnsWaitUntilStoppedFn?
+    private var fnCurrentSessionGeneration: DnsCurrentSessionGenerationFn?
+    private var fnBoundPort: DnsBoundPortFn?
     private var fnIsReady: DnsIsReadyFn?
     private var fnSetProxyBypassRequested: DnsSetProxyBypassRequestedFn?
     private var fnConfigureProxyControl: DnsConfigureProxyControlFn?
     private var fnClearProxyControl: DnsClearProxyControlFn?
-    private var fnReloadBl: DnsReloadBlFn?
+    private var fnReloadBlocklistFromState: DnsBlocklistFromStateFn?
     private var fnStatsSnapshot: DnsStatsSnapshotFn?
     private var fnEnableFwd: DnsEnableFwdFn?
     private var fnDisableFwd: DnsDisableFwdFn?
@@ -176,18 +250,19 @@ final class ResolverModule {
     private var fnProbeNetworkDNS: DnsProbeNetworkDNSFn?
     private var fnFlushCache: DnsFlushCacheFn?
     private var fnNetworkChg: DnsNetworkChgFn?
-    private var fnSnapshotCache: DnsSnapshotCacheFn?
+    private var fnStartMaintenanceTimer: DnsMaintenanceTimerFn?
+    private var fnStopMaintenanceTimer: DnsMaintenanceTimerFn?
     private var fnSetCachePath: DnsSetCachePathFn?
-    private var fnSetBlockedCallback: DnsSetBlockedCbFn?
+    private var fnSetBlockedSampledCallback: DnsSetBlockedSampledCbFn?
     private var fnSetQueryCallback: DnsSetQueryCbFn?
     private var fnSetReplyCallback: DnsSetReplyCbFn?
     private var fnSetServfailCallback: DnsSetServfailCbFn?
     private var fnSetResolverOpts: DnsSetResolverOptsFn?
     private var fnSetLogCallback: DnsSetLogCbFn?
-    private var fnConfigureBlocklist: DnsConfigureBlocklistFn?
-    private var fnForceBlocklistUpdateStatus: DnsForceBlocklistUpdateStatusFn?
-    private var fnStartBlocklistScheduler: DnsStartBlocklistSchedulerFn?
-    private var fnSetBlocklistRefreshCallback: DnsSetBlocklistRefreshCbFn?
+    private var fnConfigureBlocklistFromState: DnsBlocklistFromStateFn?
+    private var fnForceBlocklistUpdateForSession: DnsForceBlocklistUpdateForSessionFn?
+    private var fnStartBlocklistSchedulerForSession: DnsStartBlocklistSchedulerForSessionFn?
+    private var fnConfigSyncAllowlistFromState: DnsConfigSyncAllowlistFromStateFn?
     private var fnAllowlistSetPath: DnsAllowlistSetPathFn?
     private var fnAllowlistList: DnsAllowlistListFn?
     private var fnApplyPolicySnapshot: DnsApplyPolicySnapshotFn?
@@ -201,9 +276,17 @@ final class ResolverModule {
     private var fnHistoryFreeJson: DnsHistoryFreeJsonFn?
     private var fnHistoryClear: DnsHistoryClearFn?
 
-    /// Guards `startTime`, which `start()`/`stop()` write on the agent setup
-    /// queue and `isWarmingUp()` reads on the CaptivePortalDetector queue.
+    /// Guards `bindingsLoaded`, `paths`, `startTime` and
+    /// `maintenanceTimerRequested`. `start()` and `stop()` write `startTime` on
+    /// the agent setup queue, and `isWarmingUp()` reads it on the
+    /// CaptivePortalDetector queue.
     private let stateLock = NSLock()
+    private var paths: Paths
+
+    /// Set by `startMaintenanceTimer()`, cleared by `stopMaintenanceTimer()`.
+    /// The Agent asks only once, at boot, so a request made while the dylib
+    /// cannot load stays pending and the first successful load arms it.
+    private var maintenanceTimerRequested = false
 
     /// Last successful start. `isWarmingUp` uses it so the captive portal
     /// detector avoids selecting compatibility mode while hickory finishes the
@@ -211,81 +294,134 @@ final class ResolverModule {
     private var startTime: Date?
     private let warmupWindow: TimeInterval = 15
 
-    private init() {}
+    init(paths: Paths = .live) {
+        self.paths = paths
+    }
+
+    func configurePaths(_ newPaths: Paths) {
+        stateLock.withLock {
+            paths = newPaths
+        }
+    }
+
+    var currentPaths: Paths {
+        stateLock.withLock { paths }
+    }
 
     // MARK: - Lifecycle
 
-    /// Idempotent. The handle is cached on `self`. `RTLD_LAZY` defers symbol
-    /// resolution to first use. `RTLD_LOCAL` keeps symbols out of the global
-    /// namespace so the agent cannot pick up a resolver symbol through a
-    /// future third-party dylib. `RTLD_NODELETE` is omitted because the handle
-    /// is never `dlclose`d.
+    /// Idempotent. Delegates `dlopen` to `CoreDylib.shared` and atomically
+    /// publishes resolved function pointers under `stateLock`.
     private func load() -> Bool {
-        guard handle == nil else {
-            return fnInit != nil && fnShutdown != nil && fnIsReady != nil
+        let alreadyLoaded: Bool? = stateLock.withLock {
+            guard bindingsLoaded else { return nil }
+            return requiredLifecycleSymbolsBoundLocked()
         }
-        let path = PathResolver.resolverDylib
-        guard let h = dlopen(path, RTLD_LAZY | RTLD_LOCAL) else {
-            let errMsg = dlerror().map { String(cString: $0) } ?? "unknown"
-            AgentLogger.shared.error("dlopen failed: \(errMsg)")
+        if let alreadyLoaded {
+            return alreadyLoaded
+        }
+
+        let loadedHandle: UnsafeMutableRawPointer
+        switch CoreDylib.shared.ensureLoaded() {
+        case .success(let h):
+            loadedHandle = h
+        case .failure(let error):
+            AgentLogger.shared.error("resolver dylib load failed: \(error.localizedDescription)")
             return false
         }
-        handle = h
+
         func sym<T>(_ name: String) -> T? {
-            guard let p = dlsym(h, name) else { return nil }
+            guard let p = dlsym(loadedHandle, name) else { return nil }
             return unsafeBitCast(p, to: T.self)
         }
-        fnInit = sym("dns_init")
-        fnShutdown = sym("dns_shutdown")
-        fnIsReady = sym("dns_is_ready")
-        fnSetProxyBypassRequested = sym("dns_set_proxy_bypass_requested")
-        fnConfigureProxyControl = sym("dns_configure_proxy_control")
-        fnClearProxyControl = sym("dns_clear_proxy_control")
-        fnReloadBl = sym("dns_reload_blocklist")
-        fnStatsSnapshot = sym("dns_stats_snapshot")
-        fnEnableFwd = sym("dns_enable_forwarding")
-        fnDisableFwd = sym("dns_disable_forwarding")
-        fnProbeRecursiveResolution = sym("dns_probe_recursive_resolution")
-        fnProbeNetworkDNS = sym("dns_probe_network_dns")
-        fnFlushCache = sym("dns_flush_cache")
-        fnNetworkChg = sym("dns_notify_network_change")
-        fnSnapshotCache = sym("dns_snapshot_cache")
-        fnSetCachePath = sym("dns_set_cache_path")
-        fnSetBlockedCallback = sym("dns_set_blocked_callback")
-        fnSetQueryCallback = sym("dns_set_query_callback")
-        fnSetReplyCallback = sym("dns_set_reply_callback")
-        fnSetServfailCallback = sym("dns_set_servfail_callback")
-        fnSetResolverOpts = sym("dns_set_resolver_options")
-        fnSetLogCallback = sym("dns_set_log_callback")
-        fnConfigureBlocklist = sym("dns_configure_blocklist")
-        fnForceBlocklistUpdateStatus = sym("dns_force_blocklist_update_status")
-        fnStartBlocklistScheduler = sym("dns_start_blocklist_scheduler")
-        fnSetBlocklistRefreshCallback = sym("dns_set_blocklist_refresh_callback")
-        fnAllowlistSetPath = sym("dns_allowlist_set_path")
-        fnAllowlistList = sym("dns_allowlist_list")
-        fnApplyPolicySnapshot = sym("dns_apply_policy_snapshot")
-        fnApplyEphemeralRoutes = sym("dns_apply_ephemeral_routes")
-        fnApplyNetworkSnapshot = sym("dns_apply_network_snapshot")
-        fnAllowlistReplaceJson = sym("dns_allowlist_replace_json")
-        fnAllowlistFreeJson = sym("dns_allowlist_free_json")
-        fnSetHistoryPath = sym("dns_set_history_path")
-        fnConfigureHistory = sym("dns_configure_history")
-        fnHistoryQuery = sym("dns_history_query")
-        fnHistoryFreeJson = sym("dns_history_free_json")
-        fnHistoryClear = sym("dns_history_clear")
 
-        guard fnInit != nil, fnShutdown != nil, fnIsReady != nil else {
-            AgentLogger.shared.error("resolver: missing required symbols; keeping dylib loaded until agent restart")
+        var shouldRegisterLog = false
+        let valid: Bool = stateLock.withLock {
+            if bindingsLoaded {
+                return requiredLifecycleSymbolsBoundLocked()
+            }
+
+            fnInit = sym("dns_init")
+            fnShutdown = sym("dns_shutdown")
+            fnShutdownWithTimeout = sym("dns_shutdown_with_timeout")
+            fnLifecycleState = sym("dns_lifecycle_state")
+            fnWaitUntilStopped = sym("dns_wait_until_stopped")
+            fnCurrentSessionGeneration = sym("dns_current_session_generation")
+            fnBoundPort = sym("dns_bound_port")
+            fnIsReady = sym("dns_is_ready")
+            fnSetProxyBypassRequested = sym("dns_set_proxy_bypass_requested")
+            fnConfigureProxyControl = sym("dns_configure_proxy_control")
+            fnClearProxyControl = sym("dns_clear_proxy_control")
+            fnReloadBlocklistFromState = sym("dns_reload_blocklist_from_state")
+            fnStatsSnapshot = sym("dns_stats_snapshot")
+            fnEnableFwd = sym("dns_enable_forwarding")
+            fnDisableFwd = sym("dns_disable_forwarding")
+            fnProbeRecursiveResolution = sym("dns_probe_recursive_resolution")
+            fnProbeNetworkDNS = sym("dns_probe_network_dns")
+            fnFlushCache = sym("dns_flush_cache")
+            fnNetworkChg = sym("dns_notify_network_change")
+            fnStartMaintenanceTimer = sym("dns_start_maintenance_timer")
+            fnStopMaintenanceTimer = sym("dns_stop_maintenance_timer")
+            fnSetCachePath = sym("dns_set_cache_path")
+            fnSetBlockedSampledCallback = sym("dns_set_blocked_sampled_callback")
+            fnSetQueryCallback = sym("dns_set_query_callback")
+            fnSetReplyCallback = sym("dns_set_reply_callback")
+            fnSetServfailCallback = sym("dns_set_servfail_callback")
+            fnSetResolverOpts = sym("dns_set_resolver_options")
+            fnSetLogCallback = sym("dns_set_log_callback")
+            fnConfigureBlocklistFromState = sym("dns_configure_blocklist_from_state")
+            fnForceBlocklistUpdateForSession = sym("dns_force_blocklist_update_for_session")
+            fnStartBlocklistSchedulerForSession = sym("dns_start_blocklist_scheduler_for_session")
+            fnConfigSyncAllowlistFromState = sym("dns_config_sync_allowlist_from_state")
+            fnAllowlistSetPath = sym("dns_allowlist_set_path")
+            fnAllowlistList = sym("dns_allowlist_list")
+            fnApplyPolicySnapshot = sym("dns_apply_policy_snapshot")
+            fnApplyEphemeralRoutes = sym("dns_apply_ephemeral_routes")
+            fnApplyNetworkSnapshot = sym("dns_apply_network_snapshot")
+            fnAllowlistReplaceJson = sym("dns_allowlist_replace_json")
+            fnAllowlistFreeJson = sym("dns_allowlist_free_json")
+            fnSetHistoryPath = sym("dns_set_history_path")
+            fnConfigureHistory = sym("dns_configure_history")
+            fnHistoryQuery = sym("dns_history_query")
+            fnHistoryFreeJson = sym("dns_history_free_json")
+            fnHistoryClear = sym("dns_history_clear")
+
+            bindingsLoaded = true
+            let ok = requiredLifecycleSymbolsBoundLocked()
+            shouldRegisterLog = ok
+            return ok
+        }
+
+        guard valid else {
+            AgentLogger.shared.error(
+                "resolver: missing required symbols; keeping dylib loaded until agent restart"
+            )
             return false
         }
-        registerLogCallback()
-        AgentLogger.shared.info("resolver dylib loaded from \(path)")
+        if shouldRegisterLog {
+            registerLogCallback()
+            if let loadedPath = CoreDylib.shared.currentLoadedPath {
+                AgentLogger.shared.info("resolver dylib loaded from \(loadedPath)")
+            }
+            if stateLock.withLock({ maintenanceTimerRequested }) {
+                armMaintenanceTimer()
+            }
+        }
         return true
     }
 
+    private func requiredLifecycleSymbolsBoundLocked() -> Bool {
+        fnInit != nil
+            && fnShutdown != nil
+            && fnShutdownWithTimeout != nil
+            && fnLifecycleState != nil
+            && fnWaitUntilStopped != nil
+            && fnIsReady != nil
+    }
+
     /// Boots the in-process resolver. Fail-closed: if the dylib cannot load
-    /// or `dns_init` refuses the port, start() throws. Blocklist
-    /// initialization runs separately via `configureBlocklist(settingsPath:)`.
+    /// or `dns_init` refuses the port (including while `Draining`), start() throws.
+    /// Blocklist initialization runs separately via `configureBlocklist`.
     func start(port: UInt16 = 5335, options: ResolverOptions = .default) throws {
         guard load() else {
             throw NSError(
@@ -303,7 +439,6 @@ final class ResolverModule {
         registerBlockedCallback()
         registerQueryReplyCallbacks()
         registerServfailCallback()
-        registerBlocklistRefreshCallback()
         applyCachePath()
 
         guard fnInit?(port) == 1 else {
@@ -400,7 +535,7 @@ final class ResolverModule {
         // Dedicated file for the Rust snapshot format (gzip + postcard). The
         // Rust "cache restored N entries from <path>" line during dns_init
         // already logs the path.
-        let path = PathResolver.resolverCacheFile.path
+        let path = currentPaths.resolverCacheFile.path
         path.withCString { p in setPath(p) }
     }
 
@@ -412,15 +547,6 @@ final class ResolverModule {
             AgentLogger.shared.dnsServfail(domain: d, qtype: t, reason: r)
         }
         fnSetServfailCallback?(cb)
-    }
-
-    private func registerBlocklistRefreshCallback() {
-        let cb: BlocklistRefreshCCallback = {
-            DispatchQueue.main.async {
-                BlocklistManager.shared.markRefreshCompleted()
-            }
-        }
-        fnSetBlocklistRefreshCallback?(cb)
     }
 
     private func registerQueryReplyCallbacks() {
@@ -455,19 +581,22 @@ final class ResolverModule {
     /// Level mapping mirrors `log_hooks::LogCallback`: 0=Error, 1=Warn,
     /// 2=Info, 3=Debug, 4=Trace. Trace collapses to debug because
     /// `os.Logger` has no trace tier.
+    ///
+    /// The resolver calls this synchronously on its own threads, including a
+    /// stop bound to a deadline, so it must return promptly and must not block
+    /// or take locks the resolver may wait on. It only writes to `os.Logger`.
     private func registerLogCallback() {
-        let cb: LogCCallback = { level, tPtr, mPtr in
-            let target = String(cString: tPtr)
-            let msg = String(cString: mPtr)
-            let line = "[\(target)] \(msg)"
-            switch level {
-            case 0: AgentLogger.shared.error(line)
-            case 1: AgentLogger.shared.warning(line)
-            case 2: AgentLogger.shared.info(line)
-            case 3, 4: AgentLogger.shared.debug(line)
-            default: AgentLogger.shared.info(line)
-            }
+        let live: LogCCallback = { level, tPtr, mPtr in
+            ResolverModule.writeResolverLogLine(level: level, target: tPtr, message: mPtr, to: AgentLogger.shared)
         }
+        let overridable: LogCCallback = { level, tPtr, mPtr in
+            let logger =
+                ResolverModule.resolverLogLineLoggerLock.withLock { ResolverModule.resolverLogLineLoggerOverride }
+                ?? AgentLogger.shared
+            ResolverModule.writeResolverLogLine(level: level, target: tPtr, message: mPtr, to: logger)
+        }
+        let overridden = Self.resolverLogLineLoggerLock.withLock { Self.resolverLogLineLoggerOverride != nil }
+        let cb = overridden ? overridable : live
         guard let fn = fnSetLogCallback else {
             AgentLogger.shared.warning(
                 "resolver: dns_set_log_callback symbol missing — Rust log lines will stay in dylib stderr")
@@ -479,41 +608,145 @@ final class ResolverModule {
         }
     }
 
-    /// The callback runs on the resolver's own telemetry thread, behind a
-    /// bounded queue, never on the query path. It only feeds the sampled
-    /// BLOCKED log line: blocked counts live in the lookup history.
-    private func registerBlockedCallback() {
-        let cb: BlockedCCallback = { dPtr, rPtr, cPtr in
-            BlockedQueryLog.shared.record(
-                domain: String(cString: dPtr),
-                rule: String(cString: rPtr),
-                category: String(cString: cPtr)
-            )
+    private static func writeResolverLogLine(
+        level: Int32,
+        target: UnsafePointer<CChar>,
+        message: UnsafePointer<CChar>,
+        to logger: ResolverLogLineLogging
+    ) {
+        let line = "[\(String(cString: target))] \(String(cString: message))"
+        switch level {
+        case 0: logger.error(line)
+        case 1: logger.warning(line)
+        case 2: logger.info(line)
+        case 3, 4: logger.debug(line)
+        default: logger.info(line)
         }
-        fnSetBlockedCallback?(cb)
     }
 
-    /// Stops the resolver runtime.
-    ///
-    /// Returns `true` only when the resolver actually stopped: either the
-    /// shutdown call reported success, or the module no longer reports ready.
-    /// Callers must not report a successful stop to the UI without this.
-    @discardableResult
-    func stop(force: Bool = false) -> Bool {
-        guard let fnShutdown else {
-            AgentLogger.shared.error("resolver: dns_shutdown symbol missing")
-            return !isRunning()
+    /// The callback runs on the resolver's own telemetry thread, behind a
+    /// bounded queue, never on the query path. The resolver already applied
+    /// the log budget, so every call writes its line. Blocked counts live in
+    /// the stats and the lookup history, which the budget never touches.
+    private func registerBlockedCallback() {
+        let cb: BlockedSampledCCallback = { dPtr, rPtr, cPtr, suppressedBefore in
+            ResolverModule.writeBlockedLine(
+                domain: String(cString: dPtr),
+                rule: String(cString: rPtr),
+                category: String(cString: cPtr),
+                suppressedBefore: suppressedBefore,
+                to: ResolverModule.blockedLineLoggerLock.withLock { ResolverModule.blockedLineLogger }
+            )
         }
-        var stopped = fnShutdown(force ? 1 : 0) == 1
-
-        // A reported failure is still a real stop if the module went down.
-        if !stopped && !isRunning() {
-            stopped = true
-        }
-
-        guard stopped else {
+        if let fn = fnSetBlockedSampledCallback, fn(cb) != 1 {
             AgentLogger.shared.error(
-                "resolver module still running after shutdown request"
+                "resolver: dns_set_blocked_sampled_callback reported failure — BLOCKED lines will not be logged")
+        }
+    }
+
+    /// Writes one sampled BLOCKED line. A non-zero `suppressedBefore` is the
+    /// loss the budget reported, logged first so `log show` reads in order.
+    static func writeBlockedLine(
+        domain: String,
+        rule: String,
+        category: String,
+        suppressedBefore: UInt64,
+        to logger: BlockedLineLogging
+    ) {
+        if suppressedBefore > 0 {
+            logger.info("blocked telemetry: \(suppressedBefore) BLOCKED line(s) suppressed by the log budget")
+        }
+        logger.dnsBlocked(domain: domain, rule: rule, category: category)
+    }
+
+    static func remainingMilliseconds(until deadline: DispatchTime?) -> UInt64 {
+        guard let deadline else { return defaultShutdownTimeoutMs }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let target = deadline.uptimeNanoseconds
+        guard target > now else { return 0 }
+        return (target - now) / 1_000_000
+    }
+
+    func lifecycleState() -> ResolverLifecycleState {
+        let resolved: DnsLifecycleStateFn?
+        if let fn = stateLock.withLock({ fnLifecycleState }) {
+            resolved = fn
+        } else if CoreDylib.shared.currentLoadedPath != nil, load() {
+            resolved = stateLock.withLock { fnLifecycleState }
+        } else {
+            return .stopped
+        }
+        guard let resolved else { return .unknown }
+        switch resolved() {
+        case 0: return .stopped
+        case 1: return .serving
+        case 2: return .draining
+        default: return .unknown
+        }
+    }
+
+    func isStopped() -> Bool {
+        lifecycleState() == .stopped
+    }
+
+    func currentSessionGeneration() -> UInt64 {
+        guard stateLock.withLock({ bindingsLoaded }) || CoreDylib.shared.currentLoadedPath != nil else {
+            return 0
+        }
+        guard load(), let fn = stateLock.withLock({ fnCurrentSessionGeneration }) else {
+            return 0
+        }
+        return fn()
+    }
+
+    func boundPort() -> UInt16 {
+        guard stateLock.withLock({ bindingsLoaded }) || CoreDylib.shared.currentLoadedPath != nil else {
+            return 0
+        }
+        guard load(), let fn = stateLock.withLock({ fnBoundPort }) else {
+            return 0
+        }
+        return fn()
+    }
+
+    func waitUntilStopped(timeoutMs: UInt64) -> Bool {
+        if isStopped() {
+            stateLock.withLock { startTime = nil }
+            return true
+        }
+        guard load(), let fn = stateLock.withLock({ fnWaitUntilStopped }) else {
+            return false
+        }
+        _ = fn(timeoutMs)
+        let stopped = isStopped()
+        if stopped {
+            stateLock.withLock { startTime = nil }
+        }
+        return stopped
+    }
+
+    /// Stops the resolver runtime within `deadline` (or `defaultShutdownTimeoutMs`).
+    ///
+    /// Returns `true` ONLY when `dns_lifecycle_state()` confirms `Stopped (0)`.
+    /// A resolver in `Draining (2)` is never treated as stopped.
+    @discardableResult
+    func stop(force: Bool = false, deadline: DispatchTime? = nil) -> Bool {
+        let alreadyLoaded = stateLock.withLock { bindingsLoaded }
+        if !alreadyLoaded && CoreDylib.shared.currentLoadedPath == nil {
+            stateLock.withLock { startTime = nil }
+            return true
+        }
+        guard load(), let fnShutdownWithTimeout else {
+            AgentLogger.shared.error("resolver: dns_shutdown_with_timeout symbol missing")
+            return false
+        }
+        let timeoutMs = Self.remainingMilliseconds(until: deadline)
+        let raw = fnShutdownWithTimeout(force ? 1 : 0, timeoutMs)
+        let confirmedStopped = (raw == 1 && isStopped()) || isStopped()
+
+        guard confirmedStopped else {
+            AgentLogger.shared.error(
+                "resolver module still draining or running after shutdown request (state=\(lifecycleState()))"
             )
             return false
         }
@@ -651,81 +884,145 @@ final class ResolverModule {
 
     // MARK: - Cache + Network
 
-    func flushCache() { fnFlushCache?() }
-    func notifyNetworkChange() { fnNetworkChg?() }
-
-    enum CacheSnapshotResult: Equatable {
-        case wrote(entries: Int32)
-        /// The Rust side abandoned the wait on its own deadline. The write
-        /// itself continues on the blocking pool and still publishes under
-        /// the epoch check, so this is a slowness signal, not data loss.
-        case timedOut
-        /// A previous writer still owns the resolver's single-flight slot, so
-        /// this call was coalesced into it instead of starting a second writer
-        /// that would race the first on the final rename. Expected state.
-        case busy
-        case failed
-    }
-
-    /// Maps `dns_snapshot_cache`'s return code. Negative values are sentinels.
-    /// `-2` is the periodic deadline, `-3` means a writer is still running, and
-    /// anything else negative is a plain failure such as no configured path or
-    /// a runtime error, logged on the Rust side.
-    static func cacheSnapshotResult(_ raw: Int32) -> CacheSnapshotResult {
-        switch raw {
-        case 0...: return .wrote(entries: raw)
-        case -2: return .timedOut
-        case -3: return .busy
-        default: return .failed
-        }
-    }
-
-    /// Writes the live cache to the configured dump path without shutting
-    /// the module down. Called hourly from MaintenanceManager so a
-    /// crash/SIGKILL leaves at most one hour of warm-cache work behind
-    /// instead of the whole session. Blocks the caller for the duration of
-    /// the write, so call it from a background queue only.
-    func snapshotCache() -> CacheSnapshotResult {
-        guard let snap = fnSnapshotCache else { return .failed }
-        return Self.cacheSnapshotResult(snap())
-    }
-
-    /// Rebuilds the in-memory `MultiCategoryDb` from the current
-    /// `blocklist_settings.json` without touching the scheduler loop. Used
-    /// after zone regeneration and UI-driven settings saves so changes take
-    /// effect without waiting for the hourly refresh tick.
-    func reloadBlocklist() -> Bool {
-        guard load(), let fn = fnReloadBl else {
-            AgentLogger.shared.warning("resolver: dns_reload_blocklist symbol missing")
+    /// Registers the dump path before flushing. A relaunched Agent can flush
+    /// before its first `start()` set the path, and the dump left by the
+    /// previous run would otherwise survive to be restored by the next Enable.
+    /// Returns false when the dylib or the symbol is unavailable.
+    @discardableResult
+    func flushCache() -> Bool {
+        guard load() else { return false }
+        guard let flush = fnFlushCache else {
+            AgentLogger.shared.error("resolver: dns_flush_cache symbol missing, cache flush skipped")
             return false
         }
-        return PathResolver.blocklistSettings.path.withCString { fn($0) == 1 }
+        applyCachePath()
+        flush()
+        return true
+    }
+    func notifyNetworkChange() { fnNetworkChg?() }
+
+    /// Arms the resolver's hourly cache snapshot. Called once at Agent boot:
+    /// the timer runs on the resolver's process runtime, so stopping or
+    /// starting DNS never resets it, and a tick while DNS is stopped is skipped.
+    /// When the dylib cannot load yet, the request stays pending and the first
+    /// successful `load()` arms it. Arming twice is harmless because Rust keeps
+    /// the timer and its origin from the first call. A load failure and a
+    /// Rust-side panic (`-1`) are already logged where they happen.
+    func startMaintenanceTimer() {
+        stateLock.withLock { maintenanceTimerRequested = true }
+        guard load() else { return }
+        armMaintenanceTimer()
+    }
+
+    /// Disarms the hourly cache snapshot during Agent termination and drops a
+    /// request still pending. Never loads the dylib just to stop a timer that
+    /// was never armed.
+    func stopMaintenanceTimer() {
+        let stop = stateLock.withLock { () -> DnsMaintenanceTimerFn? in
+            maintenanceTimerRequested = false
+            return fnStopMaintenanceTimer
+        }
+        _ = stop?()
+    }
+
+    private func armMaintenanceTimer() {
+        guard let start = stateLock.withLock({ fnStartMaintenanceTimer }) else {
+            AgentLogger.shared.warning(
+                "resolver: dns_start_maintenance_timer symbol missing; hourly cache snapshot disabled")
+            return
+        }
+        _ = start()
     }
 
     // MARK: - Blocklist scheduler
 
-    /// Loads the settings JSON and applies the current category selection
-    /// to the live `MultiCategoryDb`. Does NOT spawn the refresh loop. Call
-    /// `startBlocklistScheduler` separately after `NetworkReadySignal`
-    /// releases. Idempotent.
-    /// - Parameter settingsPath: absolute filesystem path to
-    ///   `blocklist_settings.json`.
-    /// - Returns: `true` when the Rust side accepted the path, `false` on
-    ///   error or missing symbol. Callers must check it, because silently
-    ///   dropping the LMDB reload leaves the agent running with a stale
-    ///   category selection.
-    func configureBlocklist(settingsPath: String) -> Bool {
-        guard load(), let fn = fnConfigureBlocklist else {
-            AgentLogger.shared.warning(
-                "resolver: dns_configure_blocklist symbol missing — scheduler disabled")
-            return false
+    /// Outcome of a session-bound `configure` or `reload` blocklist call.
+    enum SessionBlocklistApplyResult: Equatable {
+        case applied
+        case sessionRetired
+        case failed
+
+        var isApplied: Bool { self == .applied }
+        var isSessionRetired: Bool { self == .sessionRetired }
+    }
+
+    static func sessionBlocklistApplyResult(_ raw: Int32) -> SessionBlocklistApplyResult {
+        switch raw {
+        case 1: return .applied
+        case 3: return .sessionRetired
+        default: return .failed
         }
-        return settingsPath.withCString { p in fn(p) == 1 }
+    }
+
+    /// Rebuilds the in-memory `MultiCategoryDb` from the `blocklist` fragment
+    /// of `stateFile` for `expectedSession`. Rust reads the fragment under
+    /// `state.json.lock`, reentrant on this thread, and uses the default
+    /// profile in memory, writing nothing, when the file is unusable.
+    func reloadBlocklist(
+        stateFile: String? = nil,
+        blocklistsDir: String? = nil,
+        expectedSession: UInt64
+    ) -> SessionBlocklistApplyResult {
+        guard load(), let fn = fnReloadBlocklistFromState else {
+            AgentLogger.shared.warning("resolver: dns_reload_blocklist_from_state symbol missing")
+            return .failed
+        }
+        return blocklistFromState(fn, stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession)
+    }
+
+    func reloadBlocklist() -> Bool {
+        reloadBlocklist(
+            stateFile: nil,
+            blocklistsDir: nil,
+            expectedSession: currentSessionGeneration()
+        ).isApplied
+    }
+
+    /// Applies the category selection of `stateFile` to the live
+    /// `MultiCategoryDb` for `expectedSession`, as `reloadBlocklist` reads it.
+    /// Does NOT spawn the refresh loop.
+    func configureBlocklist(
+        stateFile: String,
+        blocklistsDir: String? = nil,
+        expectedSession: UInt64
+    ) -> SessionBlocklistApplyResult {
+        guard load(), let fn = fnConfigureBlocklistFromState else {
+            AgentLogger.shared.warning(
+                "resolver: dns_configure_blocklist_from_state symbol missing — scheduler disabled"
+            )
+            return .failed
+        }
+        return blocklistFromState(fn, stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession)
+    }
+
+    /// `settingsPath` is the `state.json` the selection is read from.
+    func configureBlocklist(settingsPath: String) -> Bool {
+        configureBlocklist(
+            stateFile: settingsPath,
+            blocklistsDir: nil,
+            expectedSession: currentSessionGeneration()
+        ).isApplied
+    }
+
+    private func blocklistFromState(
+        _ fn: DnsBlocklistFromStateFn,
+        stateFile: String?,
+        blocklistsDir: String?,
+        _ expectedSession: UInt64
+    ) -> SessionBlocklistApplyResult {
+        let paths = currentPaths
+        let resolvedState = stateFile ?? paths.stateFile.path
+        let resolvedDir = blocklistsDir ?? paths.blocklistsDir.path
+        return resolvedState.withCString { cState in
+            resolvedDir.withCString { cDir in
+                Self.sessionBlocklistApplyResult(fn(cState, cDir, expectedSession))
+            }
+        }
     }
 
     /// Outcome of a forced refresh for the lists the user selected. A failure
     /// in a list nobody selected never shows up here.
-    enum BlocklistUpdateResult {
+    enum BlocklistUpdateResult: Equatable {
         case changed
         case unchanged
         /// Every selected list is loaded, but at least one could not be
@@ -741,8 +1038,37 @@ final class ResolverModule {
         var changedFiles: Bool { self == .changed }
     }
 
-    /// Maps `dns_force_blocklist_update_status`'s return code. Anything it
-    /// does not know is a failure.
+    /// Session-aware outcome of `dns_force_blocklist_update_for_session`.
+    enum SessionBlocklistUpdateResult: Equatable {
+        case changed
+        case unchanged
+        case loadedStale
+        case sessionRetired
+        case failed
+
+        var selectionLoaded: Bool {
+            switch self {
+            case .changed, .unchanged, .loadedStale: return true
+            case .sessionRetired, .failed: return false
+            }
+        }
+
+        var refreshed: Bool { self == .changed || self == .unchanged }
+        var changedFiles: Bool { self == .changed }
+        var isSessionRetired: Bool { self == .sessionRetired }
+
+        var legacyResult: BlocklistUpdateResult {
+            switch self {
+            case .changed: return .changed
+            case .unchanged: return .unchanged
+            case .loadedStale: return .loadedStale
+            case .sessionRetired, .failed: return .failed
+            }
+        }
+    }
+
+    /// Maps legacy forced-refresh return codes. Unknown codes (including `3`)
+    /// stay `.failed` for frozen caller contracts.
     static func blocklistUpdateResult(_ raw: Int32) -> BlocklistUpdateResult {
         switch raw {
         case 1: return .changed
@@ -752,32 +1078,48 @@ final class ResolverModule {
         }
     }
 
-    /// Synchronously drives an immediate blocklist refresh and returns when
-    /// every category has finished or failed. Blocks the caller thread, so
-    /// call it from a background queue only. Reports changed vs. unchanged so
-    /// `lastUpdated` only moves when files were published.
-    func forceBlocklistUpdateResult() -> BlocklistUpdateResult {
-        guard load(), let fn = fnForceBlocklistUpdateStatus else {
-            AgentLogger.shared.warning("resolver: dns_force_blocklist_update_status symbol missing")
-            return .failed
+    /// Maps `dns_force_blocklist_update_for_session`'s return code, handling
+    /// `3` as `.sessionRetired`.
+    static func sessionBlocklistUpdateResult(_ raw: Int32) -> SessionBlocklistUpdateResult {
+        switch raw {
+        case 1: return .changed
+        case 0: return .unchanged
+        case 2: return .loadedStale
+        case 3: return .sessionRetired
+        default: return .failed
         }
-        return Self.blocklistUpdateResult(fn())
     }
 
-    /// Spawns the in-process blocklist refresh task on the resolver's Tokio
-    /// runtime. Must be called after `configureBlocklist`. Runs one boot
-    /// refresh immediately and then ticks every hour. Idempotent. The host
-    /// defers this until `NetworkReadySignal` releases so the boot refresh
-    /// does not race Content Filter activation, which kills reqwest
-    /// connections mid-flight and leaves them stalled for the 60 s default
-    /// timeout. Returns `false` on a missing symbol or an FFI error.
-    func startBlocklistScheduler() -> Bool {
-        guard load(), let fn = fnStartBlocklistScheduler else {
+    /// Synchronously drives an immediate blocklist refresh for `expectedSession`.
+    func forceBlocklistUpdateResult(
+        expectedSession: UInt64
+    ) -> SessionBlocklistUpdateResult {
+        guard load(), let fn = fnForceBlocklistUpdateForSession else {
             AgentLogger.shared.warning(
-                "resolver: dns_start_blocklist_scheduler symbol missing — periodic refresh disabled")
+                "resolver: dns_force_blocklist_update_for_session symbol missing"
+            )
+            return .failed
+        }
+        return Self.sessionBlocklistUpdateResult(fn(expectedSession))
+    }
+
+    func forceBlocklistUpdateResult() -> BlocklistUpdateResult {
+        forceBlocklistUpdateResult(expectedSession: currentSessionGeneration()).legacyResult
+    }
+
+    /// Spawns the in-process blocklist refresh task for `expectedSession`.
+    func startBlocklistScheduler(expectedSession: UInt64) -> Bool {
+        guard load(), let fn = fnStartBlocklistSchedulerForSession else {
+            AgentLogger.shared.warning(
+                "resolver: dns_start_blocklist_scheduler_for_session symbol missing — periodic refresh disabled"
+            )
             return false
         }
-        return fn() == 1
+        return fn(expectedSession) == 1
+    }
+
+    func startBlocklistScheduler() -> Bool {
+        startBlocklistScheduler(expectedSession: currentSessionGeneration())
     }
 
     // MARK: - Allowlist
@@ -795,6 +1137,17 @@ final class ResolverModule {
             return false
         }
         return path.path.withCString { p in fn(p) == 1 }
+    }
+
+    /// Makes the allowlist LMDB hold exactly the enabled `allowlist` entries
+    /// of `stateFile`, read by Rust under `state.json.lock`. A missing file
+    /// empties it. `false` means nothing was written. Rust logged why.
+    func syncAllowlistFromState(_ stateFile: URL) -> Bool {
+        guard load(), let fn = fnConfigSyncAllowlistFromState else {
+            AgentLogger.shared.error("resolver: dns_config_sync_allowlist_from_state symbol missing")
+            return false
+        }
+        return stateFile.path.withCString { fn($0) == 1 }
     }
 
     enum AllowlistListError: Error {
@@ -845,7 +1198,7 @@ final class ResolverModule {
             let popularDays = Int32(exactly: settings.popularDays)
         else { return false }
         // Rust reads the path only on configure.
-        PathResolver.queryHistoryDB.path.withCString { setPath($0) }
+        currentPaths.queryHistoryDB.path.withCString { setPath($0) }
         return configure(settings.enabled ? 1 : 0, retentionDays, popularCount, popularDays) == 1
     }
 
@@ -894,21 +1247,15 @@ final class ResolverModule {
     /// whole-snapshot rejection the user cannot attribute to an entry is not
     /// actionable. Fails closed when no apply symbol is available instead of
     /// falling back to per-entry mutation.
-    func applyPolicySnapshot(
-        overrides: [[String: String]],
-        forwardZones: [[String: String]]
-    ) -> PolicySnapshotApplyResult {
+    ///
+    /// `snapshot` is the document `policy_build_runtime_snapshot` built
+    /// (`DNSPolicyStructuralPolicy.runtimeSnapshot`), passed on as it is.
+    func applyPolicySnapshot(_ snapshot: Data) -> PolicySnapshotApplyResult {
         guard load() else {
             return .rejected("resolver module unavailable")
         }
-        let payload: [String: Any] = [
-            "overrides": overrides,
-            "forwardZones": forwardZones,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            return .rejected("failed to encode policy snapshot")
+        guard let json = String(data: snapshot, encoding: .utf8) else {
+            return .rejected("policy snapshot is not UTF-8")
         }
 
         guard let fn = fnApplyPolicySnapshot else {

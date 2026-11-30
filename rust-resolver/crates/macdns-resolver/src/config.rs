@@ -185,3 +185,41 @@ impl Drop for ConfigGuard {
         set(self.previous.clone());
     }
 }
+
+#[cfg(test)]
+mod policy_metadata_tests {
+    use super::*;
+    use macdns_config::policy_metadata::{
+        DOH_DEFAULT_PROVIDER_IDS, DOH_DISPATCH_MODE_IDS, DOH_PROVIDER_IDS,
+    };
+
+    /// The App reads providers and dispatch modes from
+    /// `macdns_config::policy_metadata`, so the ids and FFI values the
+    /// resolver parses must be those.
+    #[test]
+    fn provider_ids_and_dispatch_values_match_policy_metadata() {
+        let order: Vec<&str> = canonical_provider_order()
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        assert_eq!(order, DOH_PROVIDER_IDS);
+        let defaults: Vec<&str> = default_provider_ids()
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        assert_eq!(defaults, DOH_DEFAULT_PROVIDER_IDS);
+        let expected = [
+            DispatchMode::Parallel,
+            DispatchMode::StaggeredParallel,
+            DispatchMode::SequentialTimeout,
+        ];
+        assert_eq!(DOH_DISPATCH_MODE_IDS.len(), expected.len());
+        for (value, mode) in expected.into_iter().enumerate() {
+            assert_eq!(DispatchMode::from_ffi(value as i32), Some(mode));
+        }
+        assert_eq!(
+            DispatchMode::from_ffi(DOH_DISPATCH_MODE_IDS.len() as i32),
+            None
+        );
+    }
+}

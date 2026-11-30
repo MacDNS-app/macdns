@@ -3,7 +3,7 @@ include helper.mk
 .PHONY: all app app-ci install dmg clean help \
         lint-swift lint-rust lint-invariants lint-invariants-selftest lint-license lint-third-party-licenses lint \
         format-swift format-rust format format-check-swift format-check-rust format-check \
-        security-rust security test-swift test-rust test ci \
+        security-rust security build-resolver-debug test-swift test-rust test ci \
         check-source-signing-inputs \
         check-notary-auth check-release-build-sequence check-release-build-sequence-selftest check-build-order-selftest check-uninstall-selftest print-build-number \
         notarize notarize-check staple release release-build \
@@ -16,6 +16,7 @@ help:
 	@echo "Build Commands:"
 	@echo "  make app            - Build release .app bundle (universal binary)"
 	@echo "  make dmg            - Build .app and create DMG for distribution"
+	@echo "  make build-resolver-debug - Build debug rust-resolver dylib with test hooks"
 	@echo ""
 	@echo "Install:"
 	@echo "  make install        - Install MacDNS.app to /Applications"
@@ -44,6 +45,7 @@ help:
 	@echo "  make format-check   - Check code formatting"
 	@echo "  make security       - Run security audit"
 	@echo "  make test           - Run all tests"
+	@echo "  make test-swift     - Run Swift tests (optional FILTER=<pattern>)"
 	@echo "  make check-source-signing-inputs - Validate proxy-control source inputs (no certificates)"
 	@echo "  make check-release-build-sequence-selftest - Prove the build sequence is derived, numeric and exported"
 	@echo "  make check-build-order-selftest - Verify release and assembly ordering with local stubs"
@@ -211,10 +213,32 @@ security-rust:
 
 security: security-rust
 
-test-swift:
+build-resolver-debug:
+	@echo "=== Building rust-resolver (debug with test-hooks) ==="
+	@cd $(RUST_RESOLVER_DIR) && cargo build --locked -p macdns-resolver --features test-hooks
+
+test-swift: build-resolver-debug
 	@echo "=== Swift Tests ==="
 	@if [ -d "Tests" ]; then \
-		swift test $(SWIFTPM_WARNING_FLAGS); \
+		meta=$$(cd $(RUST_RESOLVER_DIR) && cargo metadata --locked --no-deps --format-version 1) || { \
+			echo "Error: failed to read cargo metadata in $(RUST_RESOLVER_DIR)"; \
+			exit 1; \
+		}; \
+		target_dir=$$(printf '%s\n' "$$meta" | /usr/bin/plutil -extract target_directory raw -o - -) || { \
+			echo "Error: failed to extract target_directory from cargo metadata"; \
+			exit 1; \
+		}; \
+		if [ -z "$$target_dir" ]; then \
+			echo "Error: cargo metadata returned an empty target_directory"; \
+			exit 1; \
+		fi; \
+		dylib="$$target_dir/debug/$(RUST_RESOLVER_DYLIB)"; \
+		if [ ! -f "$$dylib" ]; then \
+			echo "Error: debug resolver dylib not found at $$dylib"; \
+			exit 1; \
+		fi; \
+		MACDNS_TEST_DYLIB_PATH="$$dylib" \
+			swift test $(SWIFTPM_WARNING_FLAGS) $(if $(strip $(FILTER)),--filter "$(strip $(FILTER))"); \
 	else \
 		echo "No Swift tests found (Tests/ directory does not exist)"; \
 	fi

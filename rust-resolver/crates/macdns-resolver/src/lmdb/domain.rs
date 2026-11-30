@@ -311,4 +311,73 @@ mod tests {
         assert_eq!(domain.len(), 253);
         assert!(DomainName::new(&domain).is_ok());
     }
+
+    /// The Allowlist editor (`ui_validate_domain` without single-label hosts)
+    /// closes on what it accepts, and the Agent then stores it through
+    /// `DomainName::new`. A name the editor accepts and this refuses would
+    /// fail the whole sync and lose the edit.
+    #[test]
+    fn every_name_the_allowlist_editor_accepts_is_stored() {
+        let l63 = "a".repeat(63);
+        let names = [
+            "*.example.com",
+            "*.Ａ.example",
+            "*.test",
+            "*.com",
+            "*.münchen.de",
+            "*.example.com.",
+            "*.*.example.com",
+            "a.*.example.com",
+            "server",
+            "test",
+            "corp",
+            "local",
+            "localhost",
+            "onion",
+            "com",
+            "Ａ",
+            "ＴＥＳＴ",
+            "foo.local",
+            "*.local",
+            "Ａ.example",
+            "K.example",
+            "é.xn--4db",
+            "☃.test",
+            "corp\u{200B}.example",
+            "ﬁ.example",
+            "①.example",
+            "ⅷ.example",
+            "ⓐ.example",
+            "ǅ.example",
+            "é.xn--mnchen-3ya",
+            "ab--é.example",
+            "ab--cd.é",
+            "٠.example",
+            "x٣۳.example",
+            "münchen.de",
+            "xn--mnchen-3ya.de",
+            "MÜNCHEN.DE",
+            "faß.de",
+            "a\u{3002}test",
+            "example.１２３",
+            "a\u{200C}.example",
+            "example.com.",
+            "_sip.example.com",
+            "example.123",
+            "cs--poligon.example",
+        ];
+        let long = [
+            format!("{l63}.{l63}.{l63}.{}", "a".repeat(61)),
+            format!("*.{l63}.{l63}.{l63}.{}", "a".repeat(59)),
+        ];
+        let candidates = names.iter().map(|name| name.to_string()).chain(long);
+        for name in candidates {
+            if macdns_config::ui_validation::validate_domain(&name, false).is_ok() {
+                assert!(
+                    DomainName::new(&name).is_ok(),
+                    "{name:?}: accepted by the Allowlist editor, refused by the store"
+                );
+            }
+        }
+    }
 }

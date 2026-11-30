@@ -1,0 +1,181 @@
+{
+  "comment": [
+    "prepare_full_config_save followed by commit_full_config_write, rollback_full_config_write or discard_full_config_tx on its tx_id.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "full_config_transaction",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "prepare then commit",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":7,\"isEnabled\":true}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 7,
+            "detail": null,
+            "next_revision": 8,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.1,\n  \"isEnabled\" : true,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.10000000000000000,\n  \"isEnabled\" : true,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: the commit and the rollback keep future as the file wrote it (7.10000000000000000)."
+        }
+      ]
+    },
+    {
+      "name": "prepare, commit, then roll back",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":7,\"isEnabled\":true}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 7,
+            "detail": null,
+            "next_revision": 8,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.1,\n  \"isEnabled\" : true,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.10000000000000000,\n  \"isEnabled\" : true,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: the commit and the rollback keep future as the file wrote it (7.10000000000000000)."
+        },
+        {
+          "meta": {
+            "op": "rollback_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.1,\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"future\" : 7.10000000000000000,\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "Decision 6: the commit and the rollback keep future as the file wrote it (7.10000000000000000)."
+        }
+      ]
+    },
+    {
+      "name": "prepare then discard",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":7,\"isEnabled\":true}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 7,
+            "detail": null,
+            "next_revision": 8,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        },
+        {
+          "meta": {
+            "op": "discard_full_config_tx",
+            "tx_id": "@TX_ID@"
+          },
+          "baseline": {
+            "status": "discarded"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    }
+  ]
+}

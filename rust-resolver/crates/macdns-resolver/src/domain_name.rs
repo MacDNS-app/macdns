@@ -1,130 +1,14 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-/// TLDs reserved for local, testing and internal use. A single-label forward
-/// zone or wildcard base is only accepted for one of these, so neither can
-/// capture an entire public TLD. Must stay identical to
-/// `DomainValidator.reservedTLDs` in `Sources/MacDNS/Utils/DomainValidator.swift`.
-const RESERVED_TLDS: &[&str] = &[
-    "cluster",
-    "corp",
-    "docker",
-    "example",
-    "home",
-    "internal",
-    "intranet",
-    "invalid",
-    "k8s",
-    "lan",
-    "local",
-    "localdomain",
-    "localhost",
-    "onion",
-    "pod",
-    "private",
-    "svc",
-    "test",
-];
+//! Adapter over `macdns_config::domain_name`, the one implementation of the
+//! owner and forward-zone name rules shared with the configuration writers.
+//! The resolver reports errors as text, so this layer only renders them.
 
-/// Where a validated name is used. The role decides whether a wildcard is
-/// accepted and whether a bare single label may be any host name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NameRole {
-    /// Override owner. Wildcards are accepted, and so is any single-label
-    /// host such as `server`, because an exact single-label owner only ever
-    /// answers for itself (see `claims_subnames`).
-    OverrideOwner,
-    /// Forward-zone apex. A zone routes every name under it, so a single
-    /// label is limited to a reserved TLD.
-    ForwardZone,
-}
-
-pub(crate) fn is_reserved_tld(label: &str) -> bool {
-    RESERVED_TLDS.contains(&label)
-}
-
-/// True when an exact override at `apex` also claims the names under it. A
-/// single label that is not a reserved TLD may be a delegated public TLD, so
-/// claiming its subnames would answer NXDOMAIN for that whole TLD.
-pub(crate) fn claims_subnames(apex: &str) -> bool {
-    apex.contains('.') || is_reserved_tld(apex)
-}
+pub(crate) use macdns_config::domain_name::{claims_subnames, NameRole};
 
 pub(crate) fn canonicalize(input: &str, role: NameRole) -> Result<String, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Err("domain is empty".into());
-    }
-    if trimmed.ends_with("..") {
-        return Err("domain has consecutive dots".into());
-    }
-
-    let without_root = trimmed.strip_suffix('.').unwrap_or(trimmed);
-    let (prefix, body) = if let Some(body) = without_root.strip_prefix("*.") {
-        if role != NameRole::OverrideOwner {
-            return Err("wildcard is not allowed".into());
-        }
-        ("*.", body)
-    } else {
-        ("", without_root)
-    };
-
-    if body.is_empty() || body.contains('*') || body.contains("..") {
-        return Err("invalid domain".into());
-    }
-
-    let ascii = if body.is_ascii() {
-        for label in body.split('.') {
-            if label.is_empty()
-                || label.len() > 63
-                || label.starts_with('-')
-                || label.ends_with('-')
-                || !label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            {
-                return Err("invalid ASCII domain".into());
-            }
-        }
-        body.to_ascii_lowercase()
-    } else {
-        idna::domain_to_ascii_strict(body)
-            .map_err(|error| format!("invalid IDN domain: {error}"))?
-            .to_ascii_lowercase()
-    };
-
-    // IDNA maps U+3002 / U+FF0E / U+FF61 onto '.', which would turn a single
-    // mistyped label into a multi-label name. The App rejects those code
-    // points outright, so a changed separator count is rejected here too.
-    let labels: Vec<&str> = ascii.split('.').collect();
-    if labels.len() != body.split('.').count() {
-        return Err("domain contains a non-ASCII label separator".into());
-    }
-
-    // One length octet per label plus the root terminator, the accounting
-    // hickory's `Name::extend_name` applies before enforcing `MAX_LENGTH`.
-    // `*` is a label of its own, so a wildcard owner spends two more octets
-    // than the base name it was stripped from.
-    let wildcard_octets = if prefix.is_empty() { 0 } else { 2 };
-    let wire_len: usize =
-        labels.iter().map(|label| label.len() + 1).sum::<usize>() + 1 + wildcard_octets;
-    if wire_len > 255 {
-        return Err("domain exceeds 255 octets on the wire".into());
-    }
-
-    let tld = labels[labels.len() - 1];
-    if !tld.is_empty() && tld.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err("top-level domain cannot be purely numeric".into());
-    }
-    let single_label_host = prefix.is_empty() && role == NameRole::OverrideOwner;
-    if labels.len() == 1 && !single_label_host && !is_reserved_tld(tld) {
-        return Err(format!(
-            "single-label domain {tld:?} is only allowed for a reserved TLD"
-        ));
-    }
-
-    let canonical = format!("{prefix}{ascii}");
-    Ok(canonical)
+    macdns_config::domain_name::canonicalize(input, role).map_err(|error| error.to_string())
 }
 
 pub(crate) fn canonicalize_lookup(input: &str) -> String {
@@ -333,6 +217,149 @@ mod conformance {
                     "canonical columns disagree for {input}"
                 );
             }
+        }
+    }
+}
+
+/// `macdns_config::domain_name::validate_rdata_target` is the offline gate for
+/// names the resolver later hands to hickory's `Name::from_str`. A target the
+/// gate accepts and hickory refuses rejects the whole policy snapshot, so this
+/// sweeps label combinations through both and fails on any such target.
+#[cfg(test)]
+mod rdata_target_admission {
+    use macdns_config::domain_name::validate_rdata_target;
+    use std::str::FromStr;
+
+    const ATOMS: &[&str] = &[
+        "a",
+        "Ab",
+        "-a",
+        "a-",
+        "ab--cd",
+        "a_b",
+        "_a",
+        "1",
+        "123",
+        "xn--4db",
+        "XN--ABC",
+        "xn--",
+        "*",
+        "a*",
+        "a b",
+        "\u{e9}",
+        "\u{c9}",
+        "\u{e9}-",
+        "-\u{e9}",
+        "ab--\u{e9}",
+        "\u{e9}_",
+        "_\u{e9}",
+        "\u{FF21}",
+        "\u{212A}",
+        "\u{df}",
+        "\u{1E9E}",
+        "\u{130}",
+        "\u{FB01}",
+        "\u{2460}",
+        "a\u{3002}b",
+        "a\u{FF0E}b",
+        "\u{0301}a",
+        "\u{05d0}",
+        "\u{05d0}1",
+        "1\u{05d0}",
+        "a\u{200d}",
+        "a\u{200c}",
+        "\u{ad}",
+        "a\u{ad}b",
+        "\u{1F980}",
+        "a\\.b",
+        "\\065",
+        "\u{e9}\\",
+        "\u{0660}",
+        "ab\u{200b}",
+        "\u{2603}",
+        "a\\ b",
+        "\\9",
+        "\\",
+        "a\\",
+        "\\\u{e9}",
+        "\\200",
+        "-\\.a",
+        "a\\-",
+        "ns\\.",
+        "host\\.east",
+        "\\.",
+        "\\\\",
+        "\\046",
+        "a\\06",
+        "\\-a",
+        "\u{e9}\\065",
+    ];
+
+    #[test]
+    fn admitted_targets_always_parse_in_hickory() {
+        let mut names = Vec::new();
+        for x in ATOMS {
+            names.push(x.to_string());
+            names.push(format!("{x}."));
+            names.push(format!("{x}.example"));
+            names.push(format!("*.{x}.example"));
+            for y in ATOMS {
+                names.push(format!("{x}.{y}"));
+            }
+        }
+        let mut admitted = 0;
+        for name in &names {
+            if validate_rdata_target(name).is_ok() {
+                admitted += 1;
+                assert!(
+                    hickory_proto::rr::Name::from_str(name).is_ok(),
+                    "{name:?} is admitted but hickory refuses it"
+                );
+            }
+        }
+        assert!(
+            admitted > names.len() / 4,
+            "the sweep must admit real names"
+        );
+    }
+
+    /// Targets the Swift baseline and hickory both accepted, which an upgraded
+    /// Agent replays from `state.json` on every start.
+    #[test]
+    fn escaped_targets_both_baselines_accepted_stay_admitted() {
+        for name in [
+            "host\\.east.caf\u{e9}.example",
+            "ns\\.",
+            "a.ns\\.",
+            "host\\065.caf\u{e9}",
+            "a\\",
+        ] {
+            assert!(
+                hickory_proto::rr::Name::from_str(name).is_ok(),
+                "{name:?} is a target hickory parses"
+            );
+            assert!(
+                validate_rdata_target(name).is_ok(),
+                "{name:?} must stay admitted"
+            );
+        }
+    }
+
+    #[test]
+    fn admitted_unescaped_targets_match_hickory_wire_form() {
+        for name in [
+            "T.Example.",
+            "m\u{fc}nchen.de",
+            "\u{FF21}.example",
+            "_dmarc.Example",
+        ] {
+            let admitted = validate_rdata_target(name).unwrap();
+            let parsed = hickory_proto::rr::Name::from_str(name).unwrap();
+            assert_eq!(
+                admitted,
+                parsed.to_lowercase().to_ascii().trim_end_matches('.'),
+                "{name:?}"
+            );
         }
     }
 }

@@ -406,6 +406,18 @@ extension AgentBoot {
 SWIFT
 expect J18 fail "ungated call to forceRefreshNow()"
 
+j18_begin "J18 catches an ungated call to the inventoried update check"
+j18_append "$BOOT" <<'SWIFT'
+
+extension AgentBoot {
+    func pollUpdatesImmediately() async {
+        AgentLogger.shared.error("polling updates without waiting for network readiness")
+        _ = await UpdateChecker.shared.checkForUpdatesWithBoundedRetry()
+    }
+}
+SWIFT
+expect J18 fail "ungated call to checkForUpdatesWithBoundedRetry()"
+
 # --- the gate keeps its subject ----------------------------------------------
 
 j18_begin "J18 catches a gate emptied of the work it was protecting"

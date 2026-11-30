@@ -4,8 +4,7 @@
 import Shared
 
 /// Resolves a blocklist settings load using the agent response first and the
-/// authoritative `state.json` file fallback second. The agent projects these
-/// settings into `blocklist_settings.json` for the resolver. When both load
+/// authoritative `state.json` file fallback second. When both load
 /// sources fail, settings stay unavailable and mutation must remain blocked
 /// so in-memory defaults cannot overwrite the user's saved categories.
 enum BlocklistSettingsLoadResolution: Equatable {

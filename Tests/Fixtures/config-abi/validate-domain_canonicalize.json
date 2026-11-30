@@ -1,0 +1,2509 @@
+{
+  "comment": [
+    "Swift: DNSPolicySemanticPolicy.canonicalName (override_owner, forward_zone) and targetNameRejection (rdata_target).",
+    "Includes every owner and target vector of Tests/Fixtures/domain-name-conformance.json; its 5 approved divergent vectors carry `approved`.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "domain_canonicalize",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "conformance owner 0: corp.example (override)",
+      "meta": {
+        "name": "corp.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 1: CORP.Example. (override)",
+      "meta": {
+        "name": "CORP.Example.",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 2: münchen.de (override)",
+      "meta": {
+        "name": "münchen.de",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 3: xn--mnchen-3ya.de (override)",
+      "meta": {
+        "name": "xn--mnchen-3ya.de",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 4: Ａ.example (override)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict. DNS-017: UTS-46 width mapping. Swift refuses instead of encoding a label the resolver folds onto a.example.",
+      "meta": {
+        "name": "Ａ.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "a.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 5: example.１ (override)",
+      "note": "DNS-017: fullwidth digit TLD. The resolver maps it to 1 and refuses a purely numeric TLD.",
+      "meta": {
+        "name": "example.１",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 6: K.example (override)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict. DNS-017: the input starts with U+212A KELVIN SIGN, not ASCII K; the resolver folds it to plain k.",
+      "meta": {
+        "name": "K.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "k.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 7: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd (forwardZone)",
+      "note": "DNS-018: 253 textual octets is 255 on the wire — the last name that still fits.",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 8: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd (forwardZone)",
+      "note": "DNS-018: 254 textual octets is 256 on the wire.",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "conformance owner 9: *.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd (override)",
+      "note": "DNS-018: the wildcard label costs two octets, so 251 base octets is the boundary.",
+      "meta": {
+        "name": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 10: *.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd (override)",
+      "note": "DNS-018: 252 base octets plus the wildcard label is 256 on the wire; both sides used to accept it.",
+      "meta": {
+        "name": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "conformance owner 11: a..b.example (override)",
+      "meta": {
+        "name": "a..b.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "conformance owner 12: example。com (override)",
+      "meta": {
+        "name": "example。com",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label example。com"
+      }
+    },
+    {
+      "name": "conformance owner 13: aא.example (override)",
+      "note": "Bidi rule: a label mixing Latin and Hebrew letters.",
+      "meta": {
+        "name": "aא.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 14: aא (override)",
+      "note": "Bidi rule applied to a single-label override owner.",
+      "meta": {
+        "name": "aא",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 15: ́a.example (override)",
+      "note": "A label cannot start with a combining mark.",
+      "meta": {
+        "name": "́a.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 16: ְא.example (override)",
+      "note": "A right-to-left label cannot start with a combining mark either.",
+      "meta": {
+        "name": "ְא.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 17: א.1example (override)",
+      "note": "Bidi rule: in a name with a right-to-left label, a left-to-right label must start with a letter.",
+      "meta": {
+        "name": "א.1example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 18: 123.א (override)",
+      "note": "Bidi rule: an all-digit label inside a name with a right-to-left label.",
+      "meta": {
+        "name": "123.א",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 19: ب١1.example (override)",
+      "note": "Bidi rule: European and Arabic-Indic digits cannot share a right-to-left label.",
+      "meta": {
+        "name": "ب١1.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "conformance owner 20: א1.example (override)",
+      "note": "A right-to-left label may end in a European digit.",
+      "meta": {
+        "name": "א1.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--1-zhc.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 21: א١.example (override)",
+      "note": "A right-to-left label may hold Arabic-Indic digits.",
+      "meta": {
+        "name": "א١.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--4db40a.example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 22: xn--4db.1example (override)",
+      "note": "All-ASCII names skip IDNA processing on both sides, A-labels included.",
+      "meta": {
+        "name": "xn--4db.1example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--4db.1example",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 23: é.xn--4db (override)",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict. Swift refuses an A-label next to Unicode text because it cannot decode and check it. The resolver decodes it to a Hebrew label and accepts the name.",
+      "meta": {
+        "name": "é.xn--4db",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "xn--9ca.xn--4db",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 24: com (forwardZone)",
+      "note": "A forward zone routes every name under it, so a single label is limited to a reserved TLD.",
+      "meta": {
+        "name": "com",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain com is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "conformance owner 25: Server (override)",
+      "note": "An exact single-label override owner is a host name and only answers for itself.",
+      "meta": {
+        "name": "Server",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "server",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance owner 26: *.server (override)",
+      "note": "A single-label wildcard would capture a whole TLD, so it stays limited to a reserved TLD.",
+      "meta": {
+        "name": "*.server",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain server is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "conformance owner 27: intranet (override)",
+      "meta": {
+        "name": "intranet",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "intranet",
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 0: target.example",
+      "meta": {
+        "name": "target.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 1: target.example.",
+      "note": "One trailing root dot is presentation syntax, not an empty label.",
+      "meta": {
+        "name": "target.example.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 2: target..example",
+      "note": "DNS-019: empty interior label.",
+      "meta": {
+        "name": "target..example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "conformance target 3: .target.example",
+      "note": "DNS-019: empty leading label.",
+      "meta": {
+        "name": ".target.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "conformance target 4: target.example..",
+      "note": "DNS-019: a second root dot is an empty label.",
+      "meta": {
+        "name": "target.example..",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "conformance target 5: _dmarc.example.com",
+      "note": "Underscore labels are legal in RDATA targets; hickory takes them through from_ascii.",
+      "meta": {
+        "name": "_dmarc.example.com",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 6: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "note": "DNS-018: 253 textual octets is exactly 255 on the wire.",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 7: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "note": "DNS-018: 254 textual octets is 256 on the wire; the old raw <= 255 check accepted it.",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "conformance target 8: münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen",
+      "note": "DNS-018 aggravation: 161 raw octets, 271 once every label is punycoded.",
+      "meta": {
+        "name": "münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen.münchen",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "conformance target 9: *.example",
+      "note": "hickory is_safe_ascii: a wildcard label is legal in a target.",
+      "meta": {
+        "name": "*.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "conformance target 10: -lead.example",
+      "note": "hickory is_safe_ascii: a dash cannot open a label.",
+      "meta": {
+        "name": "-lead.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label -lead has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "conformance target 11: target$.example",
+      "note": "hickory is_safe_ascii: punctuation outside -, _ and * is refused.",
+      "meta": {
+        "name": "target$.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label target$ has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "conformance target 12: Ａ.example",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict. DNS-017 applies to RDATA targets too; the resolver would fold this onto a.example.",
+      "meta": {
+        "name": "Ａ.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label Ａ cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label cluster as forward zone",
+      "meta": {
+        "name": "cluster",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "cluster",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label corp as forward zone",
+      "meta": {
+        "name": "corp",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "corp",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label docker as forward zone",
+      "meta": {
+        "name": "docker",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "docker",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label example as forward zone",
+      "meta": {
+        "name": "example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "example",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label home as forward zone",
+      "meta": {
+        "name": "home",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "home",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label internal as forward zone",
+      "meta": {
+        "name": "internal",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "internal",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label intranet as forward zone",
+      "meta": {
+        "name": "intranet",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "intranet",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label invalid as forward zone",
+      "meta": {
+        "name": "invalid",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "invalid",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label k8s as forward zone",
+      "meta": {
+        "name": "k8s",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "k8s",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label lan as forward zone",
+      "meta": {
+        "name": "lan",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "lan",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label local as forward zone",
+      "meta": {
+        "name": "local",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "local",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label localdomain as forward zone",
+      "meta": {
+        "name": "localdomain",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "localdomain",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label localhost as forward zone",
+      "meta": {
+        "name": "localhost",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "localhost",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label onion as forward zone",
+      "meta": {
+        "name": "onion",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "onion",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label pod as forward zone",
+      "meta": {
+        "name": "pod",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "pod",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label private as forward zone",
+      "meta": {
+        "name": "private",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "private",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label svc as forward zone",
+      "meta": {
+        "name": "svc",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "svc",
+        "error": null
+      }
+    },
+    {
+      "name": "reserved single label test as forward zone",
+      "meta": {
+        "name": "test",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "single label TEST as forward zone",
+      "meta": {
+        "name": "TEST",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "test",
+        "error": null
+      }
+    },
+    {
+      "name": "single label dev as forward zone",
+      "meta": {
+        "name": "dev",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain dev is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "single label com as forward zone",
+      "meta": {
+        "name": "com",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain com is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "single label server as forward zone",
+      "meta": {
+        "name": "server",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain server is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "override owner: empty",
+      "meta": {
+        "name": "",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain is empty"
+      }
+    },
+    {
+      "name": "override owner: only spaces",
+      "meta": {
+        "name": "   ",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain is empty"
+      }
+    },
+    {
+      "name": "override owner: root only",
+      "meta": {
+        "name": ".",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: double root",
+      "meta": {
+        "name": "..",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain has consecutive dots"
+      }
+    },
+    {
+      "name": "override owner: asterisk",
+      "meta": {
+        "name": "*",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: wildcard empty base",
+      "meta": {
+        "name": "*.",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: wildcard double",
+      "meta": {
+        "name": "*.*.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: inner asterisk",
+      "meta": {
+        "name": "a.*.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: leading dot",
+      "meta": {
+        "name": ".a.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label "
+      }
+    },
+    {
+      "name": "override owner: inner empty label",
+      "meta": {
+        "name": "a..test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain"
+      }
+    },
+    {
+      "name": "override owner: double trailing dot",
+      "meta": {
+        "name": "a.test..",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain has consecutive dots"
+      }
+    },
+    {
+      "name": "override owner: trailing dot",
+      "meta": {
+        "name": "a.test.",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "a.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: surrounding spaces are trimmed",
+      "meta": {
+        "name": "  corp.example  ",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: tab and newline trimmed",
+      "meta": {
+        "name": "\tcorp.example\n",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: inner space",
+      "meta": {
+        "name": "corp example.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label corp example"
+      }
+    },
+    {
+      "name": "override owner: leading hyphen",
+      "meta": {
+        "name": "-a.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label -a"
+      }
+    },
+    {
+      "name": "override owner: trailing hyphen",
+      "meta": {
+        "name": "a-.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label a-"
+      }
+    },
+    {
+      "name": "override owner: inner hyphen",
+      "meta": {
+        "name": "a-b.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "a-b.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: double hyphen non-xn",
+      "meta": {
+        "name": "ab--cd.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "ab--cd.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: underscore owner label",
+      "meta": {
+        "name": "_sip.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label _sip"
+      }
+    },
+    {
+      "name": "override owner: underscore inside label",
+      "meta": {
+        "name": "a_b.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label a_b"
+      }
+    },
+    {
+      "name": "override owner: numeric tld",
+      "meta": {
+        "name": "host.123",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "override owner: ip literal",
+      "meta": {
+        "name": "192.0.2.1",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "override owner: alnum tld",
+      "meta": {
+        "name": "host.123a",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "host.123a",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: ideographic full stop",
+      "meta": {
+        "name": "a。test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label a。test"
+      }
+    },
+    {
+      "name": "override owner: fullwidth full stop",
+      "meta": {
+        "name": "a．test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label a．test"
+      }
+    },
+    {
+      "name": "override owner: halfwidth ideographic full stop",
+      "meta": {
+        "name": "a｡test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label a｡test"
+      }
+    },
+    {
+      "name": "override owner: uppercase idn",
+      "meta": {
+        "name": "MÜNCHEN.de",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: decomposed idn",
+      "meta": {
+        "name": "münchen.de",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--mnchen-3ya.de",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: combining mark first",
+      "meta": {
+        "name": "́a.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: rtl label",
+      "meta": {
+        "name": "שלום.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--9dbne9b.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: rtl label ending in digit",
+      "meta": {
+        "name": "שלום1.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--1-9hcuf1d.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: mixed rtl ltr label",
+      "meta": {
+        "name": "aש.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: emoji",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "☃.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label ☃"
+      },
+      "approved": {
+        "canonical": "xn--n3h.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: label 63 octets",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: label 64 octets",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: idn label of 40 code points under 63 octets",
+      "meta": {
+        "name": "éééééééééééééééééééééééééééééééééééééééé.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--9caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: idn label of 28 code points, 66 octets once encoded",
+      "meta": {
+        "name": "一严乊乯五亹仞伃伨位佲侗侼信倆倫偐偵傚傿僤儉儮兓典冝凂凧.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: wire 255",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: wire 256",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "override owner: wildcard base wire 253 (255 with *)",
+      "meta": {
+        "name": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: wildcard base wire 254 (256 with *)",
+      "meta": {
+        "name": "*.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "domain exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "override owner: wildcard reserved single label",
+      "meta": {
+        "name": "*.test",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "*.test",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: wildcard public single label",
+      "meta": {
+        "name": "*.server",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain server is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "override owner: wildcard multi label",
+      "meta": {
+        "name": "*.corp.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "*.corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: single label host",
+      "meta": {
+        "name": "server",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "server",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: single label host uppercase",
+      "meta": {
+        "name": "SERVER.",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "server",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: nbsp trailing",
+      "meta": {
+        "name": "corp.example ",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: zero width space",
+      "note": "Owners follow the resolver: UTS-46 deletes U+200B, so the name is corp.example.",
+      "meta": {
+        "name": "corp​.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label corp​"
+      },
+      "approved": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: nul inside",
+      "meta": {
+        "name": "corp\u0000.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label corp\u0000"
+      }
+    },
+    {
+      "name": "forward zone: wildcard",
+      "meta": {
+        "name": "*.corp.example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "wildcard is not allowed"
+      }
+    },
+    {
+      "name": "forward zone: trailing dot",
+      "meta": {
+        "name": "Corp.Example.",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "forward zone: wire 255",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "error": null
+      }
+    },
+    {
+      "name": "forward zone: single label host",
+      "meta": {
+        "name": "server",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "single-label domain server is only allowed for a reserved TLD"
+      }
+    },
+    {
+      "name": "forward zone: underscore",
+      "meta": {
+        "name": "_tcp.corp.example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label _tcp"
+      }
+    },
+    {
+      "name": "forward zone: numeric tld",
+      "meta": {
+        "name": "10.in-addr.123",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "top-level domain cannot be purely numeric"
+      }
+    },
+    {
+      "name": "rdata target: empty",
+      "meta": {
+        "name": "",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target is empty"
+      }
+    },
+    {
+      "name": "rdata target: root only",
+      "meta": {
+        "name": ".",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target is empty"
+      }
+    },
+    {
+      "name": "rdata target: double root",
+      "meta": {
+        "name": "..",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "rdata target: trailing dot",
+      "meta": {
+        "name": "mail.example.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: uppercase",
+      "meta": {
+        "name": "Mail.Example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: inner empty label",
+      "meta": {
+        "name": "a..example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "rdata target: leading dot",
+      "meta": {
+        "name": ".a.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "rdata target: underscore labels",
+      "meta": {
+        "name": "_sip._tcp.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: leading hyphen",
+      "meta": {
+        "name": "-a.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label -a has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: trailing hyphen",
+      "meta": {
+        "name": "a-.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: wildcard first",
+      "meta": {
+        "name": "*.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: asterisk inside",
+      "meta": {
+        "name": "a*.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label a* has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: space",
+      "meta": {
+        "name": "mail example.test",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label mail example has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: escaped dot",
+      "meta": {
+        "name": "a\\.b.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped decimal",
+      "meta": {
+        "name": "\\065.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: idn",
+      "meta": {
+        "name": "münchen.de",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: numeric tld",
+      "meta": {
+        "name": "1.2.3.4",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: single label",
+      "meta": {
+        "name": "localhost",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: label 63",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: label 64",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has a label over 63 octets"
+      }
+    },
+    {
+      "name": "rdata target: wire 255",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: wire 256",
+      "meta": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target exceeds 255 octets on the wire"
+      }
+    },
+    {
+      "name": "rdata target: ideographic full stop",
+      "note": "RDATA targets follow the resolver: a non-ASCII label separator is refused, as for owners.",
+      "meta": {
+        "name": "a。example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label a。example contains a non-ASCII label separator"
+      }
+    },
+    {
+      "name": "rdata target: kelvin sign",
+      "note": "Decision 5(a): U+212A as an RDATA target folds onto k.example (5th approved vector).",
+      "meta": {
+        "name": "K.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label K cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: surrounding space",
+      "meta": {
+        "name": " mail.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label  mail has characters the resolver cannot parse"
+      }
+    },
+    {
+      "name": "override owner: ligature",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ﬁ.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "fi.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: circled digit",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "①.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "1.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: roman numeral",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ⅷ.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "viii.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: circled letter",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ⓐ.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label ⓐ"
+      },
+      "approved": {
+        "canonical": "a.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: titlecase digraph",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ǅ.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "xn--d-toa.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: a-label beside a unicode label",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "é.xn--mnchen-3ya",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      },
+      "approved": {
+        "canonical": "xn--9ca.xn--mnchen-3ya",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: hyphens in positions 3-4 of a non-ascii label",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ab--é.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--ab---epa.example",
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: hyphens in positions 3-4 beside a non-ascii label",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "ab--cd.é",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "ab--cd.xn--9ca",
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "override owner: arabic-indic digit label",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "٠.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "xn--8hb.example",
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "forward zone: mixed arabic-indic digits",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "name": "x٣۳.example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "xn--x-fqc64b.example",
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "invalid IDN domain"
+      }
+    },
+    {
+      "name": "rdata target: ligature",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "ﬁ.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label ﬁ cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: underscore non-ascii label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "_é.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label _é cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: zero width non-joiner",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "a‌.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label a‌ cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: non-ascii label with backslash",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "é\\.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label é\\ cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: escaped dot next to a Unicode label",
+      "meta": {
+        "name": "host\\.east.café.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: Unicode label before an escaped dot",
+      "meta": {
+        "name": "café.host\\.east",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: decimal escape next to a Unicode label",
+      "meta": {
+        "name": "host\\065.café",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped final dot",
+      "meta": {
+        "name": "ns\\.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped final dot after a label",
+      "meta": {
+        "name": "a.ns\\.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped dot alone",
+      "meta": {
+        "name": "\\.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: two escaped dots",
+      "meta": {
+        "name": "\\.\\.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped decimal with root dot",
+      "meta": {
+        "name": "\\065.example.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped dot in an underscore label",
+      "meta": {
+        "name": "_srv\\.x.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: trailing backslash",
+      "meta": {
+        "name": "a\\",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: truncated octal escape",
+      "meta": {
+        "name": "a\\06",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: trailing backslash after a Unicode label",
+      "meta": {
+        "name": "café.a\\",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped dot then root then empty label",
+      "meta": {
+        "name": "ns\\..",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "rdata target: escaped dot before an empty label",
+      "meta": {
+        "name": "a\\..b",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target has an empty label"
+      }
+    },
+    {
+      "name": "rdata target: escaped backslash",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "a\\\\.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: octal escape decoding to ampersand",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "a\\046b.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: non-octal digit escape",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "\\097.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: escape decoding to NUL",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "a\\000.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: escape inside a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "café\\065.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label café\\065 cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: escaped leading hyphen next to a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "\\-a.café",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target has escapes the resolver cannot parse"
+      }
+    },
+    {
+      "name": "rdata target: ideographic full stop next to an escape",
+      "note": "RDATA targets follow the resolver: a non-ASCII label separator is refused, as for owners.",
+      "meta": {
+        "name": "a。b.\\.",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label a。b contains a non-ASCII label separator"
+      }
+    },
+    {
+      "name": "rdata target: escape next to a kelvin sign",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "name": "\\065.K",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "target label K cannot be encoded as IDNA ASCII"
+      },
+      "approved": {
+        "canonical": null,
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: escape host\\.east.example",
+      "meta": {
+        "name": "host\\.east.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label host\\"
+      }
+    },
+    {
+      "name": "forward zone: escape host\\.east.example",
+      "meta": {
+        "name": "host\\.east.example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label host\\"
+      }
+    },
+    {
+      "name": "override owner: escape ns\\.",
+      "meta": {
+        "name": "ns\\.",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label ns\\"
+      }
+    },
+    {
+      "name": "forward zone: escape ns\\.",
+      "meta": {
+        "name": "ns\\.",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label ns\\"
+      }
+    },
+    {
+      "name": "override owner: escape \\065.example",
+      "meta": {
+        "name": "\\065.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label \\065"
+      }
+    },
+    {
+      "name": "forward zone: escape \\065.example",
+      "meta": {
+        "name": "\\065.example",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": "invalid domain label \\065"
+      }
+    },
+    {
+      "name": "override owner: zero width space after the root dot",
+      "meta": {
+        "name": "corp.example.​",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "forward zone: zero width space after the root dot",
+      "meta": {
+        "name": "corp.example.​",
+        "op": "domain_canonicalize",
+        "role": "forward_zone"
+      },
+      "baseline": {
+        "canonical": "corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "override owner: zero width space before a wildcard",
+      "meta": {
+        "name": "​*.corp.example",
+        "op": "domain_canonicalize",
+        "role": "override_owner"
+      },
+      "baseline": {
+        "canonical": "*.corp.example",
+        "error": null
+      }
+    },
+    {
+      "name": "rdata target: escaped dot before a Unicode letter in one label",
+      "note": "RDATA targets follow the resolver: an escaped dot does not end a DNS label, so the non-ASCII label holding \\ is the text between unescaped dots.",
+      "meta": {
+        "name": "host\\.café.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label host\\.café cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: escaped dot in a Unicode label after an ASCII label",
+      "note": "RDATA targets follow the resolver: an escaped dot does not end a DNS label, so the non-ASCII label holding \\ is the text between unescaped dots.",
+      "meta": {
+        "name": "a.host\\.café",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label host\\.café cannot be encoded as IDNA ASCII"
+      }
+    },
+    {
+      "name": "rdata target: escaped dot after a Unicode letter in one label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags. A non-ASCII label holding \\ is refused.",
+      "meta": {
+        "name": "café\\.host.example",
+        "op": "domain_canonicalize",
+        "role": "rdata_target"
+      },
+      "baseline": {
+        "canonical": null,
+        "error": null
+      },
+      "approved": {
+        "canonical": null,
+        "error": "target label café\\ cannot be encoded as IDNA ASCII"
+      }
+    }
+  ]
+}

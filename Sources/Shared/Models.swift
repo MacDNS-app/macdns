@@ -18,13 +18,35 @@ public enum DoHProviderID: String, Codable, CaseIterable, Equatable, Hashable {
     }
 
     public static var defaultProviders: [DoHProviderID] {
-        allCases
+        PolicyMetadata.current.dohDefaultProviders
     }
 
+    /// The known ids in `rawValues`, once each and in canonical order, or the
+    /// defaults when none is known. Computed by `canonicalize_doh_providers`.
+    /// A core that cannot answer stops the process, like `PolicyMetadata`.
+    ///
+    /// `rawValues` comes from a user-writable `state.json`. Only the known ids
+    /// cross the bridge, once each, so no list the file holds can push the
+    /// request past the core's `meta` limit and turn input into a stop. The
+    /// core still decides order and defaults. `PolicyMetadata.decode` admits
+    /// only a core whose provider ids are exactly `allCases`.
     public static func canonicalized(_ rawValues: [String]) -> [DoHProviderID] {
-        let rawSet = Set(rawValues)
-        let providers = allCases.filter { rawSet.contains($0.rawValue) }
-        return providers.isEmpty ? defaultProviders : providers
+        let op = "canonicalize_doh_providers"
+        let present = Set(rawValues)
+        let known = allCases.map(\.rawValue).filter(present.contains)
+        let result = ConfigOp.run(["op": op, "providers": known])
+            .flatMap { ConfigOp.strings($0, "providers", op: op) }
+            .flatMap { ids -> Result<[DoHProviderID], ConfigOpError> in
+                let providers = ids.compactMap(DoHProviderID.init(rawValue:))
+                return providers.count == ids.count ? .success(providers) : .failure(.malformedExchange(op: op))
+            }
+        switch result {
+        case .success(let providers):
+            return providers
+        case .failure(let error):
+            // Deliberate: a bundle whose core cannot answer is damaged, like a missing linked framework.
+            preconditionFailure("DoH provider canonicalization unavailable: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -41,15 +63,18 @@ public enum DoHDispatchMode: String, Codable, CaseIterable, Equatable, Hashable 
         }
     }
 
+    /// `PolicyMetadata` holds every case exactly once.
     public var ffiValue: Int32 {
-        switch self {
-        case .parallel: return 0
-        case .staggeredParallel: return 1
-        case .sequentialTimeout: return 2
+        guard let index = PolicyMetadata.current.dohDispatchModes.firstIndex(of: self) else {
+            // Deliberate: `PolicyMetadata.decode` admits only metadata that lists every case.
+            preconditionFailure("policy metadata has no dispatch mode \(rawValue)")
         }
+        return Int32(index)
     }
 
-    public static let defaultMode: DoHDispatchMode = .staggeredParallel
+    public static var defaultMode: DoHDispatchMode {
+        PolicyMetadata.current.dohDefaultDispatchMode
+    }
 }
 
 // MARK: - Forward Zone Model
@@ -64,6 +89,15 @@ public struct ForwardZone: Identifiable, Codable, Equatable {
         self.domain = domain
         self.forwardIP = forwardIP
         self.enabled = enabled
+    }
+
+    /// Byte-exact, because `state.json` keeps the text the user typed and an
+    /// edit that changes only its bytes must be saved. `String ==` treats
+    /// canonically equivalent text, such as U+212A KELVIN SIGN and `K`, as equal.
+    public static func == (lhs: ForwardZone, rhs: ForwardZone) -> Bool {
+        lhs.id == rhs.id && lhs.enabled == rhs.enabled
+            && lhs.domain.utf8.elementsEqual(rhs.domain.utf8)
+            && lhs.forwardIP.utf8.elementsEqual(rhs.forwardIP.utf8)
     }
 }
 
@@ -81,6 +115,15 @@ public struct DNSOverride: Identifiable, Codable, Equatable {
         self.value = value
         self.qtype = qtype
         self.enabled = enabled
+    }
+
+    /// Byte-exact, like `ForwardZone ==`. A TXT value changes the DNS answer
+    /// with its bytes: `é` as C3 A9 and as 65 CC 81 are different records.
+    public static func == (lhs: DNSOverride, rhs: DNSOverride) -> Bool {
+        lhs.id == rhs.id && lhs.enabled == rhs.enabled
+            && lhs.domain.utf8.elementsEqual(rhs.domain.utf8)
+            && lhs.value.utf8.elementsEqual(rhs.value.utf8)
+            && lhs.qtype.utf8.elementsEqual(rhs.qtype.utf8)
     }
 
     public var isWildcard: Bool {
@@ -472,9 +515,8 @@ public struct BlocklistSettings: Codable, Equatable, Sendable {
 
 /// Blocklist settings are user configuration, so they are persisted in
 /// `state.json` under `blocklist` and travel through the same revision-guarded,
-/// flock-serialized transaction as every other field.
-/// `blocklist_settings.json` is a derived projection the agent emits for the
-/// Rust scheduler. It is never an input.
+/// flock-serialized transaction as every other field. The Rust scheduler reads
+/// the same fragment.
 public enum BlocklistSettingsTransactionPolicy {
     public static let stateKey = "blocklist"
 
@@ -485,8 +527,8 @@ public enum BlocklistSettingsTransactionPolicy {
     }
 
     /// The `state.json` fragment for a settings value. `db_base_path` is a
-    /// machine path the agent derives when it emits the projection, so it is
-    /// not persisted as user configuration.
+    /// machine path each reader derives, so it is not persisted as user
+    /// configuration.
     public static func fragment(for settings: BlocklistSettings) -> [String: Any] {
         var fragment: [String: Any] = [
             "enabled": settings.enabled,

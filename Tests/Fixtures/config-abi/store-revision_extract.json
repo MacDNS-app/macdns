@@ -1,0 +1,262 @@
+{
+  "comment": [
+    "Swift: ConfigRevisionPolicy.revision(from:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "revision_extract",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "absent",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "7",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7}"
+      },
+      "baseline": {
+        "revision": 7
+      }
+    },
+    {
+      "name": "7.0",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7.0}"
+      },
+      "baseline": {
+        "revision": 7
+      }
+    },
+    {
+      "name": "7e0",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7e0}"
+      },
+      "baseline": {
+        "revision": 7
+      }
+    },
+    {
+      "name": "1e15",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":1e15}"
+      },
+      "baseline": {
+        "revision": 1000000000000000
+      }
+    },
+    {
+      "name": "1e16",
+      "note": "Decision 6",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":1e16}"
+      },
+      "baseline": {
+        "revision": 0
+      },
+      "approved": {
+        "revision": 10000000000000000
+      }
+    },
+    {
+      "name": "10000000000000000.0",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":10000000000000000.0}"
+      },
+      "baseline": {
+        "revision": 10000000000000000
+      }
+    },
+    {
+      "name": "1.200",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":1.200}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "1.5",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":1.5}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "2.0000000000000004",
+      "note": "Decision 6: Foundation reads a double that formats as 2.",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":2.0000000000000004}"
+      },
+      "baseline": {
+        "revision": 2
+      },
+      "approved": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "-1",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":-1}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "true",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":true}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "string 7",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":\"7\"}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "null",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":null}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "Int64.max - 1",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":9223372036854775806}"
+      },
+      "baseline": {
+        "revision": 9223372036854775806
+      }
+    },
+    {
+      "name": "Int64.max",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":9223372036854775807}"
+      },
+      "baseline": {
+        "revision": 9223372036854775807
+      }
+    },
+    {
+      "name": "Int64.max + 1",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":9223372036854775808}"
+      },
+      "baseline": {
+        "revision": 0
+      }
+    },
+    {
+      "name": "92233720368547758e2",
+      "note": "Decision 6",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":92233720368547758e2}"
+      },
+      "baseline": {
+        "revision": 0
+      },
+      "approved": {
+        "revision": 9223372036854775800
+      }
+    },
+    {
+      "name": "0.092233720368547758e20",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":0.092233720368547758e20}"
+      },
+      "baseline": {
+        "revision": 9223372036854775800
+      }
+    },
+    {
+      "name": "9223372036854775807.0",
+      "meta": {
+        "op": "revision_extract"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":9223372036854775807.0}"
+      },
+      "baseline": {
+        "revision": 9223372036854775807
+      }
+    }
+  ]
+}

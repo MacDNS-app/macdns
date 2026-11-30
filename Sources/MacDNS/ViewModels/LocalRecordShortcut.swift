@@ -37,12 +37,17 @@ enum LocalRecordShortcut {
     }
 
     /// `overrides` with both blocking records of `host` on. A matching record
-    /// that is off is turned on instead of being added twice. `nil` unless
-    /// `block(for:in:)` is `.available`.
+    /// that is off is turned on instead of being added twice, unless another
+    /// spelling of the owner (`Ａ.example`, `a.example`) already has that
+    /// record on: the save gate refuses two enabled copies of one record.
+    /// `nil` unless `block(for:in:)` is `.available`.
     static func blocking(_ host: String, in overrides: [DNSOverride]) -> [DNSOverride]? {
         guard block(for: host, in: overrides) == .available else { return nil }
         var result = overrides
         for record in blockingRecords {
+            if result.contains(where: { $0.enabled && isBlocking($0, host: host, record: record) }) {
+                continue
+            }
             if let index = result.firstIndex(where: { isBlocking($0, host: host, record: record) }) {
                 result[index].enabled = true
             } else {

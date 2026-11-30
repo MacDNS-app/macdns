@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+use crate::runtime::{SessionResolver, SessionRuntimeProvider, SessionScope};
 use dashmap::DashMap;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::TokioResolver;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -18,7 +17,7 @@ use crate::domain_name::{canonicalize, canonicalize_lookup, NameRole};
 /// zones keep the default RD=1.
 #[derive(Clone)]
 pub struct ZoneEntry {
-    pub resolver: Arc<TokioResolver>,
+    pub resolver: Arc<SessionResolver>,
     pub is_stub: bool,
     pub forward_ip: IpAddr,
 }
@@ -35,13 +34,22 @@ impl ForwardZones {
     }
 
     pub fn upsert(&self, apex: &str, forward_ip: &str) -> Result<(), String> {
-        self.upsert_inner(apex, forward_ip, false)
+        self.upsert_inner(apex, forward_ip, false, None)
+    }
+
+    pub fn upsert_with_scope(
+        &self,
+        apex: &str,
+        forward_ip: &str,
+        scope: Option<Arc<SessionScope>>,
+    ) -> Result<(), String> {
+        self.upsert_inner(apex, forward_ip, false, scope)
     }
 
     /// Registers a forward zone over a resolver the test built, so it can
     /// target a local server on any port.
     #[cfg(test)]
-    pub(crate) fn upsert_for_test(&self, apex: &str, resolver: TokioResolver) {
+    pub(crate) fn upsert_for_test(&self, apex: &str, resolver: SessionResolver) {
         let apex = canonicalize(apex, NameRole::ForwardZone).unwrap();
         self.zones.insert(
             apex,
@@ -56,13 +64,19 @@ impl ForwardZones {
     /// Registers a stub zone with RD=0. Uses the same transport as `upsert`,
     /// whose forward-zone resolver sends RD=1.
     pub fn upsert_stub(&self, apex: &str, forward_ip: &str) -> Result<(), String> {
-        self.upsert_inner(apex, forward_ip, true)
+        self.upsert_inner(apex, forward_ip, true, None)
     }
 
-    fn upsert_inner(&self, apex: &str, forward_ip: &str, is_stub: bool) -> Result<(), String> {
+    fn upsert_inner(
+        &self,
+        apex: &str,
+        forward_ip: &str,
+        is_stub: bool,
+        scope: Option<Arc<SessionScope>>,
+    ) -> Result<(), String> {
         let ip = IpAddr::from_str(forward_ip).map_err(|e| e.to_string())?;
         validate_forward_target(ip)?;
-        let resolver = build_zone_resolver(ip, is_stub)?;
+        let resolver = build_zone_resolver(ip, is_stub, scope)?;
         let apex = canonicalize(apex, NameRole::ForwardZone)?;
         self.zones.insert(
             apex,
@@ -86,11 +100,15 @@ impl ForwardZones {
 
     /// Builds fresh resolver state without mutating a pinned policy snapshot.
     pub fn rebuilt_copy(&self) -> (Self, usize) {
+        self.rebuilt_copy_with_scope(None)
+    }
+
+    pub fn rebuilt_copy_with_scope(&self, scope: Option<Arc<SessionScope>>) -> (Self, usize) {
         let copy = Self::new();
         let mut rebuilt = 0usize;
         for entry in self.zones.iter() {
             let mut next = entry.value().clone();
-            match build_zone_resolver(entry.forward_ip, entry.is_stub) {
+            match build_zone_resolver(entry.forward_ip, entry.is_stub, scope.clone()) {
                 Ok(r) => {
                     next.resolver = Arc::new(r);
                     rebuilt += 1;
@@ -155,18 +173,11 @@ fn normalize(d: &str) -> String {
 /// is not black-holed until `FORWARD_LOOKUP_TIMEOUT` expires. Loopback and
 /// host-owned addresses stay valid because a local resolver may legitimately
 /// listen on port 53. Shared with `forward.rs` so captive and global
-/// forwarding apply the same rule as zones. Mirrored by
-/// `DNSResolverAddressParser` in the App.
+/// forwarding apply the same rule as zones. The rule itself is
+/// `macdns_config::address::unusable_kind`, shared with the configuration
+/// writers.
 pub(crate) fn validate_forward_target(ip: IpAddr) -> Result<(), String> {
-    let kind = match ip {
-        IpAddr::V4(v4) if v4.is_unspecified() => Some("unspecified"),
-        IpAddr::V4(v4) if v4.is_broadcast() => Some("broadcast"),
-        IpAddr::V4(v4) if v4.is_multicast() => Some("multicast"),
-        IpAddr::V6(v6) if v6.is_unspecified() => Some("unspecified"),
-        IpAddr::V6(v6) if v6.is_multicast() => Some("multicast"),
-        _ => None,
-    };
-    match kind {
+    match macdns_config::address::unusable_kind(ip) {
         Some(kind) => Err(format!("forward target {ip} is a {kind} address")),
         None => Ok(()),
     }
@@ -185,9 +196,13 @@ fn build_zone_opts(is_stub: bool) -> ResolverOpts {
     opts
 }
 
-fn build_zone_resolver(ip: IpAddr, is_stub: bool) -> Result<TokioResolver, String> {
+fn build_zone_resolver(
+    ip: IpAddr,
+    is_stub: bool,
+    scope: Option<Arc<SessionScope>>,
+) -> Result<SessionResolver, String> {
     let cfg = ResolverConfig::from_parts(None, vec![], vec![NameServerConfig::udp_and_tcp(ip)]);
-    TokioResolver::builder_with_config(cfg, TokioRuntimeProvider::default())
+    SessionResolver::builder_with_config(cfg, SessionRuntimeProvider::for_optional_scope(scope))
         .with_options(build_zone_opts(is_stub))
         .build()
         .map_err(|e| e.to_string())

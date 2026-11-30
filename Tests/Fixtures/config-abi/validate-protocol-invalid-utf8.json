@@ -1,0 +1,57 @@
+{
+  "description": "dns_config_validate_json protocol errors: invalid_utf8. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "invalid byte inside a string",
+      "meta": {
+        "hex": "7b226f70223a22ff227d"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_utf8",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "overlong encoding of '/'",
+      "meta": {
+        "hex": "7b226f70223a22c0af227d"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_utf8",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "UTF-8 encoded surrogate",
+      "meta": {
+        "hex": "7b226f70223a22eda080227d"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_utf8",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "truncated multi-byte sequence at the end",
+      "meta": {
+        "hex": "7b226f70223a2278227dc3"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_utf8",
+        "part": "meta"
+      }
+    }
+  ]
+}

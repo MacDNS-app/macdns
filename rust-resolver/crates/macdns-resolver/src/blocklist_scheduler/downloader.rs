@@ -14,6 +14,12 @@
 //!      that path through the stable `name.db/.current` pointer.
 //!   4. Always update `.info` with the freshest ETag + SHA-256.
 //!
+//! Every file operation goes through the descriptor of the trusted
+//! `blocklists/` directory (`lmdb::containment`). Work that is deferred past
+//! a check (cleanup, publication, removal of a scratch file) revalidates the
+//! directory by name first, and when it left the tree it stops without
+//! touching anything.
+//!
 //! Parallelism: up to `MAX_CONCURRENT` downloads in flight, driven by a
 //! `futures::stream::FuturesUnordered` of per-URL futures. LMDB writes run
 //! inside `tokio::task::spawn_blocking` because heed issues synchronous
@@ -21,8 +27,14 @@
 
 use super::sources::{hagezi_urls, BlocklistUrl};
 use super::Generation;
+use crate::lmdb::containment::{
+    list_entries, modified_at_nofollow, open_regular_file_at, open_trusted_blocklists_root,
+    read_pointer_bounded_nonblocking, remove_tree_at, rename_entry_at, revalidate_named_ancestry,
+    stat_at_nofollow, sync_dir_fd, EntryKind, PointerRead, VerifiedDirChain,
+};
 use crate::lmdb::paths::{
-    current_db_matches, publish_current_db_path, sync_dir, versioned_db_path,
+    current_db_matches_in, publish_current_db_path_in, remove_entry_verified, validate_env_in,
+    versioned_db_name,
 };
 use crate::lmdb::{
     BlocklistDb, BlocklistError, DomainListParser, DownloadResult, FileMetadata, HttpDownloader,
@@ -31,9 +43,11 @@ use crate::lmdb::{
 use futures::stream::{FuturesUnordered, StreamExt};
 use log::{debug, error, info, warn};
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Full (category × level) product the scheduler refreshes. It lists every
 /// level the UI can show, including unselected ones, so a user switching to a
@@ -52,7 +66,7 @@ const CATEGORIES: &[(&str, &[&str])] = &[
 
 /// Upper bound on concurrent in-flight downloads. Tuned to preserve refresh
 /// wall-clock time without swamping hagezi's CDN.
-const MAX_CONCURRENT: usize = 10;
+pub(crate) const MAX_CONCURRENT: usize = 10;
 const STALE_VERSIONED_DB_RETENTION: Duration = Duration::from_secs(48 * 60 * 60);
 const SUSPICIOUS_COUNT_BASELINE: usize = 1_000;
 const SUSPICIOUS_COUNT_FACTOR: usize = 10;
@@ -70,7 +84,18 @@ pub(super) struct UpdateReport {
 struct DownloadTask {
     filename: String,
     url_info: BlocklistUrl,
+    /// Stable path, for reports and logs. Files are reached through `dir`.
     db_path: PathBuf,
+    /// The verified directory holding `db_path`.
+    dir: Arc<VerifiedDirChain>,
+}
+
+impl DownloadTask {
+    fn base_name(&self) -> &OsStr {
+        self.db_path
+            .file_name()
+            .expect("download tasks are built from a file name")
+    }
 }
 
 /// Base filename of a URL: `https://.../pro.txt` gives `pro`, and
@@ -82,24 +107,38 @@ fn extract_filename(url: &str) -> String {
         .replace(".txt", "")
 }
 
+/// Opens `output_dir` as the trusted blocklists root, creating it when
+/// missing. Its parent is trusted and created by path.
+fn open_output_root(output_dir: &Path) -> Result<VerifiedDirChain> {
+    if let Some(parent) = output_dir.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    open_trusted_blocklists_root(output_dir, true)
+}
+
 /// Refresh every category × level in the static `CATEGORIES` table. Writes
 /// each LMDB atomically. Returns one `UpdateReport` per URL attempted.
 ///
 /// `generation` is the scheduler generation that started this refresh. Work
 /// that outlives it publishes nothing.
 pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> Vec<UpdateReport> {
-    if let Err(e) = std::fs::create_dir_all(output_dir) {
-        error!("blocklist scheduler: create {:?} failed: {}", output_dir, e);
-        return vec![UpdateReport {
-            filename: "<scheduler>".into(),
-            db_path: None,
-            changed: false,
-            error: Some(format!("create {} failed: {}", output_dir.display(), e)),
-        }];
-    }
+    let dir = match open_output_root(output_dir) {
+        Ok(dir) => Arc::new(dir),
+        Err(e) => {
+            error!("blocklist scheduler: create {:?} failed: {}", output_dir, e);
+            return vec![UpdateReport {
+                filename: "<scheduler>".into(),
+                db_path: None,
+                changed: false,
+                error: Some(format!("create {} failed: {}", output_dir.display(), e)),
+            }];
+        }
+    };
 
     // Removes .tmp/.old leftovers a previous crash may have left behind.
-    cleanup_leftovers(output_dir);
+    cleanup_leftovers(&dir);
 
     let mut tasks: Vec<DownloadTask> = Vec::new();
     let mut seen_urls: HashSet<String> = HashSet::new();
@@ -120,6 +159,7 @@ pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> V
                     filename,
                     url_info,
                     db_path,
+                    dir: dir.clone(),
                 });
             }
         }
@@ -154,9 +194,13 @@ pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> V
         if let Some(t) = task_iter.next() {
             let dl = downloader.clone();
             let task_generation = generation.clone();
-            in_flight.push(tokio::spawn(async move {
+            if let Ok(handle) = crate::runtime::spawn_on_current_or_global(async move {
                 process_task(dl, t, task_generation).await
-            }));
+            }) {
+                in_flight.push(handle);
+            } else {
+                break;
+            }
         }
     }
 
@@ -178,9 +222,11 @@ pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> V
         if let Some(t) = task_iter.next() {
             let dl = downloader.clone();
             let task_generation = generation.clone();
-            in_flight.push(tokio::spawn(async move {
+            if let Ok(handle) = crate::runtime::spawn_on_current_or_global(async move {
                 process_task(dl, t, task_generation).await
-            }));
+            }) {
+                in_flight.push(handle);
+            }
         }
     }
 
@@ -200,12 +246,12 @@ pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> V
 async fn try_one_url(
     downloader: &HttpDownloader,
     url: &str,
-    db_path: &Path,
-    temp_file: &Path,
+    task: &DownloadTask,
+    temp_name: &OsStr,
     unconditional: bool,
 ) -> std::result::Result<DownloadResult, String> {
     match downloader
-        .download_with_cache(url, db_path, temp_file, unconditional)
+        .download_with_cache(url, &task.dir, task.base_name(), temp_name, unconditional)
         .await
     {
         Ok(DownloadResult::Error(e)) => Err(e),
@@ -225,32 +271,33 @@ async fn process_task(
         changed: false,
         error: None,
     };
+    let base_name = task.base_name();
 
-    // One temp path for both the primary and backup attempts. The streamer
+    // One temp name for both the primary and backup attempts. The streamer
     // writes to `.partial` and renames, so a failed primary leaves nothing at
-    // `temp_file`, and the backup attempt writes a complete file before the
+    // the temp name, and the backup attempt writes a complete file before the
     // rename.
-    let temp_file = attempt_download_path(&task.db_path, &generation);
+    let temp_name = attempt_download_name(base_name, &generation);
 
     // Download unconditionally whenever the cached LMDB is missing, stale or
     // corrupted. A 304 is only honest when the resolver has a valid local copy
     // to keep. Otherwise the upstream "your cache is current" answer points at
     // nothing and the category silently disappears until the next refresh.
-    // Checking `current_db_matches` up front lets the 304 branch below trust
-    // the local state without re-checking.
-    let cached_metadata = downloader.load_metadata(&task.db_path).ok().flatten();
+    // Checking `current_db_matches_in` up front lets the 304 branch below
+    // trust the local state without re-checking.
+    let cached_metadata = downloader.load_metadata_in(&task.dir, base_name);
     let existing_valid = cached_metadata
         .as_ref()
         .and_then(|m| m.content_hash())
-        .map(|digest| current_db_matches(&task.db_path, digest))
+        .map(|digest| current_db_matches_in(&task.dir, base_name, digest))
         .unwrap_or(false);
     let unconditional = !existing_valid;
 
     let result = match try_one_url(
         &downloader,
         &task.url_info.primary,
-        &task.db_path,
-        &temp_file,
+        &task,
+        &temp_name,
         unconditional,
     )
     .await
@@ -264,8 +311,8 @@ async fn process_task(
             try_one_url(
                 &downloader,
                 &task.url_info.backup,
-                &task.db_path,
-                &temp_file,
+                &task,
+                &temp_name,
                 unconditional,
             )
             .await
@@ -303,7 +350,12 @@ async fn process_task(
             {
                 metadata.pending_sha256 = None;
                 metadata.pending_domain_count = None;
-                commit_metadata(&generation, &downloader, &task.db_path, &metadata);
+                if let Err(e) =
+                    commit_metadata_in(&generation, &downloader, &task.dir, base_name, &metadata)
+                {
+                    error!("[{}] {}", task.filename, e);
+                    report.error = Some(e.to_string());
+                }
             }
         }
         DownloadResult::Success {
@@ -312,13 +364,13 @@ async fn process_task(
         } => {
             let old_domain_count = cached_metadata.as_ref().and_then(|m| m.domain_count);
 
-            let changed = !current_db_matches(&task.db_path, &new_digest);
+            let changed = !current_db_matches_in(&task.dir, base_name, &new_digest);
 
             if changed {
                 match publish_or_build_changed_database(
                     &downloader,
                     &task,
-                    &temp_file,
+                    &task.dir.path().join(&temp_name),
                     cached_metadata.as_ref(),
                     &new_digest,
                     etag.clone(),
@@ -341,10 +393,24 @@ async fn process_task(
                     pending_sha256: None,
                     pending_domain_count: None,
                 };
-                commit_metadata(&generation, &downloader, &task.db_path, &metadata);
+                if let Err(e) =
+                    commit_metadata_in(&generation, &downloader, &task.dir, base_name, &metadata)
+                {
+                    error!("[{}] {}", task.filename, e);
+                    report.error = Some(e.to_string());
+                }
             }
 
-            let _ = std::fs::remove_file(&temp_file);
+            // The build only reads the download. This caller downloaded it,
+            // so it is the one that removes it.
+            if let Err(e) = remove_entry_verified(&task.dir, &temp_name) {
+                warn!(
+                    "[{}] failed to remove the downloaded list {}: {}",
+                    task.filename,
+                    task.dir.path().join(&temp_name).display(),
+                    e
+                );
+            }
         }
         DownloadResult::Error(_) => {
             unreachable!("HTTP error collapsed by try_one_url");
@@ -354,6 +420,8 @@ async fn process_task(
     report
 }
 
+/// `temp_file` is the downloaded list. It must sit directly in the task's
+/// directory, where the build opens it by name.
 async fn publish_or_build_changed_database(
     downloader: &Arc<HttpDownloader>,
     task: &DownloadTask,
@@ -365,10 +433,18 @@ async fn publish_or_build_changed_database(
 ) -> std::result::Result<(), String> {
     let old_digest = cached_metadata.and_then(|m| m.content_hash());
     let old_domain_count = cached_metadata.and_then(|m| m.domain_count);
+    let base_name = task.base_name();
 
-    let versioned_path = versioned_db_path(&task.db_path, new_digest);
-    if versioned_path.exists() {
-        match reusable_versioned_db(&versioned_path) {
+    let versioned_name = versioned_db_name(base_name, new_digest);
+    let existing = stat_at_nofollow(task.dir.dir_fd(), &versioned_name).map_err(|e| {
+        error!(
+            "[{}] Failed to inspect existing DB version: {}",
+            task.filename, e
+        );
+        e.to_string()
+    })?;
+    if existing.is_some() {
+        match validate_env_in(&task.dir, &versioned_name) {
             Ok(()) => {
                 let metadata = FileMetadata {
                     etag,
@@ -378,12 +454,13 @@ async fn publish_or_build_changed_database(
                     pending_sha256: None,
                     pending_domain_count: None,
                 };
-                return match commit_publication(
+                return match commit_publication_in(
                     generation,
                     downloader,
-                    &task.db_path,
+                    &task.dir,
+                    base_name,
                     None,
-                    &versioned_path,
+                    &versioned_name,
                     &metadata,
                 ) {
                     Ok(CommitOutcome::Committed) => {
@@ -407,22 +484,51 @@ async fn publish_or_build_changed_database(
                     }
                 };
             }
+            // A symlinked or swapped version is not rebuilt over: the build
+            // would replace it by descriptor, but whoever planted it is still
+            // racing this refresh.
+            Err(e @ BlocklistError::Containment(_)) => {
+                error!(
+                    "[{}] Existing DB version {} is refused: {}",
+                    task.filename,
+                    task.dir.path().join(&versioned_name).display(),
+                    e
+                );
+                return Err(e.to_string());
+            }
             Err(e) => {
                 warn!(
                     "[{}] Existing DB version {} is invalid; rebuilding: {}",
                     task.filename,
-                    versioned_path.display(),
+                    task.dir.path().join(&versioned_name).display(),
                     e
                 );
             }
         }
     }
 
+    if temp_file.parent() != Some(task.dir.path()) {
+        return Err(format!(
+            "[{}] downloaded list {} is outside {}",
+            task.filename,
+            temp_file.display(),
+            task.dir.path().display()
+        ));
+    }
+    let Some(src_name) = temp_file.file_name() else {
+        return Err(format!(
+            "[{}] downloaded list {} has no file name",
+            task.filename,
+            temp_file.display()
+        ));
+    };
+
     // LMDB writes are synchronous, so they run on the blocking pool instead of
     // stalling the reactor.
     let request = BuildRequest {
-        src: temp_file.to_path_buf(),
-        db_path: task.db_path.clone(),
+        dir: task.dir.clone(),
+        base_name: base_name.to_os_string(),
+        src_name: src_name.to_os_string(),
         digest: new_digest.to_string(),
         source: task.filename.clone(),
         cached_metadata: cached_metadata.cloned(),
@@ -479,7 +585,7 @@ async fn publish_or_build_changed_database(
 /// finds the lock, fails the check, and publishes nothing. A live one writes
 /// both files inside the same critical section, so the pointer and its metadata
 /// always describe the same version.
-static COMMIT_LOCK: Mutex<()> = Mutex::new(());
+static COMMIT_LOCK: crate::runtime::TimedLock = crate::runtime::TimedLock::new();
 
 /// Acquires the publication guard.
 ///
@@ -488,8 +594,14 @@ static COMMIT_LOCK: Mutex<()> = Mutex::new(());
 /// publication's generation check and the writes that check authorized. Only
 /// checks, renames and pointer writes belong inside it. Downloads and LMDB
 /// builds stay outside.
-pub(super) fn commit_guard() -> std::sync::MutexGuard<'static, ()> {
-    COMMIT_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+pub(crate) fn commit_guard() -> crate::runtime::TimedLockGuard<'static> {
+    COMMIT_LOCK.lock()
+}
+
+pub(crate) fn try_commit_guard_until(
+    deadline: Instant,
+) -> Option<crate::runtime::TimedLockGuard<'static>> {
+    COMMIT_LOCK.try_lock_until(deadline)
 }
 
 #[derive(Debug)]
@@ -498,16 +610,19 @@ enum CommitOutcome {
     StaleGeneration,
 }
 
-/// Publish `versioned_path` through `db_path/.current` and write the matching
-/// metadata. `built_path`, when present, is renamed into `versioned_path`
-/// first, inside the guard, so a stale generation never removes or replaces a
-/// version a newer one already published.
-fn commit_publication(
+/// Publish `versioned_name` through `base_name/.current` and write the
+/// matching metadata, all inside `dir`. Only a fresh build (`built_name`)
+/// replaces `versioned_name`: it is renamed over it inside the guard, so a
+/// stale generation never removes or replaces a version a newer one already
+/// published. Reusing a version (`None`) never removes or renames anything.
+/// A symlink or other non-directory at `versioned_name` is `Containment`.
+fn commit_publication_in(
     generation: &Generation,
     downloader: &HttpDownloader,
-    db_path: &Path,
-    built_path: Option<&Path>,
-    versioned_path: &Path,
+    dir: &VerifiedDirChain,
+    base_name: &OsStr,
+    built_name: Option<&OsStr>,
+    versioned_name: &OsStr,
     metadata: &FileMetadata,
 ) -> Result<CommitOutcome> {
     let _guard = commit_guard();
@@ -515,17 +630,33 @@ fn commit_publication(
         return Ok(CommitOutcome::StaleGeneration);
     }
 
-    if let Some(built_path) = built_path {
-        if versioned_path.exists() {
-            std::fs::remove_dir_all(versioned_path)?;
-        }
-        std::fs::rename(built_path, versioned_path)?;
-        if let Some(parent) = versioned_path.parent() {
-            sync_dir(parent)?;
-        }
+    revalidate_named_ancestry(dir, None, None)?;
+    let existing = stat_at_nofollow(dir.dir_fd(), versioned_name)?;
+    if let Some(stat) = existing.filter(|stat| stat.kind != EntryKind::Directory) {
+        return Err(BlocklistError::Containment(format!(
+            "blocklist version {} is a {:?}, not a directory",
+            dir.path().join(versioned_name).display(),
+            stat.kind
+        )));
     }
-    publish_current_db_path(db_path, versioned_path)?;
-    save_metadata_reporting(downloader, db_path, metadata, log_metadata_failure);
+    match built_name {
+        Some(built_name) => {
+            if existing.is_some() {
+                remove_tree_at(dir.dir_fd(), versioned_name)?;
+            }
+            rename_entry_at(dir.dir_fd(), built_name, versioned_name)?;
+            sync_dir_fd(dir.dir_fd())?;
+        }
+        None if existing.is_none() => {
+            return Err(BlocklistError::Config(format!(
+                "blocklist version {} disappeared before publication",
+                dir.path().join(versioned_name).display()
+            )));
+        }
+        None => {}
+    }
+    publish_current_db_path_in(dir, base_name, versioned_name)?;
+    save_metadata_reporting_in(downloader, dir, base_name, metadata, log_metadata_failure);
     Ok(CommitOutcome::Committed)
 }
 
@@ -537,29 +668,39 @@ fn log_metadata_failure(db_path: &Path, error: &BlocklistError) {
     );
 }
 
-fn save_metadata_reporting(
+fn save_metadata_reporting_in(
     downloader: &HttpDownloader,
-    db_path: &Path,
+    dir: &VerifiedDirChain,
+    base_name: &OsStr,
     metadata: &FileMetadata,
     report: impl FnOnce(&Path, &BlocklistError),
 ) {
-    if let Err(error) = downloader.save_metadata(db_path, metadata) {
-        report(db_path, &error);
+    if let Err(error) = downloader.save_metadata_in(dir, base_name, metadata) {
+        report(&dir.path().join(base_name), &error);
     }
 }
 
-fn commit_metadata(
+/// Writes `.info` of `base_name` atomically, and nothing else: no version is
+/// removed, renamed or repointed. A failed write is logged and the commit
+/// still counts, except `Containment`: the directory left the trusted tree,
+/// which the caller must report instead of the outcome it was recording.
+fn commit_metadata_in(
     generation: &Generation,
     downloader: &HttpDownloader,
-    db_path: &Path,
+    dir: &VerifiedDirChain,
+    base_name: &OsStr,
     metadata: &FileMetadata,
-) -> CommitOutcome {
+) -> Result<CommitOutcome> {
     let _guard = commit_guard();
     if !generation.is_current() {
-        return CommitOutcome::StaleGeneration;
+        return Ok(CommitOutcome::StaleGeneration);
     }
-    save_metadata_reporting(downloader, db_path, metadata, log_metadata_failure);
-    CommitOutcome::Committed
+    match downloader.save_metadata_in(dir, base_name, metadata) {
+        Ok(()) => {}
+        Err(error @ BlocklistError::Containment(_)) => return Err(error),
+        Err(error) => log_metadata_failure(&dir.path().join(base_name), &error),
+    }
+    Ok(CommitOutcome::Committed)
 }
 
 fn stale_generation_error(filename: &str, generation: &Generation) -> String {
@@ -569,29 +710,21 @@ fn stale_generation_error(filename: &str, generation: &Generation) -> String {
     )
 }
 
-/// Download scratch path, scoped to the scheduler generation so a closure the
+/// Download scratch name, scoped to the scheduler generation so a closure the
 /// previous generation handed to the blocking pool cannot write into the bytes
 /// a live attempt is hashing.
-fn attempt_download_path(db_path: &Path, generation: &Generation) -> PathBuf {
-    db_path.with_extension(format!("txt.{generation}.tmp"))
+fn attempt_download_name(base_name: &OsStr, generation: &Generation) -> OsString {
+    Path::new(base_name)
+        .with_extension(format!("txt.{generation}.tmp"))
+        .into_os_string()
 }
 
-/// Build scratch path for one attempt. Generation-scoped for the same reason as
-/// `attempt_download_path`: two generations can be building the same digest.
-fn attempt_build_path(versioned_path: &Path, generation: &Generation) -> PathBuf {
-    versioned_path.with_extension(format!("{generation}.db.tmp"))
-}
-
-fn reusable_versioned_db(path: &Path) -> std::result::Result<(), String> {
-    if !BlocklistDb::existing_env_path(path) {
-        return Err("missing LMDB data file".to_string());
-    }
-
-    match BlocklistDb::validate_existing(path) {
-        Ok(()) => Ok(()),
-        Err(BlocklistError::Database(heed::Error::EnvAlreadyOpened)) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
+/// Build scratch name for one attempt. Generation-scoped for the same reason as
+/// `attempt_download_name`: two generations can be building the same digest.
+fn attempt_build_name(versioned_name: &OsStr, generation: &Generation) -> OsString {
+    Path::new(versioned_name)
+        .with_extension(format!("{generation}.db.tmp"))
+        .into_os_string()
 }
 
 fn invalid_not_modified_error(filename: &str) -> String {
@@ -601,88 +734,115 @@ fn invalid_not_modified_error(filename: &str) -> String {
     )
 }
 
-fn cleanup_leftovers(output_dir: &Path) {
-    let live_versioned_paths = live_versioned_db_paths(output_dir);
-    if let Ok(entries) = std::fs::read_dir(output_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if stale_versioned_db_path(&path, &live_versioned_paths) {
-                if let Err(e) = std::fs::remove_dir_all(&path) {
-                    debug!(
-                        "failed to remove stale blocklist DB {}: {}",
-                        path.display(),
-                        e
-                    );
-                }
-                continue;
+/// Removes leftovers in the blocklists directory: versions no pointer names
+/// that are older than the retention, and `.tmp`, `.old` and `.partial`
+/// scratch entries. Nothing is opened or followed: pointers are read with the
+/// bounded non-blocking reader, so a FIFO or symlink there never blocks and
+/// keeps nothing alive. Each removal revalidates the directory by name, and
+/// once it has left the trusted tree the cleanup stops.
+fn cleanup_leftovers(dir: &VerifiedDirChain) {
+    let names = match list_entries(dir.dir_fd()) {
+        Ok(names) => names,
+        Err(e) => {
+            warn!(
+                "blocklist cleanup skipped: cannot list {}: {}",
+                dir.path().display(),
+                e
+            );
+            return;
+        }
+    };
+    let live_versioned_names = live_versioned_db_names(dir, &names);
+    for name in &names {
+        let outcome = cleanup_entry(dir, name, &live_versioned_names);
+        match outcome {
+            Ok(()) => {}
+            Err(e @ BlocklistError::Containment(_)) => {
+                warn!(
+                    "blocklist cleanup stopped in {}: {}",
+                    dir.path().display(),
+                    e
+                );
+                return;
             }
-            if let Some(ext) = path.extension() {
-                if ext == "old" {
-                    if let Some(live_path) = strip_suffix(&path, ".old") {
-                        if !live_path.exists() {
-                            let _ = std::fs::rename(&path, &live_path);
-                            continue;
-                        }
-                    }
-                }
-                // `.partial` is the in-flight file of the streaming download
-                // in `lmdb/http::download_with_cache`. A crash mid-stream
-                // leaves it behind, and nothing else removes it.
-                if ext == "tmp" || ext == "old" || ext == "partial" {
-                    if path.is_dir() {
-                        let _ = std::fs::remove_dir_all(&path);
-                    } else {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
+            Err(e) => debug!(
+                "failed to clean up blocklist leftover {}: {}",
+                dir.path().join(name).display(),
+                e
+            ),
         }
     }
 }
 
-fn live_versioned_db_paths(output_dir: &Path) -> HashSet<PathBuf> {
-    let mut live = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(output_dir) else {
-        return live;
+fn cleanup_entry(
+    dir: &VerifiedDirChain,
+    name: &OsStr,
+    live_versioned_names: &HashSet<OsString>,
+) -> Result<()> {
+    let Some(stat) = stat_at_nofollow(dir.dir_fd(), name)? else {
+        return Ok(());
     };
-    for entry in entries.flatten() {
-        let stable_path = entry.path();
-        let Ok(pointer) = std::fs::read_to_string(stable_path.join(".current")) else {
-            continue;
-        };
-        let pointer = pointer.trim();
-        if pointer.is_empty() {
-            continue;
-        }
-        let candidate = PathBuf::from(pointer);
-        let resolved = if candidate.is_absolute() {
-            candidate
-        } else if let Some(parent) = stable_path.parent() {
-            parent.join(candidate)
-        } else {
-            candidate
-        };
-        live.insert(resolved);
+    let Some(name_str) = name.to_str() else {
+        return Ok(());
+    };
+    if stat.kind == EntryKind::Directory
+        && !live_versioned_names.contains(name)
+        && is_versioned_db_dir_name(name_str)
+        && older_than_retention(dir.dir_fd(), name)
+    {
+        return remove_entry_verified(dir, name);
     }
-    live
+    let Some(ext) = Path::new(name).extension() else {
+        return Ok(());
+    };
+    if ext == "old" {
+        if let Some(live_name) = name_str.strip_suffix(".old") {
+            if stat_at_nofollow(dir.dir_fd(), OsStr::new(live_name))?.is_none() {
+                revalidate_named_ancestry(dir, None, None)?;
+                return rename_entry_at(dir.dir_fd(), name, OsStr::new(live_name));
+            }
+        }
+    }
+    // `.partial` is the in-flight file of the streaming download in
+    // `lmdb/http::download_with_cache`. A crash mid-stream leaves it behind,
+    // and nothing else removes it.
+    if ext == "tmp" || ext == "old" || ext == "partial" {
+        return remove_entry_verified(dir, name);
+    }
+    Ok(())
 }
 
-fn stale_versioned_db_path(path: &Path, live_versioned_paths: &HashSet<PathBuf>) -> bool {
-    if live_versioned_paths.contains(path) || !path.is_dir() {
-        return false;
-    }
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    if !is_versioned_db_dir_name(name) {
-        return false;
-    }
-    let Ok(modified) = path.metadata().and_then(|m| m.modified()) else {
+fn older_than_retention(dir_fd: BorrowedFd<'_>, name: &OsStr) -> bool {
+    let Ok(Some(modified)) = modified_at_nofollow(dir_fd, name) else {
         return false;
     };
     modified
         .elapsed()
         .is_ok_and(|age| age > STALE_VERSIONED_DB_RETENTION)
+}
+
+/// Version names the `.current` pointers of the base directories in `dir`
+/// hold, as written. A pointer that cannot be read keeps nothing alive.
+fn live_versioned_db_names(dir: &VerifiedDirChain, names: &[OsString]) -> HashSet<OsString> {
+    let mut live = HashSet::new();
+    for name in names {
+        let is_dir = matches!(
+            stat_at_nofollow(dir.dir_fd(), name),
+            Ok(Some(stat)) if stat.kind == EntryKind::Directory
+        );
+        if !is_dir {
+            continue;
+        }
+        let Ok(base) = dir.descend(Path::new(name), false) else {
+            continue;
+        };
+        if let Ok(PointerRead::Pointer(pointer)) = read_pointer_bounded_nonblocking(base.dir_fd()) {
+            if !pointer.is_empty() {
+                live.insert(OsString::from(pointer));
+            }
+        }
+    }
+    live
 }
 
 fn is_versioned_db_dir_name(name: &str) -> bool {
@@ -697,12 +857,6 @@ fn is_versioned_db_dir_name(name: &str) -> bool {
 
 fn valid_content_digest(digest: &str) -> bool {
     matches!(digest.len(), 32 | 64) && digest.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-fn strip_suffix(path: &Path, suffix: &str) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    let base = name.strip_suffix(suffix)?;
-    Some(path.with_file_name(base))
 }
 
 #[derive(Debug)]
@@ -722,9 +876,14 @@ enum BuildOutcome {
 /// `spawn_blocking`, which also has to run the commit. A closure that already
 /// started cannot be cancelled, so the generation check and the writes it
 /// authorizes must sit together at the end of the same closure.
+///
+/// Every name is a single component inside `dir`.
 struct BuildRequest {
-    src: PathBuf,
-    db_path: PathBuf,
+    dir: Arc<VerifiedDirChain>,
+    /// Stable base directory, `name.db`.
+    base_name: OsString,
+    /// The downloaded list. Read only: the caller that downloaded it removes it.
+    src_name: OsString,
     digest: String,
     source: String,
     cached_metadata: Option<FileMetadata>,
@@ -737,13 +896,19 @@ struct BuildRequest {
 /// live LMDB env path: heed/LMDB refuses to reopen the same env path
 /// while the previous snapshot is still mmap'ed, so versioned paths let a new
 /// snapshot open before the old one drops.
+///
+/// The directory is revalidated by name before the first mutation, after
+/// LMDB opened the scratch env (inside `open_for_write_in`), and before every
+/// later removal or publication. When it fails, the build stops and removes
+/// nothing, because the held descriptor may now point outside the tree.
 fn build_database_from_file_with_guard(
     request: &BuildRequest,
     downloader: &HttpDownloader,
 ) -> Result<BuildOutcome> {
     let BuildRequest {
-        src,
-        db_path,
+        dir,
+        base_name,
+        src_name,
         digest,
         source,
         cached_metadata,
@@ -756,16 +921,14 @@ fn build_database_from_file_with_guard(
         .is_some_and(|m| m.confirms_pending(digest));
     let parser = DomainListParser::new();
 
-    let versioned_path = versioned_db_path(db_path, digest);
-    let temp_path = attempt_build_path(&versioned_path, generation);
-    if temp_path.exists() {
-        std::fs::remove_dir_all(&temp_path)?;
-    }
+    let versioned_name = versioned_db_name(base_name, digest);
+    let temp_name = attempt_build_name(&versioned_name, generation);
+    remove_entry_verified(dir, &temp_name)?;
 
-    let db = BlocklistDb::open_for_write(&temp_path)?;
+    let (db, temp_env) = BlocklistDb::open_for_write_in(dir, &temp_name)?;
 
     const BATCH_SIZE: usize = 10_000;
-    let file = std::fs::File::open(src)?;
+    let file = open_regular_file_at(dir.dir_fd(), src_name)?;
     let domain_count = parser.parse_reader_in_batches(
         std::io::BufReader::new(file),
         source,
@@ -783,10 +946,13 @@ fn build_database_from_file_with_guard(
     // `.current` pointer is published can leave a durable pointer to a version
     // whose child entries never reached disk, a broken pointer that blocks
     // startup. Must happen before the rename, not only on the parent after it.
-    sync_temp_env_dir(&temp_path)?;
+    sync_temp_env_dir(&temp_env)?;
+
+    #[cfg(test)]
+    crate::lmdb::containment::test_hooks::fire("build:before_deferred_step");
 
     if domain_count == 0 {
-        let _ = std::fs::remove_dir_all(&temp_path);
+        remove_entry_verified(dir, &temp_name)?;
         return Err(BlocklistError::Validation(format!(
             "[{}] blocklist contains zero accepted RPZ records; refusing publish",
             source
@@ -794,7 +960,7 @@ fn build_database_from_file_with_guard(
     }
 
     if !confirm_suspicious && suspicious_domain_count_change(old_domain_count, domain_count) {
-        let _ = std::fs::remove_dir_all(&temp_path);
+        remove_entry_verified(dir, &temp_name)?;
         // Record the candidate only. The accepted ETag, digest and count stay
         // untouched so the published list keeps filtering and the next
         // conditional request still revalidates against it. That lets an
@@ -803,8 +969,10 @@ fn build_database_from_file_with_guard(
         let mut metadata = cached_metadata.clone().unwrap_or_default();
         metadata.pending_sha256 = Some(digest.clone());
         metadata.pending_domain_count = Some(domain_count);
+        #[cfg(test)]
+        crate::lmdb::containment::test_hooks::fire("build:before_metadata_commit");
         return Ok(
-            match commit_metadata(generation, downloader, db_path, &metadata) {
+            match commit_metadata_in(generation, downloader, dir, base_name, &metadata)? {
                 CommitOutcome::Committed => BuildOutcome::SuspiciousHeld(domain_count),
                 CommitOutcome::StaleGeneration => BuildOutcome::StaleGeneration,
             },
@@ -819,17 +987,18 @@ fn build_database_from_file_with_guard(
         pending_sha256: None,
         pending_domain_count: None,
     };
-    match commit_publication(
+    match commit_publication_in(
         generation,
         downloader,
-        db_path,
-        Some(temp_path.as_path()),
-        &versioned_path,
+        dir,
+        base_name,
+        Some(&temp_name),
+        &versioned_name,
         &metadata,
     )? {
         CommitOutcome::Committed => Ok(BuildOutcome::Published(domain_count)),
         CommitOutcome::StaleGeneration => {
-            let _ = std::fs::remove_dir_all(&temp_path);
+            remove_entry_verified(dir, &temp_name)?;
             Ok(BuildOutcome::StaleGeneration)
         }
     }
@@ -842,15 +1011,14 @@ thread_local! {
     static FAIL_TEMP_ENV_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn sync_temp_env_dir(temp_path: &Path) -> Result<()> {
+fn sync_temp_env_dir(temp_env: &VerifiedDirChain) -> Result<()> {
     #[cfg(test)]
     if FAIL_TEMP_ENV_SYNC.with(std::cell::Cell::get) {
         return Err(BlocklistError::from(std::io::Error::other(
             "injected temp env fsync failure",
         )));
     }
-    sync_dir(temp_path)?;
-    Ok(())
+    sync_dir_fd(temp_env.dir_fd())
 }
 
 fn suspicious_domain_count_change(
@@ -870,8 +1038,63 @@ fn suspicious_domain_count_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lmdb::paths::{current_db_matches, open_base_parent, versioned_db_path};
     use crate::lmdb::DomainName;
     use tempfile::TempDir;
+
+    // Path adapters over the descriptor-based functions. The parent of the
+    // stable path is the trusted root, as in production.
+
+    fn base_dir(db_path: &Path) -> (VerifiedDirChain, OsString) {
+        open_base_parent(db_path, true).unwrap()
+    }
+
+    fn save_metadata_reporting(
+        downloader: &HttpDownloader,
+        db_path: &Path,
+        metadata: &FileMetadata,
+        report: impl FnOnce(&Path, &BlocklistError),
+    ) {
+        let (dir, base_name) = base_dir(db_path);
+        save_metadata_reporting_in(downloader, &dir, &base_name, metadata, report);
+    }
+
+    fn commit_publication(
+        generation: &Generation,
+        downloader: &HttpDownloader,
+        db_path: &Path,
+        built_path: Option<&Path>,
+        versioned_path: &Path,
+        metadata: &FileMetadata,
+    ) -> Result<CommitOutcome> {
+        let (dir, base_name) = base_dir(db_path);
+        commit_publication_in(
+            generation,
+            downloader,
+            &dir,
+            &base_name,
+            built_path.and_then(Path::file_name),
+            versioned_path.file_name().unwrap(),
+            metadata,
+        )
+    }
+
+    fn commit_metadata(
+        generation: &Generation,
+        downloader: &HttpDownloader,
+        db_path: &Path,
+        metadata: &FileMetadata,
+    ) -> CommitOutcome {
+        let (dir, base_name) = base_dir(db_path);
+        commit_metadata_in(generation, downloader, &dir, &base_name, metadata).unwrap()
+    }
+
+    fn attempt_build_path(versioned_path: &Path, generation: &Generation) -> PathBuf {
+        versioned_path.with_file_name(attempt_build_name(
+            versioned_path.file_name().unwrap(),
+            generation,
+        ))
+    }
 
     #[test]
     fn metadata_failure_is_reported_without_reverting_publication() {
@@ -889,7 +1112,7 @@ mod tests {
         assert!(reported, "metadata persistence failure must be observable");
         let versioned = versioned_db_path(&base, &"a".repeat(64));
         drop(BlocklistDb::open_for_write(&versioned).unwrap());
-        let generation = Generation::new();
+        let generation = Generation::for_test();
         assert!(matches!(
             commit_publication(&generation, &downloader, &base, None, &versioned, &metadata)
                 .unwrap(),
@@ -919,9 +1142,16 @@ mod tests {
         source: &str,
         old_domain_count: Option<usize>,
     ) -> BuildRequest {
+        assert_eq!(
+            src.parent(),
+            db_path.parent(),
+            "the build reads its source by name"
+        );
+        let (dir, base_name) = base_dir(db_path);
         BuildRequest {
-            src: src.to_path_buf(),
-            db_path: db_path.to_path_buf(),
+            dir: Arc::new(dir),
+            base_name,
+            src_name: src.file_name().unwrap().to_os_string(),
             digest: digest.to_string(),
             source: source.to_string(),
             cached_metadata: old_domain_count.map(|count| FileMetadata {
@@ -929,7 +1159,7 @@ mod tests {
                 ..FileMetadata::default()
             }),
             etag: None,
-            generation: Generation::new(),
+            generation: Generation::for_test(),
         }
     }
 
@@ -963,6 +1193,7 @@ mod tests {
                 backup: "https://example.invalid/b.txt".into(),
             },
             db_path: base.to_path_buf(),
+            dir: Arc::new(base_dir(base).0),
         }
     }
 
@@ -1069,7 +1300,7 @@ mod tests {
         let candidate_source = base.with_extension("txt.tmp");
         write_rpz_file(&candidate_source, 30);
         let task = download_task(&base);
-        let generation = Generation::new();
+        let generation = Generation::for_test();
 
         let first = publish_or_build_changed_database(
             &downloader,
@@ -1166,9 +1397,9 @@ mod tests {
 
         // The refresh the previous scheduler generation started. `stop()`
         // retires that generation exactly like this.
-        let stale_generation = Generation::new();
+        let stale_generation = Generation::for_test();
         stale_generation.retire();
-        let live_generation = Generation::new();
+        let live_generation = Generation::for_test();
 
         publish_or_build_changed_database(
             &downloader,
@@ -1226,7 +1457,7 @@ mod tests {
 
         let downloader = test_downloader();
         let task = download_task(&base);
-        let stale_generation = Generation::new();
+        let stale_generation = Generation::for_test();
         stale_generation.retire();
 
         let stale = publish_or_build_changed_database(
@@ -1334,8 +1565,9 @@ mod tests {
                 backup,
             },
             db_path: base.to_path_buf(),
+            dir: Arc::new(base_dir(base).0),
         };
-        let report = process_task(test_downloader(), task, Generation::new()).await;
+        let report = process_task(test_downloader(), task, Generation::for_test()).await;
         (report, request_head(server).await)
     }
 
@@ -1512,10 +1744,385 @@ mod tests {
         let blocker = temp.path().join("not-a-dir");
         std::fs::write(&blocker, "file blocks create_dir_all").unwrap();
 
-        let reports = refresh_all(&blocker.join("child"), &Generation::new()).await;
+        let reports = refresh_all(&blocker.join("child"), &Generation::for_test()).await;
 
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].filename, "<scheduler>");
         assert!(reports[0].error.as_deref().unwrap().contains("create"));
+    }
+
+    // Containment of the publish and download side
+
+    use crate::lmdb::containment::test_hooks;
+    use crate::lmdb::containment::test_support::{
+        file_id, is_containment, mkfifo, within_two_seconds,
+    };
+    use std::os::unix::fs::symlink;
+
+    const DIGEST_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const DIGEST_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// `temp/blocklists`, so `temp` itself lies outside the trusted tree.
+    fn blocklists(temp: &TempDir) -> PathBuf {
+        let dir = temp.path().join("blocklists");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Identity of a published env: its directory and its data file.
+    fn env_identity(
+        versioned: &Path,
+    ) -> (
+        crate::lmdb::containment::FileId,
+        crate::lmdb::containment::FileId,
+    ) {
+        (file_id(versioned), file_id(&versioned.join("data.mdb")))
+    }
+
+    #[test]
+    fn build_moved_out_of_the_root_before_start_deletes_nothing() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        let source = dir.join("domains.txt");
+        write_rpz_file(&source, 3);
+        let request = build_request(&source, &base, DIGEST_A, "test", None);
+        let stale_build =
+            attempt_build_path(&versioned_db_path(&base, DIGEST_A), &request.generation);
+        std::fs::create_dir(&stale_build).unwrap();
+        std::fs::write(stale_build.join("sentinel"), b"keep").unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+
+        let result = build_database_from_file_with_guard(&request, &test_downloader());
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        let moved_build = moved.join(stale_build.file_name().unwrap());
+        assert_eq!(
+            std::fs::read(moved_build.join("sentinel")).unwrap(),
+            b"keep"
+        );
+        assert!(moved.join("domains.txt").exists());
+    }
+
+    #[test]
+    fn build_moved_out_of_the_root_before_deferred_cleanup_deletes_nothing() {
+        for domains in [0, 3] {
+            let temp = TempDir::new().unwrap();
+            let dir = blocklists(&temp);
+            let base = dir.join("ads_tracking_multi.db");
+            let source = dir.join("domains.txt");
+            write_rpz_file(&source, domains);
+            let request = build_request(&source, &base, DIGEST_A, "test", None);
+            let moved = temp.path().join("moved");
+            let (swap_dir, swap_moved) = (dir.clone(), moved.clone());
+            test_hooks::arm("build:before_deferred_step", move || {
+                std::fs::rename(&swap_dir, &swap_moved).unwrap();
+            });
+
+            let result = build_database_from_file_with_guard(&request, &test_downloader());
+
+            assert!(is_containment(&result), "{domains}: {:?}", result.err());
+            let temp_build = attempt_build_path(
+                &versioned_db_path(&moved.join("ads_tracking_multi.db"), DIGEST_A),
+                &request.generation,
+            );
+            assert!(temp_build.join("data.mdb").exists(), "{domains}");
+            assert!(!versioned_db_path(&moved.join("ads_tracking_multi.db"), DIGEST_A).exists());
+            assert!(!moved.join("ads_tracking_multi.db/.current").exists());
+            assert!(moved.join("domains.txt").exists());
+        }
+    }
+
+    #[test]
+    fn build_never_removes_its_source() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        let source = dir.join("domains.txt");
+
+        write_rpz_file(&source, 3);
+        build_and_publish(&source, &base, DIGEST_A, "test", None);
+        assert!(source.exists());
+
+        write_rpz_file(&source, 0);
+        let request = build_request(&source, &base, DIGEST_B, "test", Some(3));
+        assert!(build_database_from_file_with_guard(&request, &test_downloader()).is_err());
+        assert!(source.exists());
+    }
+
+    #[test]
+    fn build_refuses_a_symlinked_source_without_reading_it() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        let external = temp.path().join("external.txt");
+        write_rpz_file(&external, 3);
+        let source = dir.join("domains.txt");
+        symlink(&external, &source).unwrap();
+
+        let request = build_request(&source, &base, DIGEST_A, "test", None);
+        let result = build_database_from_file_with_guard(&request, &test_downloader());
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        assert!(!base.join(".current").exists());
+    }
+
+    /// An unchanged HTTP 200 only rewrites `.info`, and reusing an existing
+    /// version only repoints `.current`. Neither removes, renames or rebuilds
+    /// the env the resolver has mapped.
+    #[tokio::test]
+    async fn unchanged_download_and_digest_reuse_leave_the_published_env_intact() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path();
+        let base = dir.join("ads_tracking_multi.db");
+        let body = rpz_body(2);
+        let digest = publish_with_etag(&temp, &base, &body, "\"v1\"");
+        let live = versioned_db_path(&base, &digest);
+        let live_identity = env_identity(&live);
+
+        let (report, _) = refresh_against(&base, gzip_response(&body, "W/\"v2\"")).await;
+        assert_eq!(report.error, None);
+        assert!(!report.changed);
+        assert_eq!(env_identity(&live), live_identity);
+        assert!(current_db_matches(&base, &digest));
+
+        let other_source = dir.join("other.txt");
+        write_rpz_file(&other_source, 4);
+        build_and_publish(&other_source, &base, DIGEST_B, "test", None);
+        let other_identity = env_identity(&versioned_db_path(&base, DIGEST_B));
+
+        let downloader = test_downloader();
+        let reused = publish_or_build_changed_database(
+            &downloader,
+            &download_task(&base),
+            &dir.join("unused.txt"),
+            None,
+            &digest,
+            Some("\"v1\"".into()),
+            &Generation::for_test(),
+        )
+        .await;
+
+        assert_eq!(reused, Ok(()));
+        assert!(current_db_matches(&base, &digest));
+        assert_eq!(env_identity(&live), live_identity);
+        assert_eq!(
+            env_identity(&versioned_db_path(&base, DIGEST_B)),
+            other_identity
+        );
+    }
+
+    #[tokio::test]
+    async fn a_symlinked_version_is_neither_reused_nor_replaced() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        let previous = dir.join("previous.txt");
+        write_rpz_file(&previous, 3);
+        build_and_publish(&previous, &base, DIGEST_A, "test", None);
+        let external = temp.path().join("external.db");
+        drop(BlocklistDb::open_for_write(&external).unwrap());
+        let external_identity = env_identity(&external);
+        symlink(&external, versioned_db_path(&base, DIGEST_B)).unwrap();
+        let candidate = dir.join("candidate.txt");
+        write_rpz_file(&candidate, 4);
+
+        let reused = publish_or_build_changed_database(
+            &test_downloader(),
+            &download_task(&base),
+            &candidate,
+            None,
+            DIGEST_B,
+            None,
+            &Generation::for_test(),
+        )
+        .await;
+        assert!(reused.is_err());
+
+        let (dir_chain, base_name) = base_dir(&base);
+        let built = BlocklistDb::open_for_write_in(&dir_chain, OsStr::new("built.tmp"));
+        drop(built.unwrap());
+        let replaced = commit_publication_in(
+            &Generation::for_test(),
+            &test_downloader(),
+            &dir_chain,
+            &base_name,
+            Some(OsStr::new("built.tmp")),
+            versioned_db_path(&base, DIGEST_B).file_name().unwrap(),
+            &FileMetadata::default(),
+        );
+        assert!(is_containment(&replaced), "{replaced:?}");
+
+        assert!(current_db_matches(&base, DIGEST_A));
+        assert_eq!(env_identity(&external), external_identity);
+        assert!(
+            std::fs::symlink_metadata(versioned_db_path(&base, DIGEST_B))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn cleanup_never_blocks_on_fifos_and_never_follows_symlinks() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let victim = temp.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::fs::create_dir(dir.join("ads_tracking_multi.db")).unwrap();
+        mkfifo(&dir.join("ads_tracking_multi.db/.current"));
+        mkfifo(&dir.join("ads_tracking_multi.txt.1.tmp"));
+        symlink(&victim, dir.join("ads_tracking_multi.txt.1.partial")).unwrap();
+        symlink(&victim, dir.join("misc_pro.db.old")).unwrap();
+        std::fs::write(dir.join("misc_pro.db"), b"live").unwrap();
+
+        let root = open_trusted_blocklists_root(&dir, false).unwrap();
+        within_two_seconds(move || cleanup_leftovers(&root));
+
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(dir.join("ads_tracking_multi.txt.1.tmp")).is_err());
+        assert!(std::fs::symlink_metadata(dir.join("ads_tracking_multi.txt.1.partial")).is_err());
+        assert!(std::fs::symlink_metadata(dir.join("misc_pro.db.old")).is_err());
+        assert_eq!(std::fs::read(dir.join("misc_pro.db")).unwrap(), b"live");
+        assert!(std::fs::symlink_metadata(dir.join("ads_tracking_multi.db/.current")).is_ok());
+    }
+
+    #[test]
+    fn cleanup_deletes_nothing_once_the_directory_left_the_tree() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        std::fs::write(dir.join("ads_tracking_multi.txt.1.tmp"), b"x").unwrap();
+        std::fs::write(dir.join("ads_tracking_multi.txt.1.partial"), b"x").unwrap();
+        let root = open_trusted_blocklists_root(&dir, false).unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+
+        cleanup_leftovers(&root);
+
+        assert!(moved.join("ads_tracking_multi.txt.1.tmp").exists());
+        assert!(moved.join("ads_tracking_multi.txt.1.partial").exists());
+    }
+
+    #[test]
+    fn metadata_commit_creates_nothing_once_the_directory_left_the_tree() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let root = open_trusted_blocklists_root(&dir, false).unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+
+        let result = commit_metadata_in(
+            &Generation::for_test(),
+            &test_downloader(),
+            &root,
+            OsStr::new("ads_tracking_multi.db"),
+            &FileMetadata::default(),
+        );
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn suspicious_hold_reports_containment_and_creates_nothing_once_the_directory_left_the_tree() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        let source = dir.join("domains.txt");
+        write_rpz_file(&source, 30);
+        let request = build_request(&source, &base, DIGEST_A, "test", Some(2_000));
+        let moved = temp.path().join("moved");
+        let (swap_dir, swap_moved) = (dir.clone(), moved.clone());
+        test_hooks::arm("build:before_metadata_commit", move || {
+            std::fs::rename(&swap_dir, &swap_moved).unwrap();
+        });
+
+        let result = build_database_from_file_with_guard(&request, &test_downloader());
+
+        assert!(is_containment(&result), "{:?}", result);
+        assert!(!moved.join("ads_tracking_multi.db").exists());
+    }
+
+    #[tokio::test]
+    async fn refresh_all_refuses_a_symlinked_blocklists_root() {
+        let temp = TempDir::new().unwrap();
+        let external = temp.path().join("external");
+        std::fs::create_dir(&external).unwrap();
+        std::fs::write(external.join("stale.tmp"), b"keep").unwrap();
+        let dir = temp.path().join("blocklists");
+        symlink(&external, &dir).unwrap();
+
+        let reports = refresh_all(&dir, &Generation::for_test()).await;
+
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].filename, "<scheduler>");
+        assert!(reports[0].error.as_deref().unwrap().contains("Containment"));
+        assert_eq!(std::fs::read(external.join("stale.tmp")).unwrap(), b"keep");
+    }
+
+    /// The download streams through `<temp>.partial`. One planted as a
+    /// symlink is removed as an entry, never opened through.
+    #[tokio::test]
+    async fn download_leaves_the_target_of_a_planted_partial_symlink_untouched() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let victim = temp.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        symlink(&victim, dir.join("list.txt.1.partial")).unwrap();
+        let body = rpz_body(2);
+        let (url, server) = serve_once(gzip_response(&body, "W/\"v\"")).await;
+        let root = open_trusted_blocklists_root(&dir, false).unwrap();
+
+        let result = test_downloader()
+            .download_with_cache(
+                &url,
+                &root,
+                OsStr::new("list.db"),
+                OsStr::new("list.txt.1.tmp"),
+                true,
+            )
+            .await
+            .unwrap();
+        request_head(server).await;
+
+        assert!(matches!(result, DownloadResult::Success { .. }));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(std::fs::read(dir.join("list.txt.1.tmp")).unwrap(), body);
+        assert!(std::fs::symlink_metadata(dir.join("list.txt.1.partial")).is_err());
+    }
+
+    /// `.info` that is a FIFO or a symlink reads as no metadata without
+    /// blocking, and the next save replaces the entry without writing
+    /// through it.
+    #[test]
+    fn metadata_fifo_or_symlink_neither_blocks_nor_is_written_through() {
+        let temp = TempDir::new().unwrap();
+        let dir = blocklists(&temp);
+        let base = dir.join("ads_tracking_multi.db");
+        std::fs::create_dir(&base).unwrap();
+        mkfifo(&base.join(".info"));
+        let fifo_base = base.clone();
+        assert!(
+            within_two_seconds(move || test_downloader().load_metadata(&fifo_base))
+                .unwrap()
+                .is_none()
+        );
+
+        std::fs::remove_file(base.join(".info")).unwrap();
+        let victim = temp.path().join("victim.json");
+        std::fs::write(&victim, br#"{"etag":"victim"}"#).unwrap();
+        symlink(&victim, base.join(".info")).unwrap();
+        symlink(&victim, base.join(".info.tmp")).unwrap();
+        assert!(test_downloader().load_metadata(&base).unwrap().is_none());
+
+        test_downloader()
+            .save_metadata(&base, &FileMetadata::default())
+            .unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), br#"{"etag":"victim"}"#);
+        assert!(std::fs::symlink_metadata(base.join(".info"))
+            .unwrap()
+            .file_type()
+            .is_file());
     }
 }

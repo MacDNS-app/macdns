@@ -1,0 +1,130 @@
+{
+  "comment": [
+    "Swift: DomainValidator.publicTLDWarning(forOverrideDomain:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_public_tld_warning",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "\"dev\"",
+      "meta": {
+        "domain": "dev",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"dev\" is also a public top-level domain. Only the bare name dev is overridden. Sites under .dev keep resolving."
+      }
+    },
+    {
+      "name": "\"server\"",
+      "meta": {
+        "domain": "server",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    },
+    {
+      "name": "\"com\"",
+      "meta": {
+        "domain": "com",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"com\" is also a public top-level domain. Only the bare name com is overridden. Sites under .com keep resolving."
+      }
+    },
+    {
+      "name": "\"DEV\"",
+      "meta": {
+        "domain": "DEV",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"dev\" is also a public top-level domain. Only the bare name dev is overridden. Sites under .dev keep resolving."
+      }
+    },
+    {
+      "name": "\"dev.\"",
+      "meta": {
+        "domain": "dev.",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"dev\" is also a public top-level domain. Only the bare name dev is overridden. Sites under .dev keep resolving."
+      }
+    },
+    {
+      "name": "\"a.dev\"",
+      "meta": {
+        "domain": "a.dev",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    },
+    {
+      "name": "\"*.dev\"",
+      "meta": {
+        "domain": "*.dev",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    },
+    {
+      "name": "\"test\"",
+      "meta": {
+        "domain": "test",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    },
+    {
+      "name": "\"xn--p1ai\"",
+      "meta": {
+        "domain": "xn--p1ai",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"xn--p1ai\" is also a public top-level domain. Only the bare name xn--p1ai is overridden. Sites under .xn--p1ai keep resolving."
+      }
+    },
+    {
+      "name": "\"\\u0440\\u0444\"",
+      "meta": {
+        "domain": "рф",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": "\"xn--p1ai\" is also a public top-level domain. Only the bare name xn--p1ai is overridden. Sites under .xn--p1ai keep resolving."
+      }
+    },
+    {
+      "name": "\"\"",
+      "meta": {
+        "domain": "",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    },
+    {
+      "name": "\"a..b\"",
+      "meta": {
+        "domain": "a..b",
+        "op": "ui_public_tld_warning"
+      },
+      "baseline": {
+        "warning": null
+      }
+    }
+  ]
+}

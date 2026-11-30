@@ -1,0 +1,165 @@
+{
+  "comment": [
+    "StateFileBlocklistSettingsStore.settings() and the Agent's blocklist edits read the fragment through this op.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "blocklist_read",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "no state.json reads as missing",
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "missing"
+      }
+    },
+    {
+      "name": "no blocklist key reads as missing",
+      "files": {
+        "state.json": {
+          "text": "{\"isEnabled\":true}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "missing"
+      }
+    },
+    {
+      "name": "a usable fragment in its persisted form",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":{\"enabled\":true,\"future\":1,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true,\"x\":2}],\"last_updated\":2.50}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": true
+      },
+      "baseline": {
+        "status": "valid",
+        "blocklist_settings": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":2.5}"
+      }
+    },
+    {
+      "name": "a last_updated beyond f64 reads as absent",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":{\"enabled\":false,\"categories\":[],\"last_updated\":1e310}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "valid",
+        "blocklist_settings": "{\"enabled\":false,\"categories\":[]}"
+      }
+    },
+    {
+      "name": "a malformed fragment",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":{\"enabled\":1,\"categories\":[]}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "malformed"
+      }
+    },
+    {
+      "name": "a fragment above 128 categories",
+      "files": {
+        "state.json": {
+          "repeat": {
+            "prefix": "{\"blocklist\":{\"enabled\":true,\"categories\":[",
+            "item": "{\"name\":\"c name\",\"identifier\":\"c\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}",
+            "count": 129,
+            "suffix": "]}}"
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "blocklist_too_large",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "schema 2",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"blocklist\":{\"enabled\":true,\"categories\":[]}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "incompatible_schema",
+        "version": 2
+      }
+    },
+    {
+      "name": "an unparseable state.json",
+      "files": {
+        "state.json": {
+          "text": "{"
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "invalid_state",
+        "reason": "*"
+      }
+    },
+    {
+      "name": "a state.json above 16 MiB",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"a\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_read",
+        "state_path": "@DIR@/state.json",
+        "assume_locked": false
+      },
+      "baseline": {
+        "status": "file_too_large",
+        "reason": "*"
+      }
+    }
+  ]
+}

@@ -1,0 +1,448 @@
+{
+  "comment": [
+    "Swift: RevisionAwareConfigFileStore.save.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "cas_save_app_fallback",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 0,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 1,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"configRevision\" : 1,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "missing parent directory is created",
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/support/state.json",
+        "expected_revision": 0,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 1,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "support": {
+          "directory": true
+        },
+        "support/state.json": {
+          "text": "{\n  \"configRevision\" : 1,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "current revision keeps unknown keys",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 7,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 8,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"future\" : {\n    \"k\" : [\n      1,\n      \"x\"\n    ]\n  },\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "stale revision",
+      "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 6,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null,
+        "status": "conflict"
+      }
+    },
+    {
+      "name": "schema 2",
+      "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":3}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 3,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null,
+        "status": "incompatible_schema"
+      }
+    },
+    {
+      "name": "syntax error",
+      "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 0,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null,
+        "status": "invalid"
+      }
+    },
+    {
+      "name": "snapshot policy rejected",
+      "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 7,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"SRV\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null,
+        "status": "invalid_configuration"
+      }
+    },
+    {
+      "name": "Int64.max revision",
+      "note": "Refusal cause: Swift folds every refusal into nil, the op names its cause.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":9223372036854775807}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 9223372036854775807,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null,
+        "status": "revision_exhausted"
+      }
+    },
+    {
+      "name": "16 MiB plus 1 byte",
+      "note": "1C size limit",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 1,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 2,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "bytes": 16777337,
+          "sha256": "fb049579fe9c2fea7764fc8603b115287cdc16dd9d38e0794dd9f5b1cdfbd0b5"
+        }
+      },
+      "approved": {
+        "revision": null,
+        "status": "file_too_large"
+      },
+      "approved_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "configRevision 2.0000000000000001, expected 2",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":2.0000000000000001}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 2,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 3,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      },
+      "approved": {
+        "revision": null,
+        "status": "conflict"
+      },
+      "approved_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "configRevision 2.0000000000000001, expected 0",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":2.0000000000000001}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 0,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": 1,
+        "status": "written"
+      },
+      "approved_files_after": {
+        "state.json": {
+          "json": "{\n  \"configRevision\" : 1,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+        }
+      }
+    },
+    {
+      "name": "timestamp 1e310",
+      "note": "Non-f64 number",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":4,\"timestamp\":1e310}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 4,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": null,
+        "status": "refused"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": 5,
+        "status": "written"
+      },
+      "approved_files_after": {
+        "state.json": {
+          "json": "{\n  \"configRevision\" : 5,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+        }
+      }
+    },
+    {
+      "name": "50-digit integer in an unknown key",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"future\":12345678901234567890123456789012345678901234567890}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 1,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"customZones\":[],\"dnsOverrides\":[]}"
+      },
+      "baseline": {
+        "revision": 2,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"configRevision\" : 2,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"future\" : 12345678901234567890123456789012345678900000000000,\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      },
+      "approved_files_after": {
+        "state.json": {
+          "json": "{\n  \"configRevision\" : 2,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"future\" : 12345678901234567890123456789012345678901234567890,\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+        }
+      }
+    },
+    {
+      "name": "snapshot with 129 blocklist categories",
+      "note": "1C size limit: more than 128 categories.",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":true,\"future\":{\"k\":[1,\"x\"]}}"
+        }
+      },
+      "meta": {
+        "op": "cas_save_app_fallback",
+        "state_path": "@DIR@/state.json",
+        "expected_revision": 7,
+        "timestamp": 800000000.25,
+        "preserve_persisted_blocklist_last_updated": true
+      },
+      "doc1": {
+        "text": "{\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"c0\",\"identifier\":\"c0\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c1\",\"identifier\":\"c1\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c2\",\"identifier\":\"c2\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c3\",\"identifier\":\"c3\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c4\",\"identifier\":\"c4\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c5\",\"identifier\":\"c5\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c6\",\"identifier\":\"c6\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c7\",\"identifier\":\"c7\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c8\",\"identifier\":\"c8\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c9\",\"identifier\":\"c9\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c10\",\"identifier\":\"c10\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c11\",\"identifier\":\"c11\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c12\",\"identifier\":\"c12\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c13\",\"identifier\":\"c13\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c14\",\"identifier\":\"c14\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c15\",\"identifier\":\"c15\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c16\",\"identifier\":\"c16\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c17\",\"identifier\":\"c17\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c18\",\"identifier\":\"c18\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c19\",\"identifier\":\"c19\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c20\",\"identifier\":\"c20\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c21\",\"identifier\":\"c21\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c22\",\"identifier\":\"c22\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c23\",\"identifier\":\"c23\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c24\",\"identifier\":\"c24\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c25\",\"identifier\":\"c25\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c26\",\"identifier\":\"c26\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c27\",\"identifier\":\"c27\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c28\",\"identifier\":\"c28\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c29\",\"identifier\":\"c29\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c30\",\"identifier\":\"c30\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c31\",\"identifier\":\"c31\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c32\",\"identifier\":\"c32\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c33\",\"identifier\":\"c33\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c34\",\"identifier\":\"c34\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c35\",\"identifier\":\"c35\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c36\",\"identifier\":\"c36\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c37\",\"identifier\":\"c37\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c38\",\"identifier\":\"c38\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c39\",\"identifier\":\"c39\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c40\",\"identifier\":\"c40\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c41\",\"identifier\":\"c41\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c42\",\"identifier\":\"c42\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c43\",\"identifier\":\"c43\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c44\",\"identifier\":\"c44\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c45\",\"identifier\":\"c45\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c46\",\"identifier\":\"c46\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c47\",\"identifier\":\"c47\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c48\",\"identifier\":\"c48\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c49\",\"identifier\":\"c49\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c50\",\"identifier\":\"c50\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c51\",\"identifier\":\"c51\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c52\",\"identifier\":\"c52\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c53\",\"identifier\":\"c53\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c54\",\"identifier\":\"c54\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c55\",\"identifier\":\"c55\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c56\",\"identifier\":\"c56\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c57\",\"identifier\":\"c57\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c58\",\"identifier\":\"c58\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c59\",\"identifier\":\"c59\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c60\",\"identifier\":\"c60\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c61\",\"identifier\":\"c61\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c62\",\"identifier\":\"c62\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c63\",\"identifier\":\"c63\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c64\",\"identifier\":\"c64\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c65\",\"identifier\":\"c65\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c66\",\"identifier\":\"c66\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c67\",\"identifier\":\"c67\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c68\",\"identifier\":\"c68\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c69\",\"identifier\":\"c69\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c70\",\"identifier\":\"c70\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c71\",\"identifier\":\"c71\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c72\",\"identifier\":\"c72\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c73\",\"identifier\":\"c73\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c74\",\"identifier\":\"c74\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c75\",\"identifier\":\"c75\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c76\",\"identifier\":\"c76\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c77\",\"identifier\":\"c77\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c78\",\"identifier\":\"c78\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c79\",\"identifier\":\"c79\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c80\",\"identifier\":\"c80\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c81\",\"identifier\":\"c81\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c82\",\"identifier\":\"c82\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c83\",\"identifier\":\"c83\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c84\",\"identifier\":\"c84\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c85\",\"identifier\":\"c85\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c86\",\"identifier\":\"c86\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c87\",\"identifier\":\"c87\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c88\",\"identifier\":\"c88\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c89\",\"identifier\":\"c89\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c90\",\"identifier\":\"c90\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c91\",\"identifier\":\"c91\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c92\",\"identifier\":\"c92\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c93\",\"identifier\":\"c93\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c94\",\"identifier\":\"c94\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c95\",\"identifier\":\"c95\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c96\",\"identifier\":\"c96\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c97\",\"identifier\":\"c97\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c98\",\"identifier\":\"c98\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c99\",\"identifier\":\"c99\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c100\",\"identifier\":\"c100\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c101\",\"identifier\":\"c101\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c102\",\"identifier\":\"c102\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c103\",\"identifier\":\"c103\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c104\",\"identifier\":\"c104\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c105\",\"identifier\":\"c105\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c106\",\"identifier\":\"c106\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c107\",\"identifier\":\"c107\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c108\",\"identifier\":\"c108\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c109\",\"identifier\":\"c109\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c110\",\"identifier\":\"c110\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c111\",\"identifier\":\"c111\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c112\",\"identifier\":\"c112\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c113\",\"identifier\":\"c113\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c114\",\"identifier\":\"c114\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c115\",\"identifier\":\"c115\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c116\",\"identifier\":\"c116\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c117\",\"identifier\":\"c117\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c118\",\"identifier\":\"c118\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c119\",\"identifier\":\"c119\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c120\",\"identifier\":\"c120\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c121\",\"identifier\":\"c121\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c122\",\"identifier\":\"c122\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c123\",\"identifier\":\"c123\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c124\",\"identifier\":\"c124\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c125\",\"identifier\":\"c125\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c126\",\"identifier\":\"c126\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c127\",\"identifier\":\"c127\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true},{\"name\":\"c128\",\"identifier\":\"c128\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true}]}}"
+      },
+      "baseline": {
+        "revision": 8,
+        "status": "written"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c0\",\n        \"level\" : \"l\",\n        \"name\" : \"c0\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c1\",\n        \"level\" : \"l\",\n        \"name\" : \"c1\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c2\",\n        \"level\" : \"l\",\n        \"name\" : \"c2\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c3\",\n        \"level\" : \"l\",\n        \"name\" : \"c3\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c4\",\n        \"level\" : \"l\",\n        \"name\" : \"c4\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c5\",\n        \"level\" : \"l\",\n        \"name\" : \"c5\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c6\",\n        \"level\" : \"l\",\n        \"name\" : \"c6\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c7\",\n        \"level\" : \"l\",\n        \"name\" : \"c7\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c8\",\n        \"level\" : \"l\",\n        \"name\" : \"c8\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c9\",\n        \"level\" : \"l\",\n        \"name\" : \"c9\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c10\",\n        \"level\" : \"l\",\n        \"name\" : \"c10\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c11\",\n        \"level\" : \"l\",\n        \"name\" : \"c11\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c12\",\n        \"level\" : \"l\",\n        \"name\" : \"c12\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c13\",\n        \"level\" : \"l\",\n        \"name\" : \"c13\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c14\",\n        \"level\" : \"l\",\n        \"name\" : \"c14\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c15\",\n        \"level\" : \"l\",\n        \"name\" : \"c15\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c16\",\n        \"level\" : \"l\",\n        \"name\" : \"c16\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c17\",\n        \"level\" : \"l\",\n        \"name\" : \"c17\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c18\",\n        \"level\" : \"l\",\n        \"name\" : \"c18\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c19\",\n        \"level\" : \"l\",\n        \"name\" : \"c19\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c20\",\n        \"level\" : \"l\",\n        \"name\" : \"c20\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c21\",\n        \"level\" : \"l\",\n        \"name\" : \"c21\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c22\",\n        \"level\" : \"l\",\n        \"name\" : \"c22\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c23\",\n        \"level\" : \"l\",\n        \"name\" : \"c23\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c24\",\n        \"level\" : \"l\",\n        \"name\" : \"c24\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c25\",\n        \"level\" : \"l\",\n        \"name\" : \"c25\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c26\",\n        \"level\" : \"l\",\n        \"name\" : \"c26\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c27\",\n        \"level\" : \"l\",\n        \"name\" : \"c27\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c28\",\n        \"level\" : \"l\",\n        \"name\" : \"c28\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c29\",\n        \"level\" : \"l\",\n        \"name\" : \"c29\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c30\",\n        \"level\" : \"l\",\n        \"name\" : \"c30\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c31\",\n        \"level\" : \"l\",\n        \"name\" : \"c31\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c32\",\n        \"level\" : \"l\",\n        \"name\" : \"c32\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c33\",\n        \"level\" : \"l\",\n        \"name\" : \"c33\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c34\",\n        \"level\" : \"l\",\n        \"name\" : \"c34\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c35\",\n        \"level\" : \"l\",\n        \"name\" : \"c35\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c36\",\n        \"level\" : \"l\",\n        \"name\" : \"c36\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c37\",\n        \"level\" : \"l\",\n        \"name\" : \"c37\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c38\",\n        \"level\" : \"l\",\n        \"name\" : \"c38\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c39\",\n        \"level\" : \"l\",\n        \"name\" : \"c39\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c40\",\n        \"level\" : \"l\",\n        \"name\" : \"c40\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c41\",\n        \"level\" : \"l\",\n        \"name\" : \"c41\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c42\",\n        \"level\" : \"l\",\n        \"name\" : \"c42\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c43\",\n        \"level\" : \"l\",\n        \"name\" : \"c43\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c44\",\n        \"level\" : \"l\",\n        \"name\" : \"c44\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c45\",\n        \"level\" : \"l\",\n        \"name\" : \"c45\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c46\",\n        \"level\" : \"l\",\n        \"name\" : \"c46\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c47\",\n        \"level\" : \"l\",\n        \"name\" : \"c47\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c48\",\n        \"level\" : \"l\",\n        \"name\" : \"c48\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c49\",\n        \"level\" : \"l\",\n        \"name\" : \"c49\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c50\",\n        \"level\" : \"l\",\n        \"name\" : \"c50\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c51\",\n        \"level\" : \"l\",\n        \"name\" : \"c51\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c52\",\n        \"level\" : \"l\",\n        \"name\" : \"c52\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c53\",\n        \"level\" : \"l\",\n        \"name\" : \"c53\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c54\",\n        \"level\" : \"l\",\n        \"name\" : \"c54\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c55\",\n        \"level\" : \"l\",\n        \"name\" : \"c55\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c56\",\n        \"level\" : \"l\",\n        \"name\" : \"c56\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c57\",\n        \"level\" : \"l\",\n        \"name\" : \"c57\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c58\",\n        \"level\" : \"l\",\n        \"name\" : \"c58\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c59\",\n        \"level\" : \"l\",\n        \"name\" : \"c59\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c60\",\n        \"level\" : \"l\",\n        \"name\" : \"c60\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c61\",\n        \"level\" : \"l\",\n        \"name\" : \"c61\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c62\",\n        \"level\" : \"l\",\n        \"name\" : \"c62\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c63\",\n        \"level\" : \"l\",\n        \"name\" : \"c63\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c64\",\n        \"level\" : \"l\",\n        \"name\" : \"c64\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c65\",\n        \"level\" : \"l\",\n        \"name\" : \"c65\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c66\",\n        \"level\" : \"l\",\n        \"name\" : \"c66\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c67\",\n        \"level\" : \"l\",\n        \"name\" : \"c67\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c68\",\n        \"level\" : \"l\",\n        \"name\" : \"c68\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c69\",\n        \"level\" : \"l\",\n        \"name\" : \"c69\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c70\",\n        \"level\" : \"l\",\n        \"name\" : \"c70\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c71\",\n        \"level\" : \"l\",\n        \"name\" : \"c71\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c72\",\n        \"level\" : \"l\",\n        \"name\" : \"c72\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c73\",\n        \"level\" : \"l\",\n        \"name\" : \"c73\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c74\",\n        \"level\" : \"l\",\n        \"name\" : \"c74\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c75\",\n        \"level\" : \"l\",\n        \"name\" : \"c75\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c76\",\n        \"level\" : \"l\",\n        \"name\" : \"c76\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c77\",\n        \"level\" : \"l\",\n        \"name\" : \"c77\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c78\",\n        \"level\" : \"l\",\n        \"name\" : \"c78\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c79\",\n        \"level\" : \"l\",\n        \"name\" : \"c79\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c80\",\n        \"level\" : \"l\",\n        \"name\" : \"c80\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c81\",\n        \"level\" : \"l\",\n        \"name\" : \"c81\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c82\",\n        \"level\" : \"l\",\n        \"name\" : \"c82\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c83\",\n        \"level\" : \"l\",\n        \"name\" : \"c83\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c84\",\n        \"level\" : \"l\",\n        \"name\" : \"c84\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c85\",\n        \"level\" : \"l\",\n        \"name\" : \"c85\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c86\",\n        \"level\" : \"l\",\n        \"name\" : \"c86\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c87\",\n        \"level\" : \"l\",\n        \"name\" : \"c87\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c88\",\n        \"level\" : \"l\",\n        \"name\" : \"c88\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c89\",\n        \"level\" : \"l\",\n        \"name\" : \"c89\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c90\",\n        \"level\" : \"l\",\n        \"name\" : \"c90\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c91\",\n        \"level\" : \"l\",\n        \"name\" : \"c91\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c92\",\n        \"level\" : \"l\",\n        \"name\" : \"c92\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c93\",\n        \"level\" : \"l\",\n        \"name\" : \"c93\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c94\",\n        \"level\" : \"l\",\n        \"name\" : \"c94\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c95\",\n        \"level\" : \"l\",\n        \"name\" : \"c95\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c96\",\n        \"level\" : \"l\",\n        \"name\" : \"c96\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c97\",\n        \"level\" : \"l\",\n        \"name\" : \"c97\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c98\",\n        \"level\" : \"l\",\n        \"name\" : \"c98\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c99\",\n        \"level\" : \"l\",\n        \"name\" : \"c99\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c100\",\n        \"level\" : \"l\",\n        \"name\" : \"c100\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c101\",\n        \"level\" : \"l\",\n        \"name\" : \"c101\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c102\",\n        \"level\" : \"l\",\n        \"name\" : \"c102\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c103\",\n        \"level\" : \"l\",\n        \"name\" : \"c103\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c104\",\n        \"level\" : \"l\",\n        \"name\" : \"c104\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c105\",\n        \"level\" : \"l\",\n        \"name\" : \"c105\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c106\",\n        \"level\" : \"l\",\n        \"name\" : \"c106\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c107\",\n        \"level\" : \"l\",\n        \"name\" : \"c107\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c108\",\n        \"level\" : \"l\",\n        \"name\" : \"c108\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c109\",\n        \"level\" : \"l\",\n        \"name\" : \"c109\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c110\",\n        \"level\" : \"l\",\n        \"name\" : \"c110\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c111\",\n        \"level\" : \"l\",\n        \"name\" : \"c111\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c112\",\n        \"level\" : \"l\",\n        \"name\" : \"c112\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c113\",\n        \"level\" : \"l\",\n        \"name\" : \"c113\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c114\",\n        \"level\" : \"l\",\n        \"name\" : \"c114\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c115\",\n        \"level\" : \"l\",\n        \"name\" : \"c115\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c116\",\n        \"level\" : \"l\",\n        \"name\" : \"c116\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c117\",\n        \"level\" : \"l\",\n        \"name\" : \"c117\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c118\",\n        \"level\" : \"l\",\n        \"name\" : \"c118\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c119\",\n        \"level\" : \"l\",\n        \"name\" : \"c119\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c120\",\n        \"level\" : \"l\",\n        \"name\" : \"c120\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c121\",\n        \"level\" : \"l\",\n        \"name\" : \"c121\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c122\",\n        \"level\" : \"l\",\n        \"name\" : \"c122\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c123\",\n        \"level\" : \"l\",\n        \"name\" : \"c123\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c124\",\n        \"level\" : \"l\",\n        \"name\" : \"c124\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c125\",\n        \"level\" : \"l\",\n        \"name\" : \"c125\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c126\",\n        \"level\" : \"l\",\n        \"name\" : \"c126\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c127\",\n        \"level\" : \"l\",\n        \"name\" : \"c127\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"c128\",\n        \"level\" : \"l\",\n        \"name\" : \"c128\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 8,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"future\" : {\n    \"k\" : [\n      1,\n      \"x\"\n    ]\n  },\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      },
+      "approved": {
+        "revision": null,
+        "status": "blocklist_too_large"
+      },
+      "approved_files_after": {
+        "state.json": "unchanged"
+      }
+    }
+  ]
+}

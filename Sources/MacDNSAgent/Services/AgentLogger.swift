@@ -88,3 +88,21 @@ class AgentLogger {
         )
     }
 }
+
+/// The two calls a sampled BLOCKED line makes, so a test can read back each
+/// line with the level it was written at.
+protocol BlockedLineLogging {
+    func info(_ message: String)
+    func dnsBlocked(domain: String, rule: String, category: String)
+}
+
+extension AgentLogger: BlockedLineLogging {}
+
+protocol ResolverLogLineLogging {
+    func error(_ message: String)
+    func warning(_ message: String)
+    func info(_ message: String)
+    func debug(_ message: String)
+}
+
+extension AgentLogger: ResolverLogLineLogging {}

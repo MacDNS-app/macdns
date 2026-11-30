@@ -36,24 +36,151 @@ build_resolver:
 		../../$(RUST_RESOLVER_DIR)/target/aarch64-apple-darwin/release/$(RUST_RESOLVER_DYLIB).dSYM/Contents/Resources/DWARF/$(RUST_RESOLVER_DYLIB) \
 		-output ../../$(RUST_RESOLVER_UNIVERSAL_DIR)/$(RUST_RESOLVER_DYLIB).dSYM/Contents/Resources/DWARF/$(RUST_RESOLVER_DYLIB)
 
-# Dylib sanity check: catches the "rebuild produced stale / half-universal
-# artifact" class of bugs where `make clean` was the workaround. Fails fast
-# if the universal slice is missing an arch or if the dylib mtime predates
-# any Rust source file in the crate tree. Also asserts the resolver-options
-# ABI the agent hard-requires: a dylib without it lets the app install and
-# then rejects every config transaction, leaving DNS down with no crash.
+# Symbols kept in the Release dylib ABI even when no Swift source currently
+# binds them via sym("...").
+RETAINED_ABI_EXPORTS = dns_snapshot_cache
+
+# Dylib sanity check: catches stale / half-universal builds, missing ABI
+# symbols referenced by Swift via sym("dns_...") (plus RETAINED_ABI_EXPORTS),
+# and accidental test-hook exports in Release slices across both arm64 and
+# x86_64.
 verify_build:
 	@echo "=== Verifying rust-resolver dylib ==="
 	@DYLIB=../../$(RUST_RESOLVER_UNIVERSAL_DIR)/$(RUST_RESOLVER_DYLIB); \
-	ARCHES=$$(lipo -info $$DYLIB 2>/dev/null || echo ""); \
+	ARCHES=$$(lipo -info "$$DYLIB" 2>/dev/null || echo ""); \
 	echo "$$ARCHES" | grep -q "arm64" || { echo "FAIL: dylib missing arm64 slice ($$ARCHES)"; exit 1; }; \
 	echo "$$ARCHES" | grep -q "x86_64" || { echo "FAIL: dylib missing x86_64 slice ($$ARCHES)"; exit 1; }; \
-	nm -gU $$DYLIB 2>/dev/null | grep -q ' T _dns_set_resolver_options$$' || { \
-		echo "FAIL: dylib missing dns_set_resolver_options"; \
-		echo "      The agent requires the resolver-options ABI (ResolverModule.applyResolverOptions)."; \
-		echo "      Without it the resolver never starts and every config save is rejected."; \
+	SWIFT_SYMS=$$(find ../../Sources -name '*.swift' -type f -print0 \
+		| xargs -0 env LC_ALL=C awk ' \
+			BEGIN { \
+				ID_START = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"; \
+				ID_CONT = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_"; \
+				DIGITS = "0123456789"; \
+			} \
+			function is_dns_sym(s,   k, ln) { \
+				if (substr(s, 1, 4) != "dns_") return 0; \
+				ln = length(s); \
+				if (ln <= 4) return 0; \
+				for (k = 5; k <= ln; k++) { \
+					if (index(ID_CONT, substr(s, k, 1)) == 0) return 0; \
+				} \
+				return 1; \
+			} \
+			function emit_sym_tok(kind, val) { \
+				if (state == 0) { \
+					if (kind == "IDENT" && val == "sym") state = 1; \
+					return; \
+				} \
+				if (state == 1) { \
+					if (kind == "PUNCT" && val == "(") { state = 2; return } \
+					state = (kind == "IDENT" && val == "sym") ? 1 : 0; \
+					return; \
+				} \
+				if (state == 2) { \
+					if (kind == "STRING" && is_dns_sym(val)) { cand = val; state = 3; return } \
+					state = (kind == "IDENT" && val == "sym") ? 1 : 0; \
+					return; \
+				} \
+				if (state == 3) { \
+					if (kind == "PUNCT" && (val == ")" || val == ",")) { print cand; state = 0; return } \
+					state = (kind == "IDENT" && val == "sym") ? 1 : 0; \
+				} \
+			} \
+			FNR == 1 { block_depth = 0; in_ml_str = 0; ml_hashes = 0; ml_esc = 0; state = 0; cand = "" } \
+			{ \
+				line = $$0; n = length(line); i = 1; \
+				while (i <= n) { \
+					c = substr(line, i, 1); c2 = substr(line, i, 2); c3 = substr(line, i, 3); \
+					if (block_depth > 0) { \
+						if (c2 == "/*") { block_depth++; i += 2; continue } \
+						if (c2 == "*/") { block_depth--; i += 2; continue } \
+						i++; continue; \
+					} \
+					if (in_ml_str) { \
+						if (ml_hashes == 0) { \
+							if (ml_esc) { ml_esc = 0; i++; continue } \
+							if (c == "\\") { ml_esc = 1; i++; continue } \
+							if (c3 == "\"\"\"") { in_ml_str = 0; emit_sym_tok("OTHER", "MLSTR"); i += 3; continue } \
+						} else if (c3 == "\"\"\"" && i + 2 + ml_hashes <= n) { \
+							m = 1; \
+							for (h = 1; h <= ml_hashes; h++) { if (substr(line, i + 2 + h, 1) != "#") { m = 0; break } } \
+							if (m) { in_ml_str = 0; emit_sym_tok("OTHER", "MLSTR"); i += 3 + ml_hashes; continue } \
+						} \
+						i++; continue; \
+					} \
+					if (c == " " || c == "\t" || c == "\r") { i++; continue } \
+					if (c2 == "//") { break } \
+					if (c2 == "/*") { block_depth = 1; i += 2; continue } \
+					if (c == "#") { \
+						k = i; hashes = 0; \
+						while (k <= n && substr(line, k, 1) == "#") { hashes++; k++ } \
+						if (substr(line, k, 3) == "\"\"\"") { in_ml_str = 1; ml_hashes = hashes; ml_esc = 0; i = k + 3; continue } \
+						if (substr(line, k, 1) == "\"") { \
+							sval = ""; i = k + 1; \
+							while (i <= n) { \
+								if (substr(line, i, 1) == "\"" && i + hashes <= n) { \
+									m = 1; \
+									for (h = 1; h <= hashes; h++) { if (substr(line, i + h, 1) != "#") { m = 0; break } } \
+									if (m) { i += 1 + hashes; break } \
+								} \
+								if (state == 2) sval = sval substr(line, i, 1); \
+								i++; \
+							} \
+							emit_sym_tok("STRING", sval); continue; \
+						} \
+					} \
+					if (c3 == "\"\"\"") { in_ml_str = 1; ml_hashes = 0; ml_esc = 0; i += 3; continue } \
+					if (c == "\"") { \
+						sval = ""; esc = 0; i++; \
+						while (i <= n) { \
+							sc = substr(line, i, 1); \
+							if (esc) { if (state == 2) sval = sval "\\" sc; esc = 0; i++; continue } \
+							if (sc == "\\") { esc = 1; i++; continue } \
+							if (sc == "\"") { i++; break } \
+							if (state == 2) sval = sval sc; \
+							i++; \
+						} \
+						emit_sym_tok("STRING", sval); continue; \
+					} \
+					if (index(ID_START, c) > 0) { \
+						j = i + 1; \
+						while (j <= n && index(ID_CONT, substr(line, j, 1)) > 0) j++; \
+						emit_sym_tok("IDENT", substr(line, i, j - i)); i = j; continue; \
+					} \
+					if (index(DIGITS, c) > 0) { \
+						j = i + 1; \
+						while (j <= n && index(ID_CONT, substr(line, j, 1)) > 0) j++; \
+						emit_sym_tok("OTHER", "NUM"); i = j; continue; \
+					} \
+					emit_sym_tok("PUNCT", c); i++; \
+				} \
+				if (in_ml_str) ml_esc = 0; \
+			} \
+		'); \
+	if [ -z "$$SWIFT_SYMS" ]; then \
+		echo "FAIL: extracted zero sym(\"dns_...\") symbols from ../../Sources"; \
 		exit 1; \
-	}; \
+	fi; \
+	REQUIRED_SYMS=$$(printf '%s\n' "$$SWIFT_SYMS" $(RETAINED_ABI_EXPORTS) | awk 'NF' | sort -u); \
+	SYM_COUNT=$$(printf '%s\n' "$$REQUIRED_SYMS" | wc -l | tr -d ' '); \
+	for arch in arm64 x86_64; do \
+		EXPORTS=$$(nm -arch "$$arch" -gU "$$DYLIB" 2>/dev/null) || { \
+			echo "FAIL: nm -arch $$arch -gU failed for $$DYLIB"; \
+			exit 1; \
+		}; \
+		LEAKED_TEST_SYMS=$$(printf '%s\n' "$$EXPORTS" | grep -E ' [A-Z] _dns_test_' || true); \
+		if [ -n "$$LEAKED_TEST_SYMS" ]; then \
+			echo "FAIL: Release dylib ($$arch) exports test-hook symbol(s):"; \
+			printf '%s\n' "$$LEAKED_TEST_SYMS"; \
+			exit 1; \
+		fi; \
+		for sym in $$REQUIRED_SYMS; do \
+			printf '%s\n' "$$EXPORTS" | grep -q " T _$${sym}$$" || { \
+				echo "FAIL: dylib ($$arch) missing required symbol $$sym"; \
+				exit 1; \
+			}; \
+		done; \
+	done; \
 	NEWEST_SRC=$$(find ../../$(RUST_RESOLVER_DIR)/crates -name '*.rs' -type f -print0 \
 	              | xargs -0 stat -f '%m %N' \
 	              | sort -n | tail -1 | awk '{print $$2}'); \
@@ -62,7 +189,7 @@ verify_build:
 		echo "      Run: (cd $(RUST_RESOLVER_DIR) && cargo clean -p macdns-resolver) && make app"; \
 		exit 1; \
 	fi; \
-	echo "Dylib verified: $$ARCHES, newer than all .rs sources"
+	echo "Dylib verified: $$ARCHES, $$SYM_COUNT required symbols present in arm64+x86_64, zero dns_test_* symbols, newer than all .rs sources"
 
 SPARKLE_FRAMEWORK = ../../.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
 FRAMEWORKS_DIR = $(CONTENTS_DIR)/Frameworks
@@ -465,12 +592,14 @@ verify_signing:
 	@echo "=== Verifying code signatures ==="
 	@codesign --verify --strict ../../$(RESOURCES_DIR)/$(RUST_RESOLVER_DYLIB)
 	@codesign --verify --strict ../../$(MACOS_DIR)/MacDNSAgent
+	@codesign --verify --strict ../../$(MACOS_DIR)/MacDNS
 	@codesign --verify --strict ../../$(EXTENSION_BUNDLE)
 	@codesign --verify --strict ../../$(CONTENT_FILTER_BUNDLE)
 	@codesign --verify --deep --strict ../../$(APP_BUNDLE)
-	@# The agent dlopens the resolver dylib under the hardened runtime: library
-	@# validation rejects it unless both carry the runtime flag and the same
-	@# Team ID. `codesign --verify` does not check either, so parse the metadata.
+	@# Both MacDNS and MacDNSAgent dlopen the resolver dylib under the hardened
+	@# runtime: library validation rejects it unless all three carry the runtime
+	@# flag and the same Team ID. `codesign --verify` does not check either, so
+	@# parse the metadata.
 	@echo "=== Verifying hardened runtime and team identity ==="
 	@verify_runtime_and_team() { \
 		artifact="$$1"; \
@@ -489,11 +618,12 @@ verify_signing:
 	}; \
 	dylib_team=$$(verify_runtime_and_team ../../$(RESOURCES_DIR)/$(RUST_RESOLVER_DYLIB)) || exit 1; \
 	agent_team=$$(verify_runtime_and_team ../../$(MACOS_DIR)/MacDNSAgent) || exit 1; \
-	if [ "$$dylib_team" != "$$agent_team" ]; then \
-		echo "Error: TeamIdentifier mismatch: $(RUST_RESOLVER_DYLIB) is '$$dylib_team', MacDNSAgent is '$$agent_team'"; \
+	app_team=$$(verify_runtime_and_team ../../$(MACOS_DIR)/MacDNS) || exit 1; \
+	if [ "$$dylib_team" != "$$agent_team" ] || [ "$$dylib_team" != "$$app_team" ]; then \
+		echo "Error: TeamIdentifier mismatch: $(RUST_RESOLVER_DYLIB) is '$$dylib_team', MacDNSAgent is '$$agent_team', MacDNS is '$$app_team'"; \
 		exit 1; \
 	fi; \
-	echo "Hardened runtime and TeamIdentifier $$dylib_team verified on $(RUST_RESOLVER_DYLIB) and MacDNSAgent"
+	echo "Hardened runtime and TeamIdentifier $$dylib_team verified on $(RUST_RESOLVER_DYLIB), MacDNSAgent, and MacDNS"
 
 # Finder resolves volumes by name, so the layout step needs /Volumes/MacDNS to be
 # the image it just attached, not an older MacDNS.dmg still mounted.

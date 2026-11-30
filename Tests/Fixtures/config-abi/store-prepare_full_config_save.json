@@ -1,0 +1,401 @@
+{
+  "comment": [
+    "Admission and classification of MacDNSAgent.saveFullConfigTransactionLocked, before the first write.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "prepare_full_config_save",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "accepted on the current revision",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "authoritative_revision": 7,
+        "detail": null,
+        "next_revision": 8,
+        "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "status": "accepted",
+        "tx_id": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":0,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":1,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "authoritative_revision": 0,
+        "detail": null,
+        "next_revision": 1,
+        "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":1,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "status": "accepted",
+        "tx_id": "*"
+      }
+    },
+    {
+      "name": "retry of the committed save",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":8,\"isEnabled\":true}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": 8,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "already_committed"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "conflict",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":8,\"isEnabled\":false}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": 8,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "conflict"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "client cannot write the blocklist fragment",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"blocklist\":{\"enabled\":false,\"categories\":[]}}"
+      },
+      "baseline": {
+        "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "authoritative_revision": 7,
+        "detail": null,
+        "next_revision": 8,
+        "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"blocklist\":{\"categories\":[{\"action\":\"null\",\"enabled\":true,\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"name\":\"Ads & Tracking Normal\"}],\"enabled\":true,\"last_updated\":786000000.25},\"configRevision\":8,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":7.1,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "status": "accepted",
+        "tx_id": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "50-digit integer in a persisted unknown key",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":3,\"future\":12345678901234567890123456789012345678901234567890}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":3,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":12345678901234567890123456789012345678900000000000,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "authoritative_revision": 3,
+        "detail": null,
+        "next_revision": 4,
+        "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":12345678901234567890123456789012345678900000000000,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "status": "accepted",
+        "tx_id": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":12345678901234567890123456789012345678901234567890,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "authoritative_revision": 3,
+        "detail": null,
+        "next_revision": 4,
+        "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":12345678901234567890123456789012345678901234567890,\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "status": "accepted",
+        "tx_id": "*"
+      }
+    },
+    {
+      "name": "semantic rejection",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"10.0.0.10\",\"qtype\":\"SRV\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "malformed allowlist",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"allowlist\":[{\"id\":\"x\"}]}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "history settings rejected",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":1,\"configRevision\":7,\"isEnabled\":false,\"future\":7.10000000000000000,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Ads & Tracking Normal\",\"identifier\":\"ads_tracking\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":786000000.25}}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7,\"queryHistoryRetentionDays\":8}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "invalid_configuration"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "persisted schema 2",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":7}"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":7}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "persistence_failure"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "persisted syntax error",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":"
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":0}"
+      },
+      "baseline": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": null,
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "persistence_failure"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "persisted 16 MiB plus 1 byte",
+      "note": "1C size limit",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":1,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":1}"
+      },
+      "baseline": {
+        "accepted_document": {
+          "bytes": 16777643,
+          "sha256": "78795b98b93c624fdd8a6eab544fbe1e96f12a4edd340f4e11cb3c40c0205c45"
+        },
+        "authoritative_revision": 1,
+        "detail": null,
+        "next_revision": 2,
+        "rollback_document": {
+          "bytes": 16777643,
+          "sha256": "78795b98b93c624fdd8a6eab544fbe1e96f12a4edd340f4e11cb3c40c0205c45"
+        },
+        "status": "accepted",
+        "tx_id": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "accepted_document": null,
+        "authoritative_revision": null,
+        "detail": "file_too_large",
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "persistence_failure"
+      }
+    },
+    {
+      "name": "rollback 9 to 10 over 16 MiB",
+      "note": "1C size limit: the accepted document fits in 16 MiB, the rollback document (the old pad at revision 10) does not, so the save is refused before the first rename.",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"schemaVersion\":1,\"configRevision\":9,\"pad\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777016
+          }
+        }
+      },
+      "meta": {
+        "op": "prepare_full_config_save",
+        "state_path": "@DIR@/state.json"
+      },
+      "doc1": {
+        "generate": {
+          "prefix": "{\"configRevision\":9,\"pad\":\"",
+          "fill": "y",
+          "suffix": "\"}",
+          "total_bytes": 16776016
+        }
+      },
+      "baseline": {
+        "accepted_document": {
+          "bytes": 16776461,
+          "sha256": "526b41eb182998992768f1fac1450c1e75b28a9671d3b01b7a9cbe0f445411ea"
+        },
+        "authoritative_revision": 9,
+        "detail": null,
+        "next_revision": 10,
+        "rollback_document": {
+          "bytes": 16777443,
+          "sha256": "64cb2d9f6706127591dd1c6db06ae1dfee0e5d5f6659d89bb9b960f8d4efc8c6"
+        },
+        "status": "accepted",
+        "tx_id": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "accepted_document": null,
+        "authoritative_revision": 9,
+        "detail": "too_large",
+        "next_revision": null,
+        "rollback_document": null,
+        "status": "persistence_failure"
+      }
+    }
+  ]
+}

@@ -14,18 +14,15 @@ public struct QueryHistorySettings: Equatable, Sendable {
     public static let popularCountKey = "popularPrefetchCount"
     public static let popularDaysKey = "popularPrefetchDays"
 
-    public static let retentionDayChoices = [7, 14, 30, 90]
+    /// The choices and defaults come from `PolicyMetadata`, the list the
+    /// resolver enforces.
+    public static var retentionDayChoices: [Int] { PolicyMetadata.current.historyRetentionDayChoices }
     /// 0 turns popular-host prefetch off.
-    public static let popularCountChoices = [0, 100, 250, 500, 1000, 2000]
+    public static var popularCountChoices: [Int] { PolicyMetadata.current.historyPopularCountChoices }
     /// Never longer than the retention.
-    public static let popularDayChoices = [1, 7, 14, 30]
+    public static var popularDayChoices: [Int] { PolicyMetadata.current.historyPopularDayChoices }
 
-    public static let `default` = QueryHistorySettings(
-        enabled: true,
-        retentionDays: 30,
-        popularCount: 0,
-        popularDays: 7
-    )
+    public static var `default`: QueryHistorySettings { PolicyMetadata.current.historyDefault }
 
     public var enabled: Bool
     public var retentionDays: Int
@@ -45,6 +42,8 @@ public struct QueryHistorySettings: Equatable, Sendable {
         case popularCount(Int)
         case popularDays(Int)
         case popularDaysExceedRetention(days: Int, retentionDays: Int)
+        /// The configuration core gave no verdict. The settings may be valid.
+        case unavailable(reason: String)
 
         public var errorDescription: String? {
             switch self {
@@ -58,6 +57,8 @@ public struct QueryHistorySettings: Equatable, Sendable {
                 return Self.notAChoice(popularDaysKey, value, popularDayChoices)
             case .popularDaysExceedRetention(let days, let retentionDays):
                 return "\(popularDaysKey) \(days) is longer than \(retentionDaysKey) \(retentionDays)"
+            case .unavailable(let reason):
+                return "lookup history settings not validated: \(reason)"
             }
         }
 
@@ -66,27 +67,94 @@ public struct QueryHistorySettings: Equatable, Sendable {
         }
     }
 
-    /// Reads the keys from a `state.json` document. Missing keys take the
-    /// defaults. A present value that is not allowed is rejected, never adjusted.
-    public init(config: [String: Any]) throws {
-        let fallback = Self.default
-        enabled = try Self.bool(config, Self.enabledKey) ?? fallback.enabled
-        retentionDays = try Self.int(config, Self.retentionDaysKey) ?? fallback.retentionDays
-        popularCount = try Self.int(config, Self.popularCountKey) ?? fallback.popularCount
-        popularDays = try Self.int(config, Self.popularDaysKey) ?? fallback.popularDays
+    private static let keys = [enabledKey, retentionDaysKey, popularCountKey, popularDaysKey]
 
-        guard Self.retentionDayChoices.contains(retentionDays) else {
-            throw ValidationError.retentionDays(retentionDays)
+    /// Reads the keys of a payload a client sends through the
+    /// `validate_history_settings` op (`macdns_config::normalization`).
+    /// Missing keys take the defaults. A present value that is not allowed is
+    /// rejected, never adjusted. A floating-point number is the wrong type,
+    /// the rule of the XPC boundary.
+    public init(config: [String: Any], dylib: CoreDylib = .shared) throws {
+        try self.init(config: config, floatsCountByValue: false, dylib: dylib)
+    }
+
+    /// Reads the keys of a persisted or merged `state.json` document, where a
+    /// number counts by its value, as the core's `history_settings` reads it:
+    /// `30.0` on disk is 30. `JSONSerialization` writes a whole double
+    /// without a fraction, so the op judges that value as an integer. Refusing
+    /// it would block every save, even one that never touches history.
+    public init(persisted config: [String: Any], dylib: CoreDylib = .shared) throws {
+        try self.init(config: config, floatsCountByValue: true, dylib: dylib)
+    }
+
+    private init(config: [String: Any], floatsCountByValue: Bool, dylib: CoreDylib) throws {
+        let op = "validate_history_settings"
+        // A value with no faithful JSON spelling is sent as null, which the
+        // core reads as the wrong type, so the core still judges the keys in
+        // its order.
+        var sent: [String: Any] = [:]
+        for key in Self.keys {
+            guard let value = config[key] else { continue }
+            let faithful =
+                JSONSerialization.isValidJSONObject([value])
+                && (floatsCountByValue || !FullConfigPayloadPolicy.isFloat(value))
+            sent[key] = faithful ? value : NSNull()
         }
-        guard Self.popularCountChoices.contains(popularCount) else {
-            throw ValidationError.popularCount(popularCount)
+        let answer = (try? JSONSerialization.data(withJSONObject: sent)).map {
+            ConfigOp.store(["op": op], doc1: $0, dylib: dylib)
         }
-        guard Self.popularDayChoices.contains(popularDays) else {
-            throw ValidationError.popularDays(popularDays)
+        guard let answer else { throw ValidationError.unavailable(reason: "request not encodable") }
+        let data: [String: Any]
+        switch answer {
+        case .success(let result): data = result
+        case .failure(let error): throw ValidationError.unavailable(reason: error.localizedDescription)
         }
-        guard popularDays <= retentionDays else {
-            throw ValidationError.popularDaysExceedRetention(days: popularDays, retentionDays: retentionDays)
+        // Both members are always present and exactly one is null. Any other
+        // answer is no verdict, so neither member is trusted alone.
+        let outsideSchema = ValidationError.unavailable(reason: "\(op) answered outside its schema")
+        guard case .success(let message) = ConfigOp.nullableString(data, "error", op: op) else {
+            throw outsideSchema
         }
+        switch (message, data["settings"]) {
+        case (let message?, is NSNull):
+            throw Self.validationError(message: message, sent: sent)
+        case (nil, let settings as [String: Any]):
+            try self.init(settings: settings, op: op)
+        default:
+            throw outsideSchema
+        }
+    }
+
+    /// The `settings` member of a `validate_history_settings` answer.
+    private init(settings: [String: Any], op: String) throws {
+        guard
+            case .success(let enabled) = ConfigOp.boolean(settings, "enabled", op: op),
+            case .success(let retentionDays) = ConfigOp.integer(settings, "retention_days", op: op),
+            case .success(let popularCount) = ConfigOp.integer(settings, "popular_count", op: op),
+            case .success(let popularDays) = ConfigOp.integer(settings, "popular_days", op: op)
+        else {
+            throw ValidationError.unavailable(reason: "\(op) answered outside its schema")
+        }
+        self.init(enabled: enabled, retentionDays: retentionDays, popularCount: popularCount, popularDays: popularDays)
+    }
+
+    /// The case whose text the core answered. The op returns only the frozen
+    /// user-visible text (`Tests/Fixtures/config-abi/README.md`), and every
+    /// value it can name is one this facade sent, so the case is found by text.
+    private static func validationError(message: String, sent: [String: Any]) -> ValidationError {
+        let fallback = Self.default
+        let value = { (key: String, fallback: Int) in sent[key] as? Int ?? fallback }
+        let retention = value(retentionDaysKey, fallback.retentionDays)
+        let days = value(popularDaysKey, fallback.popularDays)
+        let candidates: [ValidationError] =
+            keys.map { .wrongType(key: $0) } + [
+                .retentionDays(retention),
+                .popularCount(value(popularCountKey, fallback.popularCount)),
+                .popularDays(days),
+                .popularDaysExceedRetention(days: days, retentionDays: retention),
+            ]
+        return candidates.first { $0.errorDescription == message }
+            ?? .unavailable(reason: "unexpected rejection: \(message)")
     }
 
     public var stateDictionary: [String: Any] {
@@ -96,30 +164,6 @@ public struct QueryHistorySettings: Equatable, Sendable {
             Self.popularCountKey: popularCount,
             Self.popularDaysKey: popularDays,
         ]
-    }
-
-    // `JSONSerialization` stores JSON booleans and numbers as `NSNumber`, and
-    // Swift bridges either one to `Bool` and `Int`, so the type is checked on
-    // the CF object.
-    private static func bool(_ config: [String: Any], _ key: String) throws -> Bool? {
-        guard let raw = config[key] else { return nil }
-        guard CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID(), let value = raw as? Bool else {
-            throw ValidationError.wrongType(key: key)
-        }
-        return value
-    }
-
-    private static func int(_ config: [String: Any], _ key: String) throws -> Int? {
-        guard let raw = config[key] else { return nil }
-        guard
-            CFGetTypeID(raw as CFTypeRef) == CFNumberGetTypeID(),
-            let number = raw as? NSNumber,
-            !CFNumberIsFloatType(number),
-            let value = raw as? Int
-        else {
-            throw ValidationError.wrongType(key: key)
-        }
-        return value
     }
 }
 

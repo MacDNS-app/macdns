@@ -407,6 +407,353 @@ j21_begin "J21 fails when the export scanner stops matching the crate"
 put "$RUSTLIB" 'fn main() {}'
 expect J21 fail "no longer matches the crate"
 
+# --- macdns-config pure-rlib guard -------------------------------------------
+
+CONFIGLIB=rust-resolver/crates/macdns-config/src/lib.rs
+
+j21_write_config_rust() {
+    mkdir -p "$(dirname "$W/$CONFIGLIB")"
+    cat >"$W/$CONFIGLIB"
+}
+
+j21_begin "J21 allows comments and strings mentioning extern \"C\" in macdns-config"
+j21_write_config_rust <<'RUST'
+//! Pure-Rust rlib with zero `extern "C"` or `#[no_mangle]` exports.
+/* Block comment: /* nested */ extern "C" fn not_real() {}
+   #[no_mangle]
+   #[unsafe(
+       no_mangle
+   )] */
+pub fn note() -> &'static str {
+    let _q = '"';
+    let _dash = '—';
+    let _raw = r#"pub extern
+"C" fn not_real() {}
+#[unsafe(
+    no_mangle
+)]"#;
+    "macdns-config forbids extern \"C\" and #[no_mangle]"
+}
+RUST
+expect J21 ok
+
+j21_begin "J21 forbids extern \"C\" inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+pub extern "C" fn dns_config_leak() -> i32 {
+    0
+}
+RUST
+expect J21 fail "extern \"C\" is forbidden in macdns-config"
+
+j21_begin "J21 forbids multiline extern \"C\" inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+pub extern
+"C" fn broken() {}
+RUST
+expect J21 fail "extern \"C\" is forbidden in macdns-config"
+
+j21_begin "J21 forbids multiline extern \"C-unwind\" with comment inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+extern /* abi on next line */
+"C-unwind" fn broken_unwind() {}
+RUST
+expect J21 fail "extern \"C\" is forbidden in macdns-config"
+
+j21_begin "J21 forbids extern \"C\" block at column 1 inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+extern "C" {
+    fn hidden_symbol();
+}
+RUST
+expect J21 fail "extern \"C\" is forbidden in macdns-config"
+
+j21_begin "J21 forbids #[no_mangle] inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+#[no_mangle]
+pub fn dns_config_no_mangle() -> i32 {
+    0
+}
+RUST
+expect J21 fail "#[no_mangle] is forbidden in macdns-config"
+
+j21_begin "J21 forbids #[unsafe(no_mangle)] across lines inside rust-resolver/crates/macdns-config/src"
+j21_write_config_rust <<'RUST'
+#[unsafe(
+    no_mangle
+)]
+pub fn dns_config_unsafe_no_mangle() -> i32 {
+    0
+}
+RUST
+expect J21 fail "#[no_mangle] is forbidden in macdns-config"
+
+# --- test-hooks exports ------------------------------------------------------
+
+j21_begin "J21 accepts dns_test_* export under #[cfg(feature = \"test-hooks\")] with catch_unwind (cfg above no_mangle)"
+j21_add_rust <<'RUST'
+
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_set_shutdown_deadline_ms(ms: u64) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = ms;
+        1
+    }))
+    .unwrap_or(-1)
+}
+RUST
+expect J21 ok
+
+j21_begin "J21 accepts dns_test_* export under #[cfg(feature = \"test-hooks\")] with catch_unwind (cfg below no_mangle)"
+j21_add_rust <<'RUST'
+
+#[no_mangle]
+#[cfg(feature = "test-hooks")]
+pub extern "C" fn dns_test_set_history_flush_delay_ms(ms: u64) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = ms;
+        1
+    }))
+    .unwrap_or(-1)
+}
+RUST
+expect J21 ok
+
+j21_begin "J21 catches dns_test_* export under #[cfg(feature = \"test-hooks\")] without catch_unwind (cfg above no_mangle)"
+j21_add_rust <<'RUST'
+
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_unguarded_above() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_test_unguarded_above: no panic guard"
+
+j21_begin "J21 catches dns_test_* export under #[cfg(feature = \"test-hooks\")] without catch_unwind (cfg below no_mangle)"
+j21_add_rust <<'RUST'
+
+#[no_mangle]
+#[cfg(feature = "test-hooks")]
+pub extern "C" fn dns_test_unguarded_below() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_test_unguarded_below: no panic guard"
+
+# --- Rust 2024 #[unsafe(no_mangle)] exports ----------------------------------
+
+j21_begin "J21 accepts catch_unwind-guarded #[unsafe(no_mangle)] exports"
+j21_add_rust <<'RUST'
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dns_unsafe_guarded() -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| 1)).unwrap_or(-1)
+}
+
+#[ unsafe ( no_mangle ) ]
+pub extern "C" fn dns_unsafe_spaced_guarded() -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| 1)).unwrap_or(0)
+}
+
+#[cfg(feature = "test-hooks")]
+#[unsafe(
+    no_mangle
+)]
+pub extern "C" fn dns_test_unsafe_multiline_guarded(ms: u64) -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = ms;
+        1
+    }))
+    .unwrap_or(-1)
+}
+RUST
+expect J21 ok
+
+j21_begin "J21 preserves doc comments and CString ownership across multiline #[unsafe(no_mangle)]"
+cp "$W/$RUSTLIB" "$WORK/before"
+awk '/^#\[no_mangle\]$/ && !done {
+    print "#[unsafe("
+    print "    no_mangle"
+    print ")]"
+    done = 1
+    next
+} { print }' "$WORK/before" >"$W/$RUSTLIB"
+_changed "$RUSTLIB" '#[no_mangle]'
+expect J21 ok
+
+j21_begin "J21 catches unguarded #[unsafe(no_mangle)] dns_test_* export (cfg above)"
+j21_add_rust <<'RUST'
+
+#[cfg(feature = "test-hooks")]
+#[unsafe(no_mangle)]
+pub extern "C" fn dns_test_unsafe_unguarded_above() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_test_unsafe_unguarded_above: no panic guard"
+
+j21_begin "J21 catches unguarded #[unsafe(no_mangle)] dns_test_* export (cfg below)"
+j21_add_rust <<'RUST'
+
+#[unsafe(no_mangle)]
+#[cfg(feature = "test-hooks")]
+pub extern "C" fn dns_test_unsafe_unguarded_below() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_test_unsafe_unguarded_below: no panic guard"
+
+j21_begin "J21 catches unguarded #[ unsafe ( no_mangle ) ] export with whitespace"
+j21_add_rust <<'RUST'
+
+#[ unsafe ( no_mangle ) ]
+pub extern "C" fn dns_unsafe_spaced_unguarded() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_unsafe_spaced_unguarded: no panic guard"
+
+j21_begin "J21 catches unguarded multiline #[unsafe(no_mangle)] export"
+j21_add_rust <<'RUST'
+
+#[unsafe(
+    no_mangle
+)]
+pub extern "C" fn dns_unsafe_multiline_unguarded() -> c_int {
+    1
+}
+RUST
+expect J21 fail "dns_unsafe_multiline_unguarded: no panic guard"
+
+j21_begin "J21 catches #[unsafe(no_mangle)] export with wrong panic sentinel"
+j21_add_rust <<'RUST'
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dns_unsafe_wrong_sentinel() -> c_int {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| 1)).unwrap_or(1)
+}
+RUST
+expect J21 fail "dns_unsafe_wrong_sentinel: panic path yields"
+
+# --- ConfigBindings Swift pattern --------------------------------------------
+
+CONFIG_BRIDGE=Sources/Shared/ConfigBridge.swift
+
+j21_add_config_ffi() {
+    j21_add_rust <<'RUST'
+
+/// Validates a JSON config document.
+/// The caller owns the pointer and must release it through `dns_config_free_json`.
+#[no_mangle]
+pub extern "C" fn dns_config_validate_json() -> *mut c_char {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<CString> {
+        CString::new("{}").ok()
+    }));
+    match result {
+        Ok(Some(cs)) => cs.into_raw(),
+        Ok(None) => std::ptr::null_mut(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `ptr` must be NULL or returned by `dns_config_validate_json`.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_free_json(ptr: *mut c_char) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ptr.is_null() {
+            return;
+        }
+        let _ = unsafe { CString::from_raw(ptr) };
+    }));
+}
+RUST
+    mkdir -p "$(dirname "$W/$CONFIG_BRIDGE")"
+    cat >"$W/$CONFIG_BRIDGE" <<'SWIFT'
+import Foundation
+
+struct ConfigBindings {
+    typealias DnsConfigValidateJsonFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
+    typealias DnsConfigFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+
+    let fnConfigValidateJson: DnsConfigValidateJsonFn
+    let fnConfigFreeJson: DnsConfigFreeJsonFn
+
+    static func load() -> ConfigBindings? {
+        guard let handle = CoreDylib.shared.loadHandle() else { return nil }
+        func sym<T>(_ name: String) -> T? {
+            guard let p = dlsym(handle, name) else { return nil }
+            return unsafeBitCast(p, to: T.self)
+        }
+        guard
+            let fnConfigValidateJson: DnsConfigValidateJsonFn = sym("dns_config_validate_json"),
+            let fnConfigFreeJson: DnsConfigFreeJsonFn = sym("dns_config_free_json")
+        else {
+            return nil
+        }
+        return ConfigBindings(
+            fnConfigValidateJson: fnConfigValidateJson,
+            fnConfigFreeJson: fnConfigFreeJson
+        )
+    }
+}
+
+enum ConfigBridge {
+    static func validateDirect() -> String? {
+        guard let bindings = ConfigBindings.load() else { return nil }
+        guard let ptr = bindings.fnConfigValidateJson() else { return nil }
+        defer { bindings.fnConfigFreeJson(ptr) }
+        return String(cString: ptr)
+    }
+
+    static func validateViaAlias() -> String? {
+        guard let bindings = ConfigBindings.load() else { return nil }
+        let validate = bindings.fnConfigValidateJson
+        let free = bindings.fnConfigFreeJson
+        guard let ptr = validate() else { return nil }
+        defer { free(ptr) }
+        return String(cString: ptr)
+    }
+}
+SWIFT
+}
+
+j21_begin "J21 accepts ConfigBindings with valid direct and aliased defer"
+j21_add_config_ffi
+expect J21 ok
+
+j21_begin "J21 catches ConfigBindings with missing defer"
+j21_add_config_ffi
+drop "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }'
+expect J21 fail "without a \`defer\` releasing the result"
+
+j21_begin "J21 catches ConfigBindings with defer passing wrong pointer"
+j21_add_config_ffi
+swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        defer { bindings.fnConfigFreeJson(otherPtr) }'
+expect J21 fail "without a \`defer\` releasing the result"
+
+j21_begin "J21 catches ConfigBindings releasing with free() instead of dns_config_free_json"
+j21_add_config_ffi
+swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        free(ptr)'
+expect J21 fail "instead of dns_config_free_json"
+
+j21_begin "J21 catches ConfigBindings with shadowed bindings receiver in defer"
+j21_add_config_ffi
+swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        defer { let bindings = otherBindings; bindings.fnConfigFreeJson(ptr) }'
+expect J21 fail "alias is shadowed or reassigned"
+
+j21_begin "J21 rejects multi-line let sym binding in ConfigBindings"
+j21_add_config_ffi
+cp "$W/$CONFIG_BRIDGE" "$WORK/before"
+awk 'index($0, "let fnConfigValidateJson:") {
+    print "            let fnConfigValidateJson: DnsConfigValidateJsonFn = sym("
+    print "                \"dns_config_validate_json\"),"
+    next
+} { print }' "$WORK/before" >"$W/$CONFIG_BRIDGE"
+_changed "$CONFIG_BRIDGE" 'let fnConfigValidateJson:'
+expect J21 fail "unsupported sym binding"
+
 # --- engine ------------------------------------------------------------------
 #
 # Both halves run through lint_awk, so a crashed scanner must surface as an

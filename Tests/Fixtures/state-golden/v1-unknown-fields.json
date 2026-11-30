@@ -1,0 +1,244 @@
+{
+  "comment": [
+    "Gate 2A golden file for Fatia 1C. Format: Tests/Fixtures/config-abi/README.md, section Golden files.",
+    "baseline is what the Swift persistence code of 028bb11f plus Fatia 1B does with this state.json."
+  ],
+  "name": "v1-unknown-fields",
+  "note": "Unknown keys at the top level and inside entries, a 50-digit integer and strings that start with U+FEFF. Foundation drops the U+FEFF on read (CTO 1B decision (b): 1C keeps it) and keeps 39 significant digits of the integer.",
+  "input": {
+    "text": "{\"schemaVersion\":1,\"configRevision\":2,\"isEnabled\":true,\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"bomString\":\"﻿leading-bom\",\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"futureZoneField\":\"kept\"}],\"dnsOverrides\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"domain\":\"host.example\",\"value\":\"﻿txt-value\",\"qtype\":\"TXT\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890}]}"
+  },
+  "runs": [
+    {
+      "name": "read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_raw",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "document": "{\"bomString\":\"leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "Decision 6 and CTO 1B decision (b): the 50-digit integer keeps every digit and both strings keep their leading U+FEFF.",
+          "approved": {
+            "document": "{\"bomString\":\"﻿leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"abcdefab-cdef-abcd-efab-000000000001\"}],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890,\"id\":\"abcdefab-cdef-abcd-efab-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt-value\"}],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback read",
+      "steps": [
+        {
+          "meta": {
+            "op": "load_and_validate_state_file",
+            "state_path": "@DIR@/state.json",
+            "assume_locked": false
+          },
+          "baseline": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"bomString\":\"leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid",
+            "ui_document": "{\"bomString\":\"leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"schemaVersion\":1}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "CTO 1B decision (b): bomString and the TXT value keep their leading U+FEFF. Decision 6: futureOverrideField keeps all 50 digits.",
+          "approved": {
+            "blocklist_settings_status": "missing",
+            "canonical_document": "{\"bomString\":\"﻿leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt-value\"}],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"schemaVersion\":1}",
+            "extracted_revision": 2,
+            "status": "valid",
+            "ui_document": "{\"schemaVersion\":1,\"configRevision\":2,\"isEnabled\":true,\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"bomString\":\"﻿leading-bom\",\"customZones\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"futureZoneField\":\"kept\"}],\"dnsOverrides\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"domain\":\"host.example\",\"value\":\"﻿txt-value\",\"qtype\":\"TXT\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890}]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "XPC read",
+      "steps": [
+        {
+          "meta": {
+            "op": "build_full_config_read_response",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 2,
+            "status": "loaded",
+            "ui_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "note": "CTO 1B decision (b): bomString and the TXT value keep their leading U+FEFF. Decision 6: futureOverrideField keeps all 50 digits.",
+          "approved": {
+            "canonical_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"﻿leading-bom\",\"configRevision\":2,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt-value\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "extracted_revision": 2,
+            "status": "loaded",
+            "ui_document": "{\"configRevision\":2,\"isEnabled\":true,\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"bomString\":\"﻿leading-bom\",\"customZones\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true,\"futureZoneField\":\"kept\"}],\"dnsOverrides\":[{\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"domain\":\"host.example\",\"value\":\"﻿txt-value\",\"qtype\":\"TXT\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890}],\"dnssecEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"prefetchEnabled\":true,\"serveExpiredEnabled\":true,\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"dohDispatchMode\":\"staggeredParallel\",\"dnsAnswerRefinementEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"blockDohDotEnabled\":false,\"allowlist\":[]}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "revision readback",
+      "steps": [
+        {
+          "meta": {
+            "op": "extract_persisted_revision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "revision": 2
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery decision",
+      "steps": [
+        {
+          "meta": {
+            "op": "recovery_decision",
+            "state_path": "@DIR@/state.json"
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bootstrap",
+      "steps": [
+        {
+          "meta": {
+            "op": "bootstrap_state",
+            "state_path": "@DIR@/state.json",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "decision": "use_existing",
+            "quarantine_name": null,
+            "reason": null,
+            "version": null
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "name": "App fallback save",
+      "steps": [
+        {
+          "meta": {
+            "op": "cas_save_app_fallback",
+            "state_path": "@DIR@/state.json",
+            "expected_revision": "@REVISION@",
+            "timestamp": 800000000.25,
+            "preserve_persisted_blocklist_last_updated": true
+          },
+          "doc1": {
+            "text": "{\"isEnabled\":false,\"dnssecEnabled\":false}"
+          },
+          "baseline": {
+            "revision": 3,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"bomString\" : \"leading-bom\",\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"futureTopLevel\" : {\n    \"nested\" : [\n      1,\n      \"x\",\n      null,\n      true,\n      {\n        \"k\" : \"v\"\n      }\n    ]\n  },\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"bomString\" : \"﻿leading-bom\",\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : false,\n  \"futureTopLevel\" : {\n    \"nested\" : [\n      1,\n      \"x\",\n      null,\n      true,\n      {\n        \"k\" : \"v\"\n      }\n    ]\n  },\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "CTO 1B decision (b): the leading U+FEFF of bomString is kept."
+        }
+      ]
+    },
+    {
+      "name": "Agent save",
+      "steps": [
+        {
+          "meta": {
+            "op": "prepare_full_config_save",
+            "state_path": "@DIR@/state.json"
+          },
+          "doc1": {
+            "text": "{\"configRevision\":@REVISION@,\"isEnabled\":false}"
+          },
+          "baseline": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"leading-bom\",\"configRevision\":3,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 2,
+            "detail": null,
+            "next_revision": 3,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"leading-bom\",\"configRevision\":3,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678900000000000,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"txt-value\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "baseline_files_after": {
+            "state.json": "unchanged"
+          },
+          "approved": {
+            "accepted_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"﻿leading-bom\",\"configRevision\":3,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "authoritative_revision": 2,
+            "detail": null,
+            "next_revision": 3,
+            "rollback_document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"bomString\":\"﻿leading-bom\",\"configRevision\":3,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"futureZoneField\":\"kept\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[{\"domain\":\"host.example\",\"enabled\":true,\"futureOverrideField\":12345678901234567890123456789012345678901234567890,\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000002\",\"qtype\":\"TXT\",\"value\":\"﻿txt-value\"}],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"futureTopLevel\":{\"nested\":[1,\"x\",null,true,{\"k\":\"v\"}]},\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+            "status": "accepted",
+            "tx_id": "*"
+          },
+          "note": "CTO 1B decision (b): the leading U+FEFF of bomString is kept."
+        },
+        {
+          "meta": {
+            "op": "commit_full_config_write",
+            "tx_id": "@TX_ID@",
+            "timestamp": 800000000.25
+          },
+          "baseline": {
+            "reason": null,
+            "status": "written"
+          },
+          "baseline_files_after": {
+            "state.json": {
+              "text": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"bomString\" : \"leading-bom\",\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"futureTopLevel\" : {\n    \"nested\" : [\n      1,\n      \"x\",\n      null,\n      true,\n      {\n        \"k\" : \"v\"\n      }\n    ]\n  },\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : @TIMESTAMP@\n}"
+            }
+          },
+          "approved_files_after": {
+            "state.json": {
+              "json": "{\n  \"allowlist\" : [\n\n  ],\n  \"blockDohDotEnabled\" : false,\n  \"bomString\" : \"﻿leading-bom\",\n  \"configRevision\" : 3,\n  \"customZones\" : [\n\n  ],\n  \"dnsAnswerRefinementEnabled\" : true,\n  \"dnsOverrides\" : [\n\n  ],\n  \"dnssecEnabled\" : true,\n  \"dohDispatchMode\" : \"staggeredParallel\",\n  \"dohProviders\" : [\n    \"cloudflare\",\n    \"google\",\n    \"quad9\"\n  ],\n  \"futureTopLevel\" : {\n    \"nested\" : [\n      1,\n      \"x\",\n      null,\n      true,\n      {\n        \"k\" : \"v\"\n      }\n    ]\n  },\n  \"isEnabled\" : false,\n  \"logQueriesEnabled\" : false,\n  \"logRepliesEnabled\" : false,\n  \"popularPrefetchCount\" : 0,\n  \"popularPrefetchDays\" : 7,\n  \"prefetchEnabled\" : true,\n  \"queryHistoryEnabled\" : true,\n  \"queryHistoryRetentionDays\" : 30,\n  \"schemaVersion\" : 1,\n  \"serveExpiredEnabled\" : true,\n  \"timestamp\" : 800000000.25\n}"
+            }
+          },
+          "note": "CTO 1B decision (b): the leading U+FEFF of bomString is kept."
+        }
+      ]
+    }
+  ]
+}

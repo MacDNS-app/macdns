@@ -15,7 +15,9 @@
 
 use crate::domain_name::{canonicalize, NameRole};
 use crate::overrides::OverrideStore;
+use crate::runtime::SessionScope;
 use crate::zones::ForwardZones;
+use macdns_config::policy_semantic::PolicyAdmission;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -54,40 +56,45 @@ pub struct PolicySnapshotDto {
 /// rejection names the offending entry as the user wrote it, because a
 /// rejection that does not say which entry to fix gives the user nothing to act
 /// on.
+///
+/// The offline rules (values, owners, duplicates, CNAME exclusivity, forward
+/// targets) are `macdns_config::policy_semantic`, the same code the
+/// configuration writers run before committing. Only RDATA presentation
+/// parsing is the resolver's own: hickory builds each record here, and a value
+/// it refuses rejects the whole candidate.
 pub fn build_snapshot(dto: &PolicySnapshotDto) -> Result<RuntimePolicySnapshot, String> {
+    build_snapshot_with_scope(dto, None)
+}
+
+pub fn build_snapshot_with_scope(
+    dto: &PolicySnapshotDto,
+    scope: Option<Arc<SessionScope>>,
+) -> Result<RuntimePolicySnapshot, String> {
+    let mut admission = PolicyAdmission::default();
+
     let overrides = OverrideStore::new();
-    let mut seen_overrides = std::collections::BTreeSet::new();
-
     for record in &dto.overrides {
-        let identify =
-            |error: String| format!("override {} {}: {}", record.domain, record.qtype, error);
-
-        let (qtype, rdata) = crate::parse_override(&record.qtype, &record.value)
-            .map_err(|error| identify(format!("invalid value {:?}: {}", record.value, error)))?;
-
-        let domain = canonicalize(&record.domain, NameRole::OverrideOwner).map_err(identify)?;
-        let key = (domain.clone(), qtype);
-        if !seen_overrides.insert(key) {
-            return Err(identify("duplicate entry".into()));
-        }
-        overrides
-            .set_checked(&domain, qtype, vec![rdata])
-            .map_err(identify)?;
+        let (qtype, rdata) =
+            crate::parse_override(&record.qtype, &record.value).map_err(|error| {
+                format!(
+                    "override {} {}: invalid value {:?}: {}",
+                    record.domain, record.qtype, record.value, error
+                )
+            })?;
+        let domain = admission
+            .accept_override_owner(&record.domain, &record.qtype)
+            .map_err(|rejection| rejection.to_string())?;
+        overrides.set(&domain, qtype, vec![rdata]);
     }
 
     let zones = ForwardZones::new();
-    let mut seen_zones = std::collections::BTreeSet::new();
-
     for record in &dto.forward_zones {
-        let identify = |error: String| format!("forward zone {}: {}", record.domain, error);
-
-        let domain = canonicalize(&record.domain, NameRole::ForwardZone).map_err(identify)?;
-        if !seen_zones.insert(domain.clone()) {
-            return Err(identify("duplicate entry".into()));
-        }
+        let domain = admission
+            .accept_zone(&record.domain, &record.forward_ip)
+            .map_err(|rejection| rejection.to_string())?;
         zones
-            .upsert(&domain, &record.forward_ip)
-            .map_err(identify)?;
+            .upsert_with_scope(&domain, &record.forward_ip, scope.clone())
+            .map_err(|error| format!("forward zone {}: {}", record.domain, error))?;
     }
 
     Ok(RuntimePolicySnapshot {
@@ -112,6 +119,13 @@ pub struct EphemeralRouteRecord {
 /// stop the router's legitimate private namespaces from resolving. The table
 /// is still built whole and published in a single swap.
 pub fn build_ephemeral_routes(records: &[EphemeralRouteRecord]) -> ForwardZones {
+    build_ephemeral_routes_with_scope(records, None)
+}
+
+pub fn build_ephemeral_routes_with_scope(
+    records: &[EphemeralRouteRecord],
+    scope: Option<Arc<SessionScope>>,
+) -> ForwardZones {
     let zones = ForwardZones::new();
 
     for record in records {
@@ -126,7 +140,7 @@ pub fn build_ephemeral_routes(records: &[EphemeralRouteRecord]) -> ForwardZones 
             log::info!("ignoring discovered search domain {domain}: not a private-use suffix");
             continue;
         }
-        if let Err(error) = zones.upsert(&domain, &record.forward_ip) {
+        if let Err(error) = zones.upsert_with_scope(&domain, &record.forward_ip, scope.clone()) {
             log::warn!("discovered route for {domain}: {error}");
         }
     }
@@ -326,6 +340,58 @@ mod tests {
             panic!("expected MX RData");
         };
         assert_eq!(mx.preference, 10);
+    }
+
+    /// The save gate admits Swift's integer grammar for the preference, so the
+    /// snapshot applies it with the number Swift read: `-0` is preference 0.
+    #[test]
+    fn mx_preference_uses_the_save_gate_grammar() {
+        for (value, preference) in [
+            ("-0 mail.example.", 0),
+            ("-00 mail.example.", 0),
+            ("+0 mail.example.", 0),
+            ("00010 mail.example.", 10),
+            ("+65535 mail.example.", 65535),
+            ("-0\u{3000}mail.example.", 0),
+        ] {
+            let snapshot = build_snapshot(&PolicySnapshotDto {
+                overrides: vec![OverrideRecord {
+                    domain: "record.example".into(),
+                    qtype: "MX".into(),
+                    value: value.into(),
+                }],
+                forward_zones: vec![],
+            })
+            .unwrap_or_else(|error| panic!("{value:?} rejected: {error}"));
+            let records = snapshot
+                .overrides
+                .get_exact("record.example", RecordType::MX)
+                .unwrap();
+            let RData::MX(mx) = &records[0] else {
+                panic!("expected MX RData");
+            };
+            assert_eq!(mx.preference, preference, "{value:?}");
+        }
+        for value in [
+            "-1 mail.example.",
+            "65536 mail.example.",
+            "+-0 mail.example.",
+        ] {
+            let error = build_snapshot(&PolicySnapshotDto {
+                overrides: vec![OverrideRecord {
+                    domain: "record.example".into(),
+                    qtype: "MX".into(),
+                    value: value.into(),
+                }],
+                forward_zones: vec![],
+            })
+            .err()
+            .unwrap_or_else(|| panic!("{value:?} accepted"));
+            assert!(
+                error.contains("invalid MX preference"),
+                "{value:?}: {error}"
+            );
+        }
     }
 
     #[test]

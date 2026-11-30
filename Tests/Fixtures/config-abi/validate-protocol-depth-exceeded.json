@@ -1,0 +1,44 @@
+{
+  "description": "dns_config_validate_json protocol errors: depth_exceeded. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "meta of depth 16 passes the depth check",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",\"n\":[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta of depth 17",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",\"n\":[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "depth_exceeded",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "depth counts objects and arrays alike",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",\"n\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":{\"k\":1}}}}}}}}}}}}}}}}}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "depth_exceeded",
+        "part": "meta"
+      }
+    }
+  ]
+}

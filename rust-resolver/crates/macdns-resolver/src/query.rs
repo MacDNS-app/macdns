@@ -10,6 +10,7 @@ use crate::hedge::{dispatch, HedgeError};
 use crate::history::{LookupEvent, Route};
 use crate::policy::RuntimePolicySnapshot;
 use crate::probe;
+use crate::runtime::SessionResolver;
 use crate::state::{get_state, ModuleState};
 use crate::stats::{counters, inc};
 use dashmap::DashMap;
@@ -23,7 +24,6 @@ use hickory_resolver::proto::rr::rdata::opt::EdnsOption;
 use hickory_resolver::proto::rr::rdata::{A, AAAA, NS, SOA};
 use hickory_resolver::proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable, DecodeError};
-use hickory_resolver::TokioResolver;
 use std::str::FromStr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -464,20 +464,37 @@ fn build_txt_answer(
     m
 }
 
-pub(crate) async fn probe_recursive_resolution(state: &ModuleState) -> bool {
+#[cfg(test)]
+static TEST_RECURSIVE_PROBE_ENTERED_SIGNAL: std::sync::Mutex<
+    Option<std::sync::mpsc::SyncSender<()>>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_recursive_probe_entered_signal(tx: Option<std::sync::mpsc::SyncSender<()>>) {
+    *TEST_RECURSIVE_PROBE_ENTERED_SIGNAL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = tx;
+}
+
+pub(crate) async fn probe_recursive_resolution(
+    state: &ModuleState,
+    cancel: CancellationToken,
+) -> bool {
+    #[cfg(test)]
+    if let Some(tx) = TEST_RECURSIVE_PROBE_ENTERED_SIGNAL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        let _ = tx.send(());
+    }
+
     let Ok(name) = Name::from_str("apple.com.") else {
         return false;
     };
 
     let started = Instant::now();
-    let result = dispatch(
-        &state.pool,
-        &name,
-        RecordType::A,
-        false,
-        CancellationToken::new(),
-    )
-    .await;
+    let result = dispatch(&state.pool, &name, RecordType::A, false, cancel).await;
 
     match result {
         Ok(_) => true,
@@ -1312,7 +1329,7 @@ async fn resolve_through_stale(
     let client_cd = req.metadata.checking_disabled;
     // The dispatch owns its captures so it can outlive this request when the
     // timeout wins and the task is left to finish in the background.
-    let mut handle = tokio::spawn(async move {
+    let Ok(mut handle) = crate::runtime::spawn_on_current_or_global(async move {
         dispatch(
             &state_for_disp.pool,
             &name_for_disp,
@@ -1321,7 +1338,9 @@ async fn resolve_through_stale(
             cancel_for_disp,
         )
         .await
-    });
+    }) else {
+        return None;
+    };
     tokio::select! {
         joined = &mut handle => {
             let r = joined.unwrap_or(Err(HedgeError::Cancelled));
@@ -3341,7 +3360,7 @@ fn forward_failure_detail(route: &str, error: &str) -> String {
 /// The resolver a pre-public route selected, with the route's label for
 /// failure diagnostics.
 struct ForwardTarget<'a> {
-    resolver: &'a Arc<TokioResolver>,
+    resolver: &'a Arc<SessionResolver>,
     route: &'a str,
 }
 
@@ -10842,6 +10861,69 @@ mod tests {
             assert_eq!(event.rcode, u16::from(ResponseCode::NXDomain));
             assert_eq!(event.block_rule, "tracker.history-tests.com");
             assert_eq!(event.block_category, "ads_tracking");
+        }
+
+        extern "C" fn ignore_blocked_line(
+            _domain: *const std::os::raw::c_char,
+            _rule: *const std::os::raw::c_char,
+            _category: *const std::os::raw::c_char,
+            _suppressed_before: u64,
+        ) {
+        }
+
+        /// The BLOCKED log is sampled at 50 lines per second, but only the log:
+        /// a flood well past two budgets is still counted in full by the stats
+        /// and the lookup history.
+        #[test]
+        fn blocked_flood_is_counted_in_full_while_the_log_is_sampled() {
+            use crate::lmdb::{
+                BlockAction, BlocklistDb, BlocklistEntry, DomainName, MultiCategoryDb,
+            };
+            let rt = runtime();
+            let (_state, _) = install(route_test_state());
+            let _blocklist = crate::blocklist::test_lock();
+            let temp = tempfile::TempDir::new().unwrap();
+            let path = temp.path().join("flood.db");
+            let db = Arc::new(BlocklistDb::open_for_write(&path).unwrap());
+            db.insert(&DomainName::new("flood.history-tests.com").unwrap())
+                .unwrap();
+            crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::from_databases(vec![(
+                db,
+                BlocklistEntry {
+                    name: "Flood".into(),
+                    tag: "ads_tracking".into(),
+                    db_path: path,
+                    action: BlockAction::Nxdomain,
+                },
+            )]));
+            crate::blocklist::set_blocked_sampled_callback(Some(ignore_blocked_line));
+            let capture = capture::start();
+            let blocked_before = crate::stats::snapshot().blocked;
+            let flood = 120;
+
+            rt.block_on(async {
+                for i in 0..flood {
+                    lookup(&query(
+                        &format!("n{i}.flood.history-tests.com."),
+                        RecordType::A,
+                    ))
+                    .await;
+                }
+            });
+            let blocked_after = crate::stats::snapshot().blocked;
+            crate::blocklist::set_blocked_sampled_callback(None);
+            crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::new());
+
+            assert!(
+                blocked_after - blocked_before >= flood,
+                "stats must count every blocked lookup: {}",
+                blocked_after - blocked_before
+            );
+            for i in 0..flood {
+                let event = only_event(&capture, &format!("n{i}.flood.history-tests.com."));
+                assert_eq!(event.route, Route::Blocked);
+                assert_eq!(event.block_category, "ads_tracking");
+            }
         }
 
         #[test]

@@ -9,29 +9,60 @@ class AgentMain: NSObject, NSXPCListenerDelegate {
     // Held statically so the sources are never deallocated.
     private static var sigTermSource: DispatchSourceSignal?
     private static var sigIntSource: DispatchSourceSignal?
+    /// Dedicated queue for SIGTERM/SIGINT delivery so termination never waits
+    /// behind a blocked main queue (for example, `flock` in a refresh callback).
+    internal static let terminationQueue = DispatchQueue(
+        label: "app.macdns.agent.termination",
+        qos: .userInitiated
+    )
 
-    /// Unlike signal() handlers, DispatchSource handlers can call async code,
-    /// take locks and allocate without risking deadlock.
-    private static func setupSignalHandlers() {
+    /// Installs the production SIGTERM and SIGINT dispatch sources. Extracted
+    /// so acceptance tests exercise the exact termination handler path without
+    /// duplicating signal plumbing. `agent` is resolved only inside a handler,
+    /// so installing the sources never constructs `MacDNSAgent.shared` (which
+    /// bootstraps `state.json` and can block on its lock) ahead of the XPC
+    /// listener.
+    internal static func installTerminationSignalSources(
+        for agent: @escaping @autoclosure () -> MacDNSAgent = MacDNSAgent.shared,
+        terminationBudget: TimeInterval = 15,
+        queue: DispatchQueue = terminationQueue,
+        onExit: @escaping (Int32) -> Void = { exit($0) }
+    ) -> (sigTerm: DispatchSourceSignal, sigInt: DispatchSourceSignal) {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
 
         // launchd sends SIGTERM on unregister.
-        sigTermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        sigTermSource?.setEventHandler {
+        let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: queue)
+        sigTerm.setEventHandler {
             AgentLogger.shared.info("Received SIGTERM, shutting down...")
-            MacDNSAgent.shared.shutdownServices()
-            exit(0)
+            let drained = MacDNSAgent.shutdownServices(
+                of: agent,
+                terminationBudget: terminationBudget
+            )
+            onExit(drained ? EXIT_SUCCESS : EXIT_FAILURE)
         }
-        sigTermSource?.resume()
+        sigTerm.resume()
 
-        sigIntSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        sigIntSource?.setEventHandler {
+        let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: queue)
+        sigInt.setEventHandler {
             AgentLogger.shared.info("Received SIGINT, shutting down...")
-            MacDNSAgent.shared.shutdownServices()
-            exit(0)
+            let drained = MacDNSAgent.shutdownServices(
+                of: agent,
+                terminationBudget: terminationBudget
+            )
+            onExit(drained ? EXIT_SUCCESS : EXIT_FAILURE)
         }
-        sigIntSource?.resume()
+        sigInt.resume()
+
+        return (sigTerm: sigTerm, sigInt: sigInt)
+    }
+
+    /// Unlike signal() handlers, DispatchSource handlers can call async code,
+    /// take locks and allocate without risking deadlock.
+    private static func setupSignalHandlers() {
+        let sources = installTerminationSignalSources()
+        sigTermSource = sources.sigTerm
+        sigIntSource = sources.sigInt
     }
 
     static func main() {

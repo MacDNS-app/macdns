@@ -11,6 +11,8 @@ struct ForwardZonesSection: View {
     @State private var draftDomain = ""
     @State private var draftServer = ""
     @State private var validationError: String?
+    /// Why the last toggle or removal was refused, shown under the list.
+    @State private var listError: String?
     @FocusState private var domainFieldFocused: Bool
 
     private let serverColumnWidth: CGFloat = 170
@@ -46,6 +48,13 @@ struct ForwardZonesSection: View {
                         onAdd: beginAdd,
                         onRemove: removeSelected
                     )
+                    if let listError {
+                        Text(listError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 5)
+                    }
                 }
             }
         }
@@ -91,7 +100,10 @@ struct ForwardZonesSection: View {
                 return .handled
             }
             .onKeyPress(.space) {
-                guard !edit.isEditing, let id = selection else { return .ignored }
+                guard !edit.isEditing, let id = selection,
+                    let zone = viewModel.customZones.first(where: { $0.id == id }),
+                    enableConflictMessage(for: zone) == nil
+                else { return .ignored }
                 enabledBinding(for: id).wrappedValue.toggle()
                 return .handled
             }
@@ -110,7 +122,8 @@ struct ForwardZonesSection: View {
     }
 
     private func zoneRow(_ zone: ForwardZone) -> some View {
-        HStack(spacing: 8) {
+        let conflict = enableConflictMessage(for: zone)
+        return HStack(spacing: 8) {
             Group {
                 Text(zone.domain)
                     .font(.system(size: 13))
@@ -120,10 +133,12 @@ struct ForwardZonesSection: View {
                 EditableListValue(text: zone.forwardIP)
                     .frame(width: serverColumnWidth, alignment: .leading)
             }
-            .opacity(zone.enabled ? 1.0 : 0.5)
+            .opacity(zone.enabled ? 1.0 : (conflict != nil ? 0.3 : 0.5))
             SettingsSwitch(isOn: enabledBinding(for: zone.id))
+                .disabled(conflict != nil)
                 .frame(width: EditableListLayout.onColumnWidth)
         }
+        .help(conflict ?? "")
     }
 
     private var editingRow: some View {
@@ -155,13 +170,22 @@ struct ForwardZonesSection: View {
         !draftDomain.isEmpty && !draftServer.isEmpty && validationError == nil
     }
 
+    /// Non-nil only for a disabled zone the save gate would refuse once on, so it cannot be turned on.
+    private func enableConflictMessage(for zone: ForwardZone) -> String? {
+        guard !zone.enabled else { return nil }
+        var enabled = zone
+        enabled.enabled = true
+        return DomainValidator.zoneListRejection(saving: enabled, in: viewModel.customZones)
+    }
+
     private func enabledBinding(for id: UUID) -> Binding<Bool> {
         Binding(
             get: { viewModel.customZones.first { $0.id == id }?.enabled ?? false },
             set: { newValue in
-                if let index = viewModel.customZones.firstIndex(where: { $0.id == id }) {
-                    viewModel.customZones[index].enabled = newValue
-                }
+                guard let index = viewModel.customZones.firstIndex(where: { $0.id == id }) else { return }
+                var zones = viewModel.customZones
+                zones[index].enabled = newValue
+                listError = viewModel.applyPolicyEdit(zones: zones)
             }
         )
     }
@@ -191,33 +215,48 @@ struct ForwardZonesSection: View {
         validationError = nil
     }
 
+    /// A refused save keeps the editor open with the reason.
     private func save() {
-        guard validateDraft() else { return }
-        if let id = edit.editingID {
-            if let index = viewModel.customZones.firstIndex(where: { $0.id == id }) {
-                var zone = viewModel.customZones[index]
-                zone.domain = draftDomain
-                zone.forwardIP = draftServer
-                viewModel.customZones[index] = zone
-            }
-        } else if edit.isAddingNew {
-            let zone = ForwardZone(domain: draftDomain, forwardIP: draftServer)
-            viewModel.customZones.append(zone)
-            selection = zone.id
+        guard validateDraft(), let zone = draftZone else { return }
+        var zones = viewModel.customZones
+        let isNew: Bool
+        if let index = zones.firstIndex(where: { $0.id == zone.id }) {
+            zones[index] = zone
+            isNew = false
+        } else {
+            zones.append(zone)
+            isNew = true
         }
+        if let rejection = viewModel.applyPolicyEdit(zones: zones) {
+            validationError = rejection
+            return
+        }
+        if isNew { selection = zone.id }
         finishEditing()
+    }
+
+    /// The zone the draft saves: the edited row with the draft's fields, or a
+    /// new enabled zone.
+    private var draftZone: ForwardZone? {
+        if let id = edit.editingID {
+            guard var zone = viewModel.customZones.first(where: { $0.id == id }) else { return nil }
+            zone.domain = draftDomain
+            zone.forwardIP = draftServer
+            return zone
+        }
+        return edit.isAddingNew ? ForwardZone(domain: draftDomain, forwardIP: draftServer) : nil
     }
 
     private func removeSelected() {
         guard let id = selection else { return }
-        viewModel.customZones.removeAll { $0.id == id }
-        selection = nil
+        listError = viewModel.applyPolicyEdit(zones: viewModel.customZones.filter { $0.id != id })
+        if listError == nil { selection = nil }
     }
 
     @discardableResult
     private func validateDraft() -> Bool {
         guard
-            DomainValidator.validateWithErrorBinding(
+            DomainValidator.validateForwardZoneWithErrorBinding(
                 draftDomain, errorBinding: &validationError
             )
         else {
@@ -228,6 +267,14 @@ struct ForwardZonesSection: View {
                 draftServer, errorBinding: &validationError
             )
         else {
+            return false
+        }
+        // The field checks see one zone. The save gate also refuses a second
+        // enabled zone with the same canonical apex (`a.example`, `Ａ.example`).
+        if let zone = draftZone,
+            let rejection = DomainValidator.zoneListRejection(saving: zone, in: viewModel.customZones)
+        {
+            validationError = rejection
             return false
         }
         return true

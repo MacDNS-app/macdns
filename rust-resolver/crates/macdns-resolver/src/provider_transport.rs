@@ -42,9 +42,11 @@
 //! no patch or fork. Nothing below the adapter writes CD again, so its value
 //! is final. Re-enabling `ResolverOpts::validate` would not restore `CD=0` on
 //! its own.
+use crate::runtime::SessionRuntimeProvider;
 use hickory_proto::op::{DnsRequest, DnsRequestOptions, Query};
 use hickory_resolver::caching_client::CachingClient;
 use hickory_resolver::lookup::Lookup;
+#[cfg(test)]
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::xfer::DnsHandle;
 use hickory_resolver::net::{DnsError, NetError};
@@ -65,7 +67,7 @@ use hickory_resolver::NameServerPool;
 /// while keeping `CachingClient`'s CNAME chasing, record filtering, and TTL
 /// clamping, and keeping `Lookup` as the result type so nothing downstream
 /// changes.
-pub(crate) struct ProviderUpstream<H: DnsHandle = NameServerPool<TokioRuntimeProvider>> {
+pub(crate) struct ProviderUpstream<H: DnsHandle = NameServerPool<SessionRuntimeProvider>> {
     /// `CD=0`: the provider validates and refuses bogus answers.
     validating: CachingClient<CheckingDisabled<H>>,
     /// `CD=1`: the provider hands the data over unvalidated.
@@ -1182,7 +1184,7 @@ mod tests {
         let pool = NameServerPool::from_config(
             [ns_cfg(ip, tls, "/dns-query")],
             cx,
-            TokioRuntimeProvider::default(),
+            SessionRuntimeProvider::new(),
         );
         ProviderUpstream::new(pool, cache_size, preserve_intermediates, true)
     }

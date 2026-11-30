@@ -1,0 +1,38 @@
+{
+  "comment": [
+    "Swift: DomainValidator.reservedTLDs, sorted. Must equal RESERVED_TLDS in domain_name.rs and DNSPolicySemanticPolicy.reservedTLDs.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "ui_reserved_tlds",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "the 18 reserved TLDs",
+      "meta": {
+        "op": "ui_reserved_tlds"
+      },
+      "baseline": {
+        "tlds": [
+          "cluster",
+          "corp",
+          "docker",
+          "example",
+          "home",
+          "internal",
+          "intranet",
+          "invalid",
+          "k8s",
+          "lan",
+          "local",
+          "localdomain",
+          "localhost",
+          "onion",
+          "pod",
+          "private",
+          "svc",
+          "test"
+        ]
+      }
+    }
+  ]
+}

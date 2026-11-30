@@ -1,0 +1,370 @@
+{
+  "comment": [
+    "Agent blocklist edit and rollback. meta.expected_session is checked and removed by dns_config_store_json in macdns-resolver before the op runs.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "blocklist_mutate",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "preserve_persisted keeps the refresh time the file holds",
+      "note": "F1D-02: an edit never replaces a refresh stamped since it read the settings. A kept value keeps its lexeme.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":4,\"blocklist\":{\"enabled\":true,\"categories\":[],\"last_updated\":1e310}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "preserve_persisted"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":1}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 5,
+        "previous": "{\"enabled\":true,\"categories\":[],\"last_updated\":1e310}"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 1e310\n  },\n  \"configRevision\" : 5,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "preserve_persisted writes no refresh time the file does not hold",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":false,\"categories\":[]}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "preserve_persisted"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":1}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 2,
+        "previous": "{\"enabled\":false,\"categories\":[]}"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 2,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "replace writes the refresh time it was sent, as an exact decimal",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":false,\"categories\":[],\"last_updated\":5}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":7.10}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 2,
+        "previous": "{\"enabled\":false,\"categories\":[],\"last_updated\":5}"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true,\n    \"last_updated\" : 7.1\n  },\n  \"configRevision\" : 2,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "replace removes a refresh time it was not sent",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1,\"blocklist\":{\"enabled\":true,\"categories\":[],\"last_updated\":5}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[]}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 2,
+        "previous": "{\"enabled\":true,\"categories\":[],\"last_updated\":5}"
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 2,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "an edit the file already holds writes nothing",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":9,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "preserve_persisted"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "unchanged",
+        "extracted_revision": 9,
+        "previous": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "an edit keeps every other key as written and pins none",
+      "files": {
+        "state.json": {
+          "text": "{\"isEnabled\":true,\"future\":1e16,\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "preserve_persisted"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"customZones\" : [\n    {\n      \"domain\" : \"corp.example\",\n      \"enabled\" : true,\n      \"forwardIP\" : \"10.0.0.53\",\n      \"id\" : \"abcdefab-cdef-abcd-efab-000000000001\"\n    }\n  ],\n  \"future\" : 1e16,\n  \"isEnabled\" : true,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "a missing state.json gets a document holding only the fragment",
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "a missing parent directory is never created",
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/missing/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "io_failure",
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "missing": null
+      }
+    },
+    {
+      "name": "a fragment above 128 categories is refused",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "repeat": {
+          "prefix": "{\"enabled\":true,\"categories\":[",
+          "item": "{\"name\":\"c name\",\"identifier\":\"c\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}",
+          "count": 129,
+          "suffix": "]}"
+        }
+      },
+      "baseline": {
+        "status": "blocklist_too_large",
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "a fragment above 1 MiB is refused",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "generate": {
+          "prefix": "{\"enabled\":true,\"categories\":[{\"name\":\"",
+          "fill": "x",
+          "suffix": "\",\"identifier\":\"c\",\"level\":\"l\",\"action\":\"null\",\"enabled\":true}]}",
+          "total_bytes": 1048700
+        }
+      },
+      "baseline": {
+        "status": "blocklist_too_large",
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "a state.json above 2 MiB is accepted",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"configRevision\":2,\"padding\":\"",
+            "fill": "p",
+            "suffix": "\"}",
+            "total_bytes": 3145728
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "written",
+        "extracted_revision": 3
+      }
+    },
+    {
+      "name": "a state.json above 16 MiB is kept",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"a\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "file_too_large",
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 2 is kept",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"configRevision\":3}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "incompatible_schema"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "a malformed policy is kept",
+      "files": {
+        "state.json": {
+          "text": "{\"customZones\":7}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_mutate",
+        "state_path": "@DIR@/state.json",
+        "timestamp": 800000000.25,
+        "last_updated_policy": "replace"
+      },
+      "doc1": {
+        "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+      },
+      "baseline": {
+        "status": "invalid_state",
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    }
+  ]
+}

@@ -28,6 +28,7 @@ pub mod listener;
 pub mod lmdb;
 pub mod local_zones;
 pub mod log_hooks;
+mod maintenance;
 pub mod network_profile;
 pub mod overrides;
 pub mod policy;
@@ -51,7 +52,9 @@ use crate::lmdb::DomainName;
 use crate::local_zones::LocalZones;
 use crate::overrides::OverrideStore;
 use crate::providers::ProviderPool;
-use crate::runtime::{block_on, cancel_token, spawn, start_runtime, stop_runtime};
+#[cfg(test)]
+use crate::runtime::block_on;
+use crate::runtime::{process_block_on, process_runtime, TimedLock, TimedLockGuard};
 use crate::state::{get_state, init_state, ModuleState};
 use crate::zones::ForwardZones;
 use arc_swap::ArcSwap;
@@ -63,11 +66,13 @@ use std::os::raw::{c_char, c_int, c_ushort};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const SHUTDOWN_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(3);
+const DEFAULT_SHUTDOWN_DEADLINE_MS: u64 = 5_000;
+const SESSION_SCOPE_GRACE_PERIOD: Duration = Duration::from_millis(500);
 
 /// Deadline for the hourly `dns_snapshot_cache` call. Longer than the shutdown
 /// budget because nothing waits on it, but bounded so a wedged runtime or a
@@ -89,18 +94,327 @@ const SNAPSHOT_BUSY: c_int = -3;
 /// generation superseded the dump before publication.
 type SnapshotAttempt = Result<std::io::Result<Option<usize>>, tokio::task::JoinError>;
 
-/// Serialises `dns_init` and `dns_shutdown`. The runtime and state slots have
-/// independent locks (`OnceLock<Mutex>` and `ArcSwap`), so without an outer
-/// guard a `dns_init` racing a `dns_shutdown` could see `state == None` and a
-/// stopped runtime, pass both early-exit guards, and start a second runtime on
-/// top of orphan listener Arcs from the first session. The Swift host
-/// serialises these calls, but the FFI must stay safe if a caller does not.
-static LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+/// Serialises `dns_init` and `dns_shutdown` setup/teardown transitions.
+/// Backed by `TimedLock` so `dns_shutdown_with_timeout` can bound its wait
+/// when `dns_init` is slow (e.g., cache restore) and hand off to the single
+/// generation finalizer if the deadline expires.
+static LIFECYCLE_LOCK: TimedLock = TimedLock::new();
 
-fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
-    match LIFECYCLE_LOCK.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
+fn lifecycle_lock() -> TimedLockGuard<'static> {
+    LIFECYCLE_LOCK.lock()
+}
+
+/// Atomic lifecycle state machine. `LIFECYCLE_STATE` is always a leaf lock:
+/// never acquire `LIFECYCLE_LOCK` or `commit_guard` while holding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LifecycleState {
+    Stopped,
+    Initializing {
+        generation: u64,
+    },
+    Serving {
+        generation: u64,
+    },
+    Draining {
+        generation: u64,
+        finalizer_spawned: bool,
+    },
+}
+
+static LIFECYCLE_STATE: Mutex<LifecycleState> = Mutex::new(LifecycleState::Stopped);
+static LIFECYCLE_STATE_CONDVAR: Condvar = Condvar::new();
+
+/// Monotonic session identity shared between `lib.rs` and `blocklist_scheduler`.
+/// Starts at 1 so 0 unambiguously means "no active session".
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
+static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
+
+#[cfg(any(test, feature = "test-hooks"))]
+static TEST_SHUTDOWN_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "test-hooks"))]
+static TEST_INIT_RESTORE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static FINALIZER_RUNS_BY_GEN: OnceLock<Mutex<std::collections::HashMap<u64, usize>>> =
+    OnceLock::new();
+#[cfg(test)]
+static TEARDOWN_EXECUTIONS_BY_GEN: OnceLock<Mutex<std::collections::HashMap<u64, usize>>> =
+    OnceLock::new();
+#[cfg(test)]
+type PauseHook = (
+    std::sync::mpsc::SyncSender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+#[cfg(test)]
+static DRAIN_WAKE_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_SNAPSHOT_BEFORE_WRITE_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_POLICY_BEFORE_DECODE_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_POLICY_BEFORE_PUBLISH_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_EPHEMERAL_BEFORE_DECODE_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_EPHEMERAL_BEFORE_PUBLISH_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses `dns_notify_network_change` once it was admitted against a serving
+/// generation, while it still holds `LIFECYCLE_LOCK`.
+#[cfg(test)]
+static TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses `dns_notify_network_change` after it cleared the cache, before it
+/// removes the dump.
+#[cfg(test)]
+static TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses `dns_flush_cache` after it removed the dump, before it rebuilds the
+/// upstreams of the session it captured.
+#[cfg(test)]
+static TEST_FLUSH_BEFORE_REBUILD_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses `dns_flush_cache` right after it captured the lifecycle, before it
+/// clears the cache and removes the dump.
+#[cfg(test)]
+static TEST_FLUSH_AFTER_CAPTURE_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses `dns_notify_network_change` after its first log line, before it
+/// waits for `LIFECYCLE_LOCK`.
+#[cfg(test)]
+static TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Stands in for a host log callback that stalls inside a stop's first log line.
+#[cfg(test)]
+static TEST_SHUTDOWN_REQUESTED_HOOK: Mutex<Option<PauseHook>> = Mutex::new(None);
+/// Pauses whoever is about to publish `Stopped` for the generation still
+/// draining, the fast path or a finalizer alike. It reports the publishing
+/// thread, and records how long it held publication back.
+#[cfg(test)]
+type PublicationHook = (
+    std::sync::mpsc::SyncSender<std::thread::ThreadId>,
+    std::sync::mpsc::Receiver<()>,
+);
+#[cfg(test)]
+static TEST_SHUTDOWN_BEFORE_PUBLISH_HOOK: Mutex<Option<PublicationHook>> = Mutex::new(None);
+#[cfg(test)]
+static TEST_PUBLICATION_PAUSE: Mutex<Option<Duration>> = Mutex::new(None);
+
+#[cfg(test)]
+fn record_finalizer_run(generation: u64) {
+    let map = FINALIZER_RUNS_BY_GEN.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    *guard.entry(generation).or_insert(0) += 1;
+    record_teardown_execution(generation);
+}
+
+#[cfg(test)]
+fn finalizer_runs_for_generation(generation: u64) -> usize {
+    let map = FINALIZER_RUNS_BY_GEN.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard.get(&generation).copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+fn record_teardown_execution(generation: u64) {
+    let map =
+        TEARDOWN_EXECUTIONS_BY_GEN.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    *guard.entry(generation).or_insert(0) += 1;
+}
+
+#[cfg(test)]
+fn teardown_executions_for_generation(generation: u64) -> usize {
+    let map =
+        TEARDOWN_EXECUTIONS_BY_GEN.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    guard.get(&generation).copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+fn maybe_pause_after_drain_wake<'a>(
+    st: std::sync::MutexGuard<'a, LifecycleState>,
+) -> std::sync::MutexGuard<'a, LifecycleState> {
+    let hook = DRAIN_WAKE_HOOK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    if let Some((woke_tx, resume_rx)) = hook {
+        drop(st);
+        let _ = woke_tx.send(());
+        let _ = resume_rx.recv();
+        return LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    }
+    st
+}
+
+#[cfg(test)]
+fn trigger_pause_hook(slot: &Mutex<Option<PauseHook>>) {
+    let hook = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some((entered_tx, resume_rx)) = hook {
+        let _ = entered_tx.send(());
+        let _ = resume_rx.recv();
+    }
+}
+
+#[cfg(test)]
+fn pause_before_stopped_publication(generation: u64) {
+    let publishes = matches!(
+        *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
+        LifecycleState::Draining { generation: g, .. }
+            | LifecycleState::Initializing { generation: g }
+            if g == generation
+    );
+    if !publishes {
+        return;
+    }
+    let hook = TEST_SHUTDOWN_BEFORE_PUBLISH_HOOK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    if let Some((entered_tx, resume_rx)) = hook {
+        let paused = Instant::now();
+        let _ = entered_tx.send(std::thread::current().id());
+        let _ = resume_rx.recv();
+        *TEST_PUBLICATION_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(paused.elapsed());
+    }
+}
+
+fn default_shutdown_deadline_ms() -> u64 {
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let override_ms = TEST_SHUTDOWN_DEADLINE_MS.load(Ordering::Acquire);
+        if override_ms > 0 {
+            return override_ms;
+        }
+    }
+    DEFAULT_SHUTDOWN_DEADLINE_MS
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn set_shutdown_deadline_ms(ms: u64) {
+    TEST_SHUTDOWN_DEADLINE_MS.store(ms, Ordering::Release);
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn set_init_restore_delay_ms(ms: u64) {
+    TEST_INIT_RESTORE_DELAY_MS.store(ms, Ordering::Release);
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_FINALIZER_HOLD: Mutex<bool> = Mutex::new(false);
+#[cfg(feature = "test-hooks")]
+static TEST_FINALIZER_HOLD_CONDVAR: Condvar = Condvar::new();
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn set_finalizer_hold(hold: bool) {
+    *TEST_FINALIZER_HOLD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = hold;
+    TEST_FINALIZER_HOLD_CONDVAR.notify_all();
+}
+
+/// Parks a generation finalizer before it publishes `Stopped` while the test
+/// hold is set, so a test keeps `Draining` for exactly as long as it needs.
+/// The wait is bounded so a test that never releases cannot wedge the process.
+fn wait_while_finalizer_held() {
+    #[cfg(feature = "test-hooks")]
+    {
+        let held = TEST_FINALIZER_HOLD
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _ = TEST_FINALIZER_HOLD_CONDVAR
+            .wait_timeout_while(held, Duration::from_secs(30), |held| *held)
+            .unwrap_or_else(|p| p.into_inner());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionLifecycleSnapshot {
+    Stopped,
+    Initializing(u64),
+    Serving(u64),
+    Draining(u64),
+}
+
+pub(crate) fn lifecycle_snapshot() -> SessionLifecycleSnapshot {
+    snapshot_of(*LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
+fn snapshot_of(state: LifecycleState) -> SessionLifecycleSnapshot {
+    match state {
+        LifecycleState::Stopped => SessionLifecycleSnapshot::Stopped,
+        LifecycleState::Initializing { generation } => {
+            SessionLifecycleSnapshot::Initializing(generation)
+        }
+        LifecycleState::Serving { generation } => SessionLifecycleSnapshot::Serving(generation),
+        LifecycleState::Draining { generation, .. } => {
+            SessionLifecycleSnapshot::Draining(generation)
+        }
+    }
+}
+
+/// The lifecycle a session-scoped call was admitted against. `Stopped`
+/// carries the generation the next `dns_init` will take, so a stop and a
+/// restart and a stop in between never look like the same `Stopped`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionAdmission {
+    Stopped { next_generation: u64 },
+    Serving(u64),
+}
+
+/// Classifies `expected_session` against the lifecycle: `0` is admitted only
+/// while `Stopped`, `G > 0` only while `Serving(G)`. Callers classify before
+/// waiting for any lock and compare the classification again once they hold
+/// it, so a call made while `Draining` can never be admitted by the `Stopped`
+/// it waited into.
+pub(crate) fn session_admission(expected_session: u64) -> Option<SessionAdmission> {
+    let st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    match *st {
+        // `SESSION_COUNTER` advances only under `LIFECYCLE_STATE`.
+        LifecycleState::Stopped if expected_session == 0 => Some(SessionAdmission::Stopped {
+            next_generation: SESSION_COUNTER.load(Ordering::Acquire),
+        }),
+        LifecycleState::Serving { generation }
+            if expected_session > 0 && generation == expected_session =>
+        {
+            Some(SessionAdmission::Serving(generation))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_serving_session(expected_session: u64) -> bool {
+    expected_session > 0
+        && matches!(
+            lifecycle_snapshot(),
+            SessionLifecycleSnapshot::Serving(generation) if generation == expected_session
+        )
+}
+
+pub(crate) fn is_initializing_or_serving_session(expected_session: u64) -> bool {
+    expected_session > 0
+        && matches!(
+            lifecycle_snapshot(),
+            SessionLifecycleSnapshot::Initializing(generation)
+                | SessionLifecycleSnapshot::Serving(generation)
+                if generation == expected_session
+        )
+}
+
+/// Publishes `Stopped` only while `generation` is still the one draining or
+/// initializing. The check runs under `LIFECYCLE_STATE` alone: a holder of
+/// `LIFECYCLE_LOCK` must never delay publication past a shutdown deadline.
+fn publish_stopped_if_generation(generation: u64) {
+    #[cfg(test)]
+    pause_before_stopped_publication(generation);
+    let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    match *st {
+        LifecycleState::Draining { generation: g, .. }
+        | LifecycleState::Initializing { generation: g }
+            if g == generation =>
+        {
+            *st = LifecycleState::Stopped;
+            ACTIVE_SESSION_GENERATION.store(0, Ordering::Release);
+            BOUND_PORT.store(0, Ordering::Release);
+            LIFECYCLE_STATE_CONDVAR.notify_all();
+        }
+        _ => {}
     }
 }
 
@@ -113,12 +427,101 @@ fn lifecycle_lock() -> std::sync::MutexGuard<'static, ()> {
 /// that admitted the work is gone and no new one exists yet.
 static SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Captures the live session: its generation and the module state it published
-/// (`None` while the resolver is stopped). Taken under the lifecycle lock so the
-/// pair can never mix one session's generation with another session's state.
+/// Reads the lifecycle and `SESSION_GENERATION`, the token a dump removal
+/// carries, in one `LIFECYCLE_STATE` critical section. A stop claims
+/// `Draining(G)` and advances the token in one such section too, so a caller
+/// that sees `Serving(G)` here holds G's token. Read in two steps, the token
+/// could be the one of the stop that retires G, and a removal made with it
+/// would delete the dump that stop writes.
+fn lifecycle_and_dump_token() -> (SessionLifecycleSnapshot, u64) {
+    let st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    (snapshot_of(*st), SESSION_GENERATION.load(Ordering::Acquire))
+}
+
+/// The serving generation a flush captured and the scope its upstreams belong to.
+type ServingSession = (u64, Arc<runtime::SessionScope>);
+
+/// The session a flush rebuilds once `LIFECYCLE_LOCK` drops: the dump token,
+/// the module state and the serving generation with its scope, all captured in
+/// one hold of that lock.
+type FlushRebuild = (u64, Arc<ModuleState>, ServingSession);
+
+/// Clears the live cache and removes the dump in one hold of `LIFECYCLE_LOCK`,
+/// and returns the lines to log once it drops and the session to rebuild.
+///
+/// The removal has to finish before the lock drops. A `dns_init` waiting on it
+/// would otherwise restore the dump first, and a stop of the captured
+/// generation would snapshot the uncleared cache, or, when forced, leave the
+/// old dump in place. Neither can run while the lock is held: `dns_init` and
+/// every shutdown snapshot take it first, and the epoch bump discards a
+/// periodic or abandoned writer still in flight. So the dump on disk here
+/// always predates the flush, and no token check applies to it.
+///
+/// A stop that already claimed `Draining` before the capture owns the dump it
+/// is about to write, so the flush keeps it.
+fn flush_cache_and_dump_under_lifecycle_lock() -> (Vec<ShutdownLine>, Option<FlushRebuild>) {
+    const REASON: &str = "cache flush";
+    let _lifecycle = lifecycle_lock();
+    let (lifecycle, token) = lifecycle_and_dump_token();
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_FLUSH_AFTER_CAPTURE_HOOK);
+    let state = get_state();
+    let mut lines = Vec::new();
+    if let Some(s) = &state {
+        lines.push(clear_live_cache(s, REASON));
+    }
+    let serving = match lifecycle {
+        SessionLifecycleSnapshot::Serving(generation) => {
+            lines.extend(delete_cache_dump(REASON));
+            runtime::active_scope_for_session(generation).map(|scope| (generation, scope))
+        }
+        SessionLifecycleSnapshot::Stopped => {
+            lines.extend(delete_cache_dump(REASON));
+            None
+        }
+        SessionLifecycleSnapshot::Initializing(_) | SessionLifecycleSnapshot::Draining(_) => {
+            lines.push((
+                log::Level::Info,
+                format!("resolver cache dump kept ({REASON}): the resolver is stopping"),
+            ));
+            None
+        }
+    };
+    let rebuild = state
+        .zip(serving)
+        .map(|(state, serving)| (token, state, serving));
+    (lines, rebuild)
+}
+
+/// What a long-running flush or network change captured: the dump token and
+/// the module state, read in one hold of `LIFECYCLE_LOCK`.
+#[cfg(test)]
 fn capture_session() -> (u64, Option<Arc<ModuleState>>) {
     let _lifecycle = lifecycle_lock();
-    (SESSION_GENERATION.load(Ordering::Acquire), get_state())
+    let (_, token) = lifecycle_and_dump_token();
+    (token, get_state())
+}
+
+/// Captures the active `Serving` session's generation, module state, and
+/// generation-bound `SessionScope` under `LIFECYCLE_LOCK` so construction and
+/// publication stay bound to one session.
+///
+/// The generation is read before waiting for the lock: a call made while no
+/// generation serves (a restart in progress) fails, instead of applying to
+/// whichever generation is serving once the lock frees.
+fn capture_live_session_for_mutation() -> Option<(u64, Arc<ModuleState>, Arc<runtime::SessionScope>)>
+{
+    let gen_id = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
+    if gen_id == 0 {
+        return None;
+    }
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(gen_id) {
+        return None;
+    }
+    let state = get_state()?;
+    let scope = runtime::active_scope_for_session(gen_id)?;
+    Some((gen_id, state, scope))
 }
 
 fn session_is_current(generation: u64) -> bool {
@@ -132,7 +535,7 @@ fn session_is_current(generation: u64) -> bool {
 static CACHE_PATH: OnceLock<arc_swap::ArcSwapOption<PathBuf>> = OnceLock::new();
 static CACHE_SNAPSHOT_EPOCH: AtomicU64 = AtomicU64::new(1);
 static CACHE_SNAPSHOT_ATTEMPT: AtomicU64 = AtomicU64::new(0);
-static CACHE_DUMP_LOCK: Mutex<()> = Mutex::new(());
+static CACHE_DUMP_LOCK: TimedLock = TimedLock::new();
 #[cfg(test)]
 static SHUTDOWN_SNAPSHOT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
@@ -163,8 +566,8 @@ fn current_cache_path() -> Option<Arc<PathBuf>> {
     cache_path_slot().load_full()
 }
 
-fn cache_dump_lock() -> std::sync::MutexGuard<'static, ()> {
-    CACHE_DUMP_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+fn cache_dump_lock() -> TimedLockGuard<'static> {
+    CACHE_DUMP_LOCK.lock()
 }
 
 /// Single-flight ownership of the cache writer.
@@ -283,99 +686,176 @@ pub extern "C" fn dns_init(port: c_ushort) -> c_int {
 
 fn dns_init_guarded(port: c_ushort) -> c_int {
     install_ffi_logger();
-    // Panic hook must land right after the logger so a panic during the
-    // rest of `dns_init` still routes through `emit_log`. `RUST_BACKTRACE`
-    // is seeded by the Swift host (`AgentMain.main`) before this dylib is
-    // loaded, so the hook's first `Backtrace::force_capture()` sees a
-    // populated frame list without any `set_var` from Rust.
     log_hooks::install_panic_hook();
 
-    // The lifecycle lock is held outside the inner `catch_unwind`, so the init
-    // attempt and its cleanup run under one acquisition. The guard lives in
-    // this frame and survives the unwind, which keeps a parallel
-    // `dns_init`/`dns_shutdown` from observing the half-state mid-teardown and
-    // avoids a re-acquire that could deadlock the non-reentrant mutex.
-    let _lifecycle = lifecycle_lock();
-    catch_unwind(AssertUnwindSafe(|| dns_init_inner(port))).unwrap_or_else(|_| {
+    // Fast-path refusal during `Draining` so callers do not block on an
+    // active teardown finalizer.
+    if matches!(
+        *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
+        LifecycleState::Draining { .. }
+    ) {
+        log::warn!("resolver is draining; refusing dns_init");
+        return 0;
+    }
+
+    let lifecycle = lifecycle_lock();
+    let claim = {
+        let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        match *st {
+            LifecycleState::Serving { .. } => Err(1),
+            LifecycleState::Draining { .. } => Err(0),
+            LifecycleState::Initializing { .. } => Err(-1),
+            LifecycleState::Stopped => {
+                let gen_id = SESSION_COUNTER.fetch_add(1, Ordering::AcqRel);
+                *st = LifecycleState::Initializing { generation: gen_id };
+                Ok(gen_id)
+            }
+        }
+    };
+    // Refusals are logged after both locks drop: the host log callback runs
+    // synchronously, and a stop with a deadline waits on `LIFECYCLE_STATE`.
+    let generation = match claim {
+        Ok(generation) => generation,
+        Err(refusal) => {
+            drop(lifecycle);
+            return match refusal {
+                1 => {
+                    log::info!("resolver already initialized; dns_init is idempotent");
+                    1
+                }
+                0 => {
+                    log::warn!("resolver is draining; refusing dns_init");
+                    0
+                }
+                _ => {
+                    log::warn!("resolver already initializing; refusing duplicate dns_init");
+                    0
+                }
+            };
+        }
+    };
+    let _lifecycle = lifecycle;
+
+    catch_unwind(AssertUnwindSafe(|| dns_init_inner(port, generation))).unwrap_or_else(|_| {
         log::error!("dns_init: panic; cleaning up partial init");
-        // A panic between `start_runtime()` and `init_state()` (for example the
-        // `expect` in `ProviderPool::new`) leaves the runtime alive with no
-        // module state. The next `dns_init` would then hit the early-exit guard
-        // and refuse to start, so tear both halves down here.
-        crate::state::clear_state();
-        runtime::stop_runtime(Duration::from_secs(2));
+        cleanup_aborted_init(generation);
         0
     })
 }
 
-/// Caller must hold `LIFECYCLE_LOCK`. `dns_init` acquires it around both this
-/// call and its panic cleanup.
-fn dns_init_inner(port: c_ushort) -> c_int {
-    if get_state().is_some() {
-        log::info!("resolver already initialized; dns_init is idempotent");
-        return 1;
+fn cleanup_aborted_init(generation: u64) {
+    {
+        let _dump = cache_dump_lock();
+        crate::state::clear_state();
     }
-    if runtime::is_running() {
-        log::warn!("resolver runtime is running without state; refusing duplicate dns_init");
-        return 0;
+    let closing_rt_id = runtime::active_scope().map(|s| s.runtime_id());
+    probe::close_session(closing_rt_id);
+    blocklist_scheduler::stop();
+    runtime::stop_runtime(Duration::from_secs(2));
+    // Only transition `Initializing { generation } -> Stopped`. If a concurrent
+    // shutdown already claimed `Draining { generation }`, that shutdown/finalizer
+    // owns the transition to `Stopped`.
+    let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    if matches!(*st, LifecycleState::Initializing { generation: g } if g == generation) {
+        *st = LifecycleState::Stopped;
+        ACTIVE_SESSION_GENERATION.store(0, Ordering::Release);
+        BOUND_PORT.store(0, Ordering::Release);
+        LIFECYCLE_STATE_CONDVAR.notify_all();
     }
+}
+
+/// Caller must hold `LIFECYCLE_LOCK` and have transitioned `LIFECYCLE_STATE`
+/// to `Initializing { generation }`.
+fn dns_init_inner(port: c_ushort, generation: u64) -> c_int {
     set_proxy_bypass_requested(true);
     proxy_control::clear();
-    CACHE_SNAPSHOT_EPOCH.fetch_add(1, Ordering::AcqRel);
-    // Advance before anything else in this session becomes reachable, so an
-    // operation still running from the previous session already reads as stale.
+    {
+        let _dump = cache_dump_lock();
+        CACHE_SNAPSHOT_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
     SESSION_GENERATION.fetch_add(1, Ordering::AcqRel);
 
-    if start_runtime().is_err() {
+    let Ok(scope) = runtime::start_session_runtime_for_generation(generation) else {
+        cleanup_aborted_init(generation);
         return 0;
-    }
+    };
 
-    let v4_bind = format!("127.0.0.1:{}", port);
-    let v6_bind = format!("[::1]:{}", port);
-    // Bind both 127.0.0.1 and [::1]: Apple's resolver and some CLI tools try
-    // ::1 first on dual-stack hosts. The v4 bind is mandatory. The v6 bind is
-    // best effort so hosts with IPv6 disabled still start.
-    //
-    // Everything touching Tokio runtime internals (socket binds, hickory
-    // resolver builders, surge-ping `Client::new`) must run inside the runtime
-    // context, or it panics.
-    let bound = block_on(async move {
-        let udp4 = tokio::net::UdpSocket::bind(&v4_bind).await.map_err(|e| {
-            log::error!("UDP bind {} failed: {}", v4_bind, e);
-            e
-        })?;
-        let tcp4 = tokio::net::TcpListener::bind(&v4_bind).await.map_err(|e| {
-            log::error!("TCP bind {} failed: {}", v4_bind, e);
-            e
-        })?;
-        let udp6 = match tokio::net::UdpSocket::bind(&v6_bind).await {
-            Ok(s) => Some(s),
-            Err(e) => {
-                log::warn!(
-                    "UDP bind {} failed (v6 UDP listener disabled): {}",
-                    v6_bind,
-                    e
-                );
-                None
-            }
+    let bound = scope.block_on(async move {
+        const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
+        let max_attempts = if port == 0 {
+            EPHEMERAL_BIND_ATTEMPTS
+        } else {
+            1
         };
-        let tcp6 = match tokio::net::TcpListener::bind(&v6_bind).await {
-            Ok(l) => Some(l),
-            Err(e) => {
-                log::warn!("TCP bind {} failed (v6 listener disabled): {}", v6_bind, e);
-                None
-            }
-        };
-        Ok::<_, std::io::Error>((udp4, tcp4, udp6, tcp6))
+        let mut last_err = None;
+        for attempt in 0..max_attempts {
+            let v4_udp_bind = format!("127.0.0.1:{}", port);
+            let udp4 = match tokio::net::UdpSocket::bind(&v4_udp_bind).await {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("UDP bind {} failed: {}", v4_udp_bind, e);
+                    return Err(e);
+                }
+            };
+            let actual_port = udp4.local_addr()?.port();
+            let v4_tcp_bind = format!("127.0.0.1:{}", actual_port);
+            let tcp4 = match tokio::net::TcpListener::bind(&v4_tcp_bind).await {
+                Ok(l) => l,
+                Err(e)
+                    if port == 0
+                        && e.kind() == std::io::ErrorKind::AddrInUse
+                        && attempt + 1 < max_attempts =>
+                {
+                    log::debug!(
+                        "TCP bind {} failed with AddrInUse on ephemeral attempt {}; retrying",
+                        v4_tcp_bind,
+                        attempt + 1
+                    );
+                    last_err = Some(e);
+                    continue;
+                }
+                Err(e) => {
+                    log::error!("TCP bind {} failed: {}", v4_tcp_bind, e);
+                    return Err(e);
+                }
+            };
+            let v6_bind = format!("[::1]:{}", actual_port);
+            let udp6 = match tokio::net::UdpSocket::bind(&v6_bind).await {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    log::warn!(
+                        "UDP bind {} failed (v6 UDP listener disabled): {}",
+                        v6_bind,
+                        e
+                    );
+                    None
+                }
+            };
+            let tcp6 = match tokio::net::TcpListener::bind(&v6_bind).await {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    log::warn!("TCP bind {} failed (v6 listener disabled): {}", v6_bind, e);
+                    None
+                }
+            };
+            return Ok::<_, std::io::Error>((udp4, tcp4, udp6, tcp6));
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                "failed to bind matching UDP+TCP ephemeral port",
+            )
+        }))
     });
     let (udp_sock, tcp_lst, udp_sock_v6, tcp_lst_v6) = match bound {
         Ok(Ok(pair)) => pair,
         _ => {
-            stop_runtime(Duration::from_secs(2));
+            cleanup_aborted_init(generation);
             return 0;
         }
     };
 
+    let actual_v4_port = udp_sock.local_addr().map(|a| a.port()).unwrap_or(port);
     let v4_addr = udp_sock
         .local_addr()
         .map(|a| a.to_string())
@@ -392,29 +872,18 @@ fn dns_init_inner(port: c_ushort) -> c_int {
     };
     log::info!("resolver listening on {} (UDP+TCP)", listener_addrs);
 
-    let pool = Arc::new(ProviderPool::new());
-    // 200 MB byte cap. Moka stores whole encoded `Message` blobs, so an A
-    // record shared by N answers costs N times the bytes. The headroom keeps a
-    // useful entry count at steady state instead of evicting hot entries under
-    // duplicate-RRset pressure.
+    let pool = Arc::new(ProviderPool::new_with_scope(Arc::clone(&scope)));
     let cache = Arc::new(DnsCache::new(209_715_200));
     let overrides = Arc::new(OverrideStore::new());
     let zones = Arc::new(ForwardZones::new());
     let local_zones = Arc::new(LocalZones::new());
     let forward: ArcSwap<Option<Arc<ForwardResolver>>> = ArcSwap::from_pointee(None);
 
-    // Restore runs inside the runtime because `cache.insert` awaits moka.
-    // Failure is non-fatal: a warm cache is a latency optimization, not a
-    // correctness requirement.
     if let Some(path) = current_cache_path() {
         let cache_for_restore = cache.clone();
         let path_clone = path.as_ref().clone();
         let display = path_clone.display().to_string();
-        // No publication lock here: the snapshot epoch was already advanced
-        // above, so an abandoned worker can no longer publish, and rename is
-        // atomic. Holding the lock across decompression would let a timed-out
-        // shutdown snapshot block startup.
-        match block_on(async move {
+        match scope.block_on(async move {
             crate::cache_persist::restore_from_path(&cache_for_restore, &path_clone).await
         }) {
             Ok(Ok(n)) => log::info!("resolver cache restored {} entries from {}", n, display),
@@ -425,147 +894,622 @@ fn dns_init_inner(port: c_ushort) -> c_int {
         log::warn!("resolver cache path not configured — restore skipped (persistence disabled)");
     }
 
-    let state = init_state(ModuleState {
-        pool,
-        cache,
-        policy: arc_swap::ArcSwap::from_pointee(crate::policy::RuntimePolicySnapshot {
-            overrides,
-            zones,
-        }),
-        ephemeral_zones: arc_swap::ArcSwap::from_pointee(std::sync::Arc::new(
-            crate::zones::ForwardZones::new(),
-        )),
-        local_zones,
-        forward,
-        forward_generation: AtomicU64::new(0),
-        network: Arc::new(crate::network_profile::NetworkProfileStore::new()),
-    });
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let delay_ms = TEST_INIT_RESTORE_DELAY_MS.load(Ordering::Acquire);
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+    }
 
-    let Some(token) = cancel_token() else {
-        stop_runtime(Duration::from_secs(2));
+    // If a concurrent `dns_shutdown_with_timeout` claimed `Initializing(G) -> Draining(G)`
+    // while `dns_init` held `LIFECYCLE_LOCK`, abort startup before exposing listeners
+    // or publishing `Serving`. That stop reports the abort once it released
+    // `LIFECYCLE_LOCK`, which this call holds.
+    let claimed_by_shutdown = matches!(
+        *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
+        LifecycleState::Draining { generation: g, .. } if g == generation
+    );
+    if claimed_by_shutdown {
+        drop((udp_sock, tcp_lst, udp_sock_v6, tcp_lst_v6));
+        cleanup_aborted_init(generation);
         return 0;
+    }
+
+    blocklist_scheduler::activate_session(generation);
+
+    let state = {
+        let _dump = cache_dump_lock();
+        init_state(ModuleState {
+            pool,
+            cache,
+            policy: arc_swap::ArcSwap::from_pointee(crate::policy::RuntimePolicySnapshot {
+                overrides,
+                zones,
+            }),
+            ephemeral_zones: arc_swap::ArcSwap::from_pointee(std::sync::Arc::new(
+                crate::zones::ForwardZones::new(),
+            )),
+            local_zones,
+            forward,
+            forward_generation: AtomicU64::new(0),
+            network: Arc::new(crate::network_profile::NetworkProfileStore::new()),
+        })
     };
+
+    let token = scope.cancel_token();
     let t_udp = token.clone();
     let t_tcp = token.clone();
-    let _ = spawn(async move {
+    let _ = scope.spawn(async move {
         listener::run_udp(udp_sock, t_udp).await;
     });
-    let _ = spawn(async move {
+    let _ = scope.spawn(async move {
         listener::run_tcp(tcp_lst, t_tcp).await;
     });
     if let Some(udp6) = udp_sock_v6 {
         let t = token.clone();
-        let _ = spawn(async move {
+        let _ = scope.spawn(async move {
             listener::run_udp(udp6, t).await;
         });
     }
     if let Some(tcp6) = tcp_lst_v6 {
         let t = token.clone();
-        let _ = spawn(async move {
+        let _ = scope.spawn(async move {
             listener::run_tcp(tcp6, t).await;
         });
     }
     state.pool.spawn_keepalive(token.clone());
     let prefetch_state = state.clone();
     let prefetch_cancel = token.clone();
-    let _ = spawn(async move {
+    let _ = scope.spawn(async move {
         query::run_prefetch_loop(prefetch_state, prefetch_cancel).await;
     });
 
-    1
+    let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    match *st {
+        LifecycleState::Initializing { generation: g } if g == generation => {
+            *st = LifecycleState::Serving { generation };
+            ACTIVE_SESSION_GENERATION.store(generation, Ordering::Release);
+            BOUND_PORT.store(actual_v4_port, Ordering::Release);
+            1
+        }
+        _ => {
+            // Concurrent shutdown claimed `Draining(generation)` right before
+            // publication; leave cleanup to the shutdown/finalizer waiting on
+            // `LIFECYCLE_LOCK`.
+            0
+        }
+    }
+}
+
+/// A line reported once `LIFECYCLE_LOCK` drops. The host log callback runs
+/// synchronously, so neither a stop nor a flush calls it under that lock.
+type ShutdownLine = (log::Level, String);
+
+fn log_shutdown_line((level, line): ShutdownLine) {
+    log::log!(level, "{}", line);
+}
+
+/// The line a stop that claimed an initializing generation reports for the
+/// `dns_init` it aborted. That `dns_init` holds `LIFECYCLE_LOCK` when it sees
+/// the claim, so the stop logs it instead.
+fn init_aborted_line(claimed_initializing: bool, generation: u64) -> Option<ShutdownLine> {
+    claimed_initializing.then(|| {
+        (
+            log::Level::Info,
+            format!("dns_init aborted: concurrent shutdown claimed generation {generation}"),
+        )
+    })
+}
+
+/// Writes the shutdown snapshot, or skips it when `skip_snapshot` is set, and
+/// returns the line that reports the outcome. Callers run it under
+/// `LIFECYCLE_LOCK` and log the line after that lock drops.
+fn shutdown_snapshot_until(skip_snapshot: bool, deadline: Instant) -> ShutdownLine {
+    use log::Level::{Info, Warn};
+    if skip_snapshot {
+        return (
+            Info,
+            "resolver cache snapshot skipped for forced shutdown".into(),
+        );
+    }
+    let expired = || {
+        (
+            Warn,
+            "resolver cache snapshot skipped: shutdown deadline already expired".to_owned(),
+        )
+    };
+    if deadline.saturating_duration_since(Instant::now()).is_zero() {
+        return expired();
+    }
+    let captured = {
+        let Some(_dump) = CACHE_DUMP_LOCK.try_lock_until(deadline) else {
+            return (
+                Warn,
+                "resolver cache snapshot skipped: cache dump lock remained held past shutdown deadline"
+                    .into(),
+            );
+        };
+        (
+            current_cache_path(),
+            get_state(),
+            SnapshotWriterGuard::try_acquire(),
+            CACHE_SNAPSHOT_EPOCH.load(Ordering::Acquire),
+        )
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return expired();
+    }
+    match captured {
+        (Some(path), Some(state), Some(writer), epoch) => {
+            #[cfg(test)]
+            SHUTDOWN_SNAPSHOT_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
+            let cache = state.cache.clone();
+            let path_buf = path.as_ref().clone();
+            let display = path_buf.display().to_string();
+            let tmp_extension = format!("dump.shutdown-{epoch}.tmp");
+            let effective_budget = remaining.min(SHUTDOWN_SNAPSHOT_TIMEOUT);
+            match process_block_on(async move {
+                tokio::time::timeout(effective_budget, async move {
+                    cache.flush_pending().await;
+                    tokio::task::spawn_blocking(move || {
+                        let _writer = writer;
+                        snapshot_cache_blocking(cache, path_buf, tmp_extension, epoch)
+                    })
+                    .await
+                })
+                .await
+            }) {
+                Ok(Ok(Ok(Ok(Some(n))))) => (
+                    Info,
+                    format!("resolver cache snapshot wrote {n} entries to {display}"),
+                ),
+                Ok(Ok(Ok(Ok(None)))) => (
+                    Info,
+                    "resolver cache snapshot skipped because a newer cache generation exists"
+                        .into(),
+                ),
+                Ok(Ok(Ok(Err(e)))) => (Warn, format!("resolver cache snapshot failed: {e}")),
+                Ok(Ok(Err(e))) => (Warn, format!("resolver cache snapshot task failed: {e}")),
+                Ok(Err(_)) => (
+                    Warn,
+                    format!(
+                        "resolver cache snapshot timed out after {effective_budget:?}; shutdown continuing"
+                    ),
+                ),
+                Err(e) => (Warn, format!("resolver cache snapshot block_on failed: {e}")),
+            }
+        }
+        (None, ..) => (
+            Warn,
+            "resolver cache path not configured — shutdown snapshot skipped".into(),
+        ),
+        (_, None, _, _) => (
+            Warn,
+            "resolver state already cleared — shutdown snapshot skipped".into(),
+        ),
+        (_, _, None, _) => (
+            Warn,
+            "resolver cache snapshot still running from a previous call — shutdown snapshot skipped"
+                .into(),
+        ),
+    }
+}
+
+fn mark_finalizer_spawned(generation: u64) {
+    let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    if let LifecycleState::Draining {
+        generation: g,
+        finalizer_spawned,
+    } = &mut *st
+    {
+        if *g == generation {
+            *finalizer_spawned = true;
+        }
+    }
+}
+
+fn spawn_generation_finalizer(
+    generation: u64,
+    retired: bool,
+    pending_drop: Option<(
+        Arc<crate::runtime::SessionScope>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+    pending_flush: Option<history::PendingHistoryFlush>,
+) {
+    mark_finalizer_spawned(generation);
+    process_runtime().spawn_blocking(move || {
+        #[cfg(test)]
+        record_finalizer_run(generation);
+        // (a) Complete generation retirement if the commit guard was held past the deadline.
+        if !retired {
+            blocklist_scheduler::retire_generation();
+        }
+        // (b) Ensure session scope is aborted and `drop(session_rt)` finished.
+        if let Some((scope, drop_rx)) = pending_drop {
+            scope.abort_all();
+            let _ = drop_rx.recv();
+        }
+        // (c) ONLY AFTER (b), await real history writer acknowledgement so every
+        // lookup emitted by session listeners is durable before `Stopped (0)`.
+        match pending_flush {
+            Some(pending) => {
+                let _ = pending.wait_until_acknowledged();
+            }
+            None => {
+                if let history::FlushWaitOutcome::Pending(pending) =
+                    history::begin_flush_wait(Duration::ZERO)
+                {
+                    let _ = pending.wait_until_acknowledged();
+                }
+            }
+        }
+        // (d) Publish `Stopped` for generation `generation` and notify waiters,
+        // after the last line: the Agent may exit as soon as it sees `Stopped`.
+        wait_while_finalizer_held();
+        log::info!("resolver shutdown complete (finalizer)");
+        publish_stopped_if_generation(generation);
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn dns_shutdown(skip_snapshot: c_int) -> c_int {
-    catch_ffi_panic("dns_shutdown", || dns_shutdown_inner(skip_snapshot != 0))
+    catch_unwind(AssertUnwindSafe(|| {
+        dns_shutdown_with_timeout_inner(skip_snapshot != 0, default_shutdown_deadline_ms())
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_shutdown: panic");
+        -1
+    })
 }
 
-fn dns_shutdown_inner(skip_snapshot: bool) -> c_int {
-    let _lifecycle = lifecycle_lock();
-    // Retire before the snapshot below writes. The snapshot is gated by
-    // `CACHE_SNAPSHOT_EPOCH`, not by this generation, so retiring first cannot
-    // invalidate it. Retiring afterwards would leave the snapshot window open
-    // for a previous-session flush to delete the dump it just wrote.
-    SESSION_GENERATION.fetch_add(1, Ordering::AcqRel);
-    set_proxy_bypass_requested(true);
-    // The agent's fail-safe stop path calls `ResolverModule.stop()` without
-    // disconnecting the control XPC link first, so the session has to be
-    // dropped here too. Idempotent: the normal Swift clear stays safe.
-    proxy_control::clear();
-    log::debug!("resolver shutdown requested");
-    if skip_snapshot {
-        log::info!("resolver cache snapshot skipped for forced shutdown");
-    } else {
-        // Snapshot before stopping the runtime. The blocking serializer runs
-        // behind a short deadline so shutdown cannot sit inside the lifecycle
-        // lock indefinitely.
-        match (
-            current_cache_path(),
-            get_state(),
-            SnapshotWriterGuard::try_acquire(),
-        ) {
-            (Some(path), Some(state), Some(writer)) => {
-                #[cfg(test)]
-                SHUTDOWN_SNAPSHOT_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-                let cache = state.cache.clone();
-                let path_buf = path.as_ref().clone();
-                let display = path_buf.display().to_string();
-                let epoch = CACHE_SNAPSHOT_EPOCH.load(Ordering::Acquire);
-                let tmp_extension = format!("dump.shutdown-{epoch}.tmp");
-                match block_on(async move {
-                    tokio::time::timeout(SHUTDOWN_SNAPSHOT_TIMEOUT, async move {
-                        // Drain moka's write queue first so the snapshot
-                        // iterator sees the logical cache state.
-                        cache.flush_pending().await;
-                        tokio::task::spawn_blocking(move || {
-                            // Ownership is released only when the write really
-                            // ends, not when the deadline above gives up on it.
-                            let _writer = writer;
-                            snapshot_cache_blocking(cache, path_buf, tmp_extension, epoch)
-                        })
-                        .await
-                    })
-                    .await
-                }) {
-                    Ok(Ok(Ok(Ok(Some(n))))) => {
-                        log::info!("resolver cache snapshot wrote {} entries to {}", n, display)
+#[no_mangle]
+pub extern "C" fn dns_shutdown_with_timeout(skip_snapshot: c_int, timeout_ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        dns_shutdown_with_timeout_inner(skip_snapshot != 0, timeout_ms)
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_shutdown_with_timeout: panic");
+        -1
+    })
+}
+
+/// The Agent exits right after a stop returns `1`. Every path here and in the
+/// generation finalizers logs its last line before it publishes `Stopped`, and
+/// never under `LIFECYCLE_LOCK`, `LIFECYCLE_STATE` or the scheduler slot, so
+/// a caller that sees `Stopped` has already had every line delivered.
+fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_int {
+    let shutdown_deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    // Step 1: claim `Serving(G) -> Draining(G)` before anything that can stall,
+    // such as the host log callback. A stop that stalled before its claim
+    // could otherwise wake up after a restart and drain the next generation.
+    // Overlapping stops for `G` join strictly `G` and touch nothing after it.
+    let (claimed_gen, claimed_initializing) = {
+        let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            match *st {
+                LifecycleState::Stopped => {
+                    // Cleared while holding `LIFECYCLE_STATE`, so a `dns_init`
+                    // that follows and the session it installs stay untouched.
+                    set_proxy_bypass_requested(true);
+                    proxy_control::clear();
+                    return 1;
+                }
+                LifecycleState::Draining { generation: g, .. } => {
+                    let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return 0;
                     }
-                    Ok(Ok(Ok(Ok(None)))) => log::info!(
-                        "resolver cache snapshot skipped because a newer cache generation exists"
-                    ),
-                    Ok(Ok(Ok(Err(e)))) => log::warn!("resolver cache snapshot failed: {}", e),
-                    Ok(Ok(Err(e))) => log::warn!("resolver cache snapshot task failed: {}", e),
-                    Ok(Err(_)) => log::warn!(
-                        "resolver cache snapshot timed out after {:?}; shutdown continuing",
-                        SHUTDOWN_SNAPSHOT_TIMEOUT
-                    ),
-                    Err(e) => log::warn!("resolver cache snapshot block_on failed: {}", e),
+                    let (guard, wait_res) = LIFECYCLE_STATE_CONDVAR
+                        .wait_timeout(st, remaining)
+                        .unwrap_or_else(|p| p.into_inner());
+                    st = guard;
+                    #[cfg(test)]
+                    {
+                        st = maybe_pause_after_drain_wake(st);
+                    }
+                    match *st {
+                        LifecycleState::Draining {
+                            generation: cur, ..
+                        } if cur == g => {
+                            if wait_res.timed_out() {
+                                return 0;
+                            }
+                        }
+                        _ => return 1,
+                    }
+                }
+                LifecycleState::Serving { generation: g }
+                | LifecycleState::Initializing { generation: g } => {
+                    let initializing = matches!(*st, LifecycleState::Initializing { .. });
+                    *st = LifecycleState::Draining {
+                        generation: g,
+                        finalizer_spawned: false,
+                    };
+                    ACTIVE_SESSION_GENERATION.store(0, Ordering::Release);
+                    BOUND_PORT.store(0, Ordering::Release);
+                    SESSION_GENERATION.fetch_add(1, Ordering::AcqRel);
+                    break (g, initializing);
                 }
             }
-            (None, ..) => {
-                log::warn!("resolver cache path not configured — shutdown snapshot skipped")
+        }
+    };
+
+    // Step 2: engage bypass and clear the HMAC session. `Draining(claimed_gen)`
+    // blocks any `dns_init` until this stop publishes `Stopped`, so this cannot
+    // reach a later session. The agent's fail-safe stop path calls
+    // `ResolverModule.stop()` without disconnecting the control XPC link first,
+    // so the session has to be dropped here too. Idempotent: the normal Swift
+    // clear stays safe.
+    set_proxy_bypass_requested(true);
+    proxy_control::clear();
+    log::debug!(
+        "resolver shutdown requested (generation={}, timeout_ms={}, config_core={})",
+        claimed_gen,
+        timeout_ms,
+        macdns_config::crate_version()
+    );
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_SHUTDOWN_REQUESTED_HOOK);
+    let init_aborted = init_aborted_line(claimed_initializing, claimed_gen);
+
+    // Step 3: Acquire `LIFECYCLE_LOCK` bounded by `shutdown_deadline`.
+    let Some(lifecycle_guard) = LIFECYCLE_LOCK.try_lock_until(shutdown_deadline) else {
+        // `dns_init` still holds `LIFECYCLE_LOCK` past `shutdown_deadline`.
+        // Hand off teardown to the single generation finalizer and return Draining (0).
+        mark_finalizer_spawned(claimed_gen);
+        process_runtime().spawn_blocking(move || {
+            #[cfg(test)]
+            record_finalizer_run(claimed_gen);
+            let guard = lifecycle_lock();
+            let snapshot_line =
+                shutdown_snapshot_until(skip_snapshot, Instant::now() + SHUTDOWN_SNAPSHOT_TIMEOUT);
+            let session = runtime::take_session_runtime();
+            if let Some(ref s) = session {
+                s.into_scope_close();
             }
-            (_, None, _) => {
-                log::warn!("resolver state already cleared — shutdown snapshot skipped")
+            probe::close_session(session.as_ref().map(|s| s.scope_runtime_id()));
+            {
+                let _dump = cache_dump_lock();
+                crate::state::clear_state();
             }
-            (.., None) => log::warn!(
-                "resolver cache snapshot still running from a previous call — shutdown snapshot skipped"
-            ),
+            let scheduler_aborted = blocklist_scheduler::abort_scheduler_task();
+            drop(guard);
+            if let Some(line) = init_aborted {
+                log_shutdown_line(line);
+            }
+            log_shutdown_line(snapshot_line);
+            blocklist_scheduler::log_scheduler_stopped(scheduler_aborted);
+
+            blocklist_scheduler::retire_generation();
+            if let Some(session) = session {
+                let (session_rt, scope) = session.into_parts();
+                scope.close();
+                if !scope.wait_until_empty(SESSION_SCOPE_GRACE_PERIOD) {
+                    scope.abort_all();
+                }
+                drop(session_rt);
+            }
+            if let history::FlushWaitOutcome::Pending(pending) =
+                history::begin_flush_wait(Duration::ZERO)
+            {
+                let _ = pending.wait_until_acknowledged();
+            }
+            wait_while_finalizer_held();
+            log::info!("resolver shutdown complete (init-contention finalizer)");
+            publish_stopped_if_generation(claimed_gen);
+        });
+        return 0;
+    };
+
+    // Step 4: snapshot (or skip it for a forced stop). Its line is logged once
+    // `LIFECYCLE_LOCK` drops.
+    let snapshot_line = shutdown_snapshot_until(skip_snapshot, shutdown_deadline);
+
+    // Step 5: Close session scope, reset probe clients, clear state (bounded by
+    // `shutdown_deadline` on `CACHE_DUMP_LOCK`), abort scheduler loop, retire
+    // generation (timed), and drop `session_rt`.
+    let session = runtime::take_session_runtime();
+    if let Some(ref s) = session {
+        s.into_scope_close();
+    }
+    probe::close_session(session.as_ref().map(|s| s.scope_runtime_id()));
+    let Some(dump_guard) = CACHE_DUMP_LOCK.try_lock_until(shutdown_deadline) else {
+        let scheduler_aborted = blocklist_scheduler::abort_scheduler_task();
+        drop(lifecycle_guard);
+        if let Some(line) = init_aborted {
+            log_shutdown_line(line);
+        }
+        log_shutdown_line(snapshot_line);
+        blocklist_scheduler::log_scheduler_stopped(scheduler_aborted);
+        mark_finalizer_spawned(claimed_gen);
+        process_runtime().spawn_blocking(move || {
+            #[cfg(test)]
+            record_finalizer_run(claimed_gen);
+            {
+                let _dump = cache_dump_lock();
+                crate::state::clear_state();
+            }
+            blocklist_scheduler::retire_generation();
+            if let Some(session) = session {
+                let (session_rt, scope) = session.into_parts();
+                scope.close();
+                if !scope.wait_until_empty(SESSION_SCOPE_GRACE_PERIOD) {
+                    scope.abort_all();
+                }
+                drop(session_rt);
+            }
+            if let history::FlushWaitOutcome::Pending(pending) =
+                history::begin_flush_wait(Duration::ZERO)
+            {
+                let _ = pending.wait_until_acknowledged();
+            }
+            wait_while_finalizer_held();
+            log::info!("resolver shutdown complete (cache-dump-contention finalizer)");
+            publish_stopped_if_generation(claimed_gen);
+        });
+        return 0;
+    };
+    crate::state::clear_state();
+    drop(dump_guard);
+    let scheduler_aborted = blocklist_scheduler::abort_scheduler_task();
+    // Release `LIFECYCLE_LOCK` now that state & session slot are taken;
+    // `LIFECYCLE_STATE == Draining(claimed_gen)` prevents any concurrent `dns_init`.
+    drop(lifecycle_guard);
+    if let Some(line) = init_aborted {
+        log_shutdown_line(line);
+    }
+    log_shutdown_line(snapshot_line);
+    blocklist_scheduler::log_scheduler_stopped(scheduler_aborted);
+
+    let retired = blocklist_scheduler::try_retire_generation_until(shutdown_deadline);
+
+    let pending_drop = if let Some(session) = session {
+        let (session_rt, scope) = session.into_parts();
+        scope.close();
+        let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
+        let grace = SESSION_SCOPE_GRACE_PERIOD.min(remaining);
+        if !scope.wait_until_empty(grace) {
+            scope.abort_all();
+            let after_grace = shutdown_deadline.saturating_duration_since(Instant::now());
+            let _ = scope.wait_until_empty(after_grace.min(Duration::from_millis(50)));
+        }
+        let (drop_tx, drop_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        process_runtime().spawn_blocking(move || {
+            drop(session_rt);
+            let _ = drop_tx.send(());
+        });
+        let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            match drop_rx.try_recv() {
+                Ok(()) => None,
+                Err(_) => Some((scope, drop_rx)),
+            }
+        } else {
+            match drop_rx.recv_timeout(remaining) {
+                Ok(()) => None,
+                Err(_) => Some((scope, drop_rx)),
+            }
+        }
+    } else {
+        None
+    };
+
+    // Step 6: ONLY when `retire_generation` AND `session.tracker` + `drop(session_rt)`
+    // ALL completed within `shutdown_deadline`, emit the final history flush so no
+    // listener producer can enqueue events after `Control::Flush`.
+    if retired && pending_drop.is_none() {
+        let remaining = shutdown_deadline.saturating_duration_since(Instant::now());
+        match history::begin_flush_wait(remaining) {
+            history::FlushWaitOutcome::Completed { ok } => {
+                if !ok {
+                    log::warn!("lookup history: shutdown flush completed with write error");
+                }
+                #[cfg(test)]
+                record_teardown_execution(claimed_gen);
+                log::info!("resolver shutdown complete");
+                publish_stopped_if_generation(claimed_gen);
+                return 1;
+            }
+            history::FlushWaitOutcome::WriterGone => {
+                #[cfg(test)]
+                record_teardown_execution(claimed_gen);
+                log::info!("resolver shutdown complete");
+                publish_stopped_if_generation(claimed_gen);
+                return 1;
+            }
+            history::FlushWaitOutcome::Pending(pending) => {
+                spawn_generation_finalizer(claimed_gen, true, None, Some(pending));
+                return 0;
+            }
         }
     }
-    blocklist_scheduler::stop();
-    // Probe clients hold a receiver task on this runtime. Drop them before it
-    // goes away, or the next session inherits sockets nothing reads.
-    probe::reset_clients();
-    stop_runtime(Duration::from_secs(5));
-    // Drop the module state so the next dns_init rebuilds cache, provider
-    // pool, overrides, zones, and forward resolver from scratch.
-    crate::state::clear_state();
-    // The listeners are gone, so every lookup of this session is queued. The
-    // writer itself lives for the process, like the blocked telemetry thread.
-    history::flush();
-    log::info!("resolver shutdown complete");
-    1
+
+    // Step 7: Some part of Step 5 exceeded `shutdown_deadline`. Transfer
+    // remaining work to the single finalizer and return Draining (0) now.
+    spawn_generation_finalizer(claimed_gen, retired, pending_drop, None);
+    0
+}
+
+/// Returns the resolver lifecycle state: `0` Stopped, `1` Serving (or
+/// Initializing), `2` Draining, `-1` on panic.
+#[no_mangle]
+pub extern "C" fn dns_lifecycle_state() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        match *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()) {
+            LifecycleState::Stopped => 0,
+            LifecycleState::Initializing { .. } | LifecycleState::Serving { .. } => 1,
+            LifecycleState::Draining { .. } => 2,
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_lifecycle_state: panic");
+        -1
+    })
+}
+
+/// Waits up to `timeout_ms` for an active teardown to reach `Stopped (0)`.
+/// Returns `1` when Stopped, `0` on timeout (still Draining or active), `-1` on panic.
+/// A finalizer logs its last line before it publishes `Stopped`, so its lines
+/// have reached the host when this returns `1`.
+#[no_mangle]
+pub extern "C" fn dns_wait_until_stopped(timeout_ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            match *st {
+                LifecycleState::Stopped => return 1,
+                LifecycleState::Draining { .. } => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return 0;
+                    }
+                    let (guard, wait_res) = LIFECYCLE_STATE_CONDVAR
+                        .wait_timeout(st, remaining)
+                        .unwrap_or_else(|p| p.into_inner());
+                    st = guard;
+                    #[cfg(test)]
+                    {
+                        st = maybe_pause_after_drain_wake(st);
+                    }
+                    if matches!(*st, LifecycleState::Draining { .. }) && wait_res.timed_out() {
+                        return 0;
+                    }
+                }
+                LifecycleState::Initializing { .. } | LifecycleState::Serving { .. } => return 0,
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_wait_until_stopped: panic");
+        -1
+    })
+}
+
+/// Returns the active session generation (`> 0` while `Serving`, `0` when
+/// Stopped/Initializing/Draining or on panic).
+#[no_mangle]
+pub extern "C" fn dns_current_session_generation() -> u64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        ACTIVE_SESSION_GENERATION.load(Ordering::Acquire)
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_current_session_generation: panic");
+        0
+    })
+}
+
+/// Returns the loopback UDP/TCP port bound by the live session (`0` when
+/// stopped/draining or on panic).
+#[no_mangle]
+pub extern "C" fn dns_bound_port() -> u16 {
+    catch_unwind(AssertUnwindSafe(|| BOUND_PORT.load(Ordering::Acquire))).unwrap_or_else(|_| {
+        log::error!("dns_bound_port: panic");
+        0
+    })
 }
 
 /// Clears the cache of the state the caller captured. Takes the state rather
@@ -573,12 +1517,24 @@ fn dns_shutdown_inner(skip_snapshot: bool) -> c_int {
 /// clear the cache it was admitted against, never the one the new session
 /// published.
 fn clear_live_cache_sync(state: &ModuleState, reason: &str) {
+    log_shutdown_line(clear_live_cache(state, reason));
+}
+
+/// `clear_live_cache_sync` without the log call, for callers that hold
+/// `LIFECYCLE_LOCK` and report the line once it drops.
+fn clear_live_cache(state: &ModuleState, reason: &str) -> ShutdownLine {
     let cache = state.cache.clone();
-    match block_on(async move {
+    match process_block_on(async move {
         cache.clear().await;
     }) {
-        Ok(()) => log::info!("resolver cache cleared ({})", reason),
-        Err(e) => log::warn!("resolver cache clear failed ({}): {}", reason, e),
+        Ok(()) => (
+            log::Level::Info,
+            format!("resolver cache cleared ({reason})"),
+        ),
+        Err(e) => (
+            log::Level::Warn,
+            format!("resolver cache clear failed ({reason}): {e}"),
+        ),
     }
 }
 
@@ -588,25 +1544,52 @@ fn clear_live_cache_sync(state: &ModuleState, reason: &str) {
 /// before a restart cannot delete the dump the new session owns. The epoch bump
 /// that stops in-flight writers happens only when the removal goes ahead.
 fn remove_cache_dump_for_session(generation: u64, reason: &str) {
+    let line = {
+        let _dump = cache_dump_lock();
+        if session_is_current(generation) {
+            delete_cache_dump_locked(reason)
+        } else {
+            Some((
+                log::Level::Info,
+                format!(
+                    "resolver cache dump kept ({reason}): the session that requested the removal has restarted"
+                ),
+            ))
+        }
+    };
+    if let Some(line) = line {
+        log_shutdown_line(line);
+    }
+}
+
+/// Deletes the on-disk dump with no session check. The caller holds
+/// `LIFECYCLE_LOCK` and captured `Serving` or `Stopped` in that same hold, so
+/// no session newer than the one it captured can own the dump.
+fn delete_cache_dump(reason: &str) -> Option<ShutdownLine> {
     let _dump = cache_dump_lock();
-    if !session_is_current(generation) {
-        log::info!(
-            "resolver cache dump kept ({}): the session that requested the removal has restarted",
-            reason
-        );
-        return;
-    }
+    delete_cache_dump_locked(reason)
+}
+
+/// Bumps the snapshot epoch, so no writer in flight publishes over the
+/// removal, and deletes the dump. The caller holds `CACHE_DUMP_LOCK`.
+fn delete_cache_dump_locked(reason: &str) -> Option<ShutdownLine> {
     CACHE_SNAPSHOT_EPOCH.fetch_add(1, Ordering::AcqRel);
-    if let Some(path) = current_cache_path() {
-        crate::cache_persist::remove_dump(path.as_ref());
-        log::info!("resolver cache dump removed ({})", reason);
-    }
+    let path = current_cache_path()?;
+    crate::cache_persist::remove_dump(path.as_ref());
+    Some((
+        log::Level::Info,
+        format!("resolver cache dump removed ({reason})"),
+    ))
 }
 
 #[no_mangle]
 pub extern "C" fn dns_is_ready() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        if runtime::is_running() && get_state().is_some() {
+        let serving = matches!(
+            *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
+            LifecycleState::Serving { .. }
+        );
+        if serving && runtime::is_running() && get_state().is_some() {
             1
         } else {
             0
@@ -852,143 +1835,195 @@ pub unsafe extern "C" fn dns_set_resolver_options(
     })
 }
 
-/// Rebuilds the in-memory blocklist `MultiCategoryDb` from
-/// `blocklist_settings.json`. Reuses the scheduler's settings loader so the
-/// on-disk format stays in lockstep with the refresh loop. Idempotent, so any
-/// Swift path that needs an immediate re-apply (zone regeneration, UI-driven
-/// settings saves) can call it.
+/// The body of the `_from_state` exports, which catch its panics: one C
+/// entrypoint per scheduler call, same arguments and codes.
 ///
 /// # Safety
-/// `settings_path` must be a valid, NUL-terminated UTF-8 C string for the
-/// call duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_reload_blocklist(settings_path: *const c_char) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        if settings_path.is_null() {
-            return 0;
+/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
+/// strings for the call duration.
+unsafe fn blocklist_from_state(
+    name: &'static str,
+    state_path: *const c_char,
+    blocklists_dir: *const c_char,
+    expected_session: u64,
+    call: fn(
+        &std::path::Path,
+        &std::path::Path,
+        u64,
+    ) -> blocklist_scheduler::SessionBlocklistResult,
+) -> c_int {
+    // SAFETY: forwarded caller contract.
+    let Some(state) = (unsafe { cstr_to_string(state_path) }) else {
+        log::error!("{name}: state_path is NULL or not UTF-8");
+        return 0;
+    };
+    // SAFETY: forwarded caller contract.
+    let Some(dir) = (unsafe { cstr_to_string(blocklists_dir) }) else {
+        log::error!("{name}: blocklists_dir is NULL or not UTF-8");
+        return 0;
+    };
+    match call(
+        std::path::Path::new(&state),
+        std::path::Path::new(&dir),
+        expected_session,
+    ) {
+        blocklist_scheduler::SessionBlocklistResult::Ok => 1,
+        blocklist_scheduler::SessionBlocklistResult::SessionRetired => 3,
+        blocklist_scheduler::SessionBlocklistResult::Error(e) => {
+            log::error!("{name}: {e}");
+            0
         }
-        let s = match unsafe { CStr::from_ptr(settings_path) }.to_str() {
-            Ok(v) => v,
-            Err(_) => return 0,
-        };
-        let blocklists_dir =
-            std::path::PathBuf::from(blocklist_scheduler::paths::blocklists_path());
-        match blocklist_scheduler::settings::load_config(std::path::Path::new(s), &blocklists_dir) {
-            Ok(cfg) => {
-                let outcome = blocklist::reload_from_config(&cfg, "ffi-reload");
-                match outcome {
-                    blocklist::ReloadOutcome::Applied => {}
-                    blocklist::ReloadOutcome::PendingMissing { missing } => log::info!(
-                        "blocklist reload: {missing} selected database(s) not downloaded yet; previous snapshot stays live until the next refresh"
-                    ),
-                    blocklist::ReloadOutcome::KeptPrevious { open_failed } => log::error!(
-                        "blocklist reload kept previous snapshot because {open_failed} database(s) failed to open"
-                    ),
-                }
-                if outcome.accepted() {
-                    1
-                } else {
-                    0
-                }
-            }
-            Err(e) => {
-                log::error!("blocklist reload: {}", e);
-                0
-            }
+    }
+}
+
+/// Reads the `blocklist` fragment of `state_path`, applies its category
+/// selection under `blocklists_dir` to the live `MultiCategoryDb`, and stores
+/// the paths in the scheduler slot without spawning the refresh loop.
+///
+/// Lock order: `state.json.lock` (reentrant, so a caller holding it keeps one
+/// hold) -> `commit_guard` -> `BLOCKLIST_PUBLISH_LOCK` -> `LIVE_GENERATION`.
+/// The read, the translation, the `.current` resolution and the publication
+/// all happen inside. `expected_session == 0` is admitted only while
+/// `Stopped` (`3` while `Draining` or `Serving`). `expected_session > 0`
+/// requires `Serving` with that live generation. A `state.json` this build
+/// cannot use configures the default profile in memory and writes nothing.
+///
+/// Returns `1` on success, `0` on error, `3` on `sessionRetired`, `-1` on panic.
+///
+/// # Safety
+/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
+/// strings for the call duration.
+#[no_mangle]
+pub unsafe extern "C" fn dns_configure_blocklist_from_state(
+    state_path: *const c_char,
+    blocklists_dir: *const c_char,
+    expected_session: u64,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded caller contract.
+        unsafe {
+            blocklist_from_state(
+                "dns_configure_blocklist_from_state",
+                state_path,
+                blocklists_dir,
+                expected_session,
+                blocklist_scheduler::configure_from_state,
+            )
         }
     }))
     .unwrap_or_else(|_| {
-        log::error!("dns_reload_blocklist: panic");
-        0
+        log::error!("dns_configure_blocklist_from_state: panic");
+        -1
     })
 }
 
+/// Rebuilds the live `MultiCategoryDb` from the `blocklist` fragment of
+/// `state_path`, with the locks, admission and fallback of
+/// `dns_configure_blocklist_from_state`.
+///
+/// Returns `1` on success, `0` on error, `3` on `sessionRetired`, `-1` on panic.
+///
 /// # Safety
-/// `settings_path` must be a valid, NUL-terminated UTF-8 C string for the
-/// call duration. Loads `blocklist_settings.json`, applies the current
-/// category selection to the live `MultiCategoryDb`, and stores the path
-/// in the scheduler slot. Does NOT spawn the refresh task: call
-/// `dns_start_blocklist_scheduler` after the host's NetworkReadySignal
-/// releases. Idempotent. Returns 1 on success, -1 on error.
+/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
+/// strings for the call duration.
 #[no_mangle]
-pub unsafe extern "C" fn dns_configure_blocklist(settings_path: *const c_char) -> c_int {
+pub unsafe extern "C" fn dns_reload_blocklist_from_state(
+    state_path: *const c_char,
+    blocklists_dir: *const c_char,
+    expected_session: u64,
+) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        if settings_path.is_null() {
-            return -1;
+        // SAFETY: forwarded caller contract.
+        unsafe {
+            blocklist_from_state(
+                "dns_reload_blocklist_from_state",
+                state_path,
+                blocklists_dir,
+                expected_session,
+                blocklist_scheduler::reload_from_state,
+            )
         }
-        let s = match unsafe { CStr::from_ptr(settings_path) }.to_str() {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("dns_configure_blocklist: invalid settings path: {}", e);
-                return -1;
-            }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_reload_blocklist_from_state: panic");
+        -1
+    })
+}
+
+/// Stamps `last_updated = timestamp_cf_absolute_time` on the `blocklist`
+/// fragment of `state_path` as a refresh of the live generation completing
+/// now (`stamp_last_updated_if_current`). Returns `1` when the fragment holds
+/// the stamp, `0` when no generation is live, it retired, a later completion
+/// was stamped or `state.json` refused it, `-1` on a lock or write failure,
+/// an invalid path or a panic.
+///
+/// # Safety
+/// `state_path` must be NULL or a valid NUL-terminated C string for the call
+/// duration.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn dns_test_blocklist_stamp_refresh_for_active_session(
+    state_path: *const c_char,
+    timestamp_cf_absolute_time: f64,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded caller contract.
+        let Some(state) = (unsafe { cstr_to_string(state_path) }) else {
+            log::error!("dns_test_blocklist_stamp_refresh_for_active_session: invalid state_path");
+            return -1;
         };
-        match blocklist_scheduler::configure(std::path::Path::new(s)) {
-            Ok(()) => 1,
-            Err(e) => {
-                log::error!("blocklist scheduler configure: {}", e);
+        use blocklist_scheduler::StampResult;
+        match blocklist_scheduler::stamp_refresh_for_active_session(
+            std::path::Path::new(&state),
+            timestamp_cf_absolute_time,
+        ) {
+            Some(StampResult::Written | StampResult::Unchanged) => 1,
+            None
+            | Some(
+                StampResult::StaleGeneration | StampResult::Superseded | StampResult::Refused(_),
+            ) => 0,
+            Some(StampResult::Failed(reason)) => {
+                log::error!("dns_test_blocklist_stamp_refresh_for_active_session: {reason}");
                 -1
             }
         }
     }))
     .unwrap_or_else(|_| {
-        log::error!("dns_configure_blocklist: panic");
+        log::error!("dns_test_blocklist_stamp_refresh_for_active_session: panic");
         -1
     })
 }
 
-/// Spawns the blocklist refresh task on the resolver's Tokio runtime. Must
-/// be called after `dns_configure_blocklist`. Runs one boot refresh
-/// immediately, then ticks every hour. Idempotent: a second call is a no-op
-/// once the task runs. The Swift agent defers this call until
-/// `NetworkReadySignal` releases so the boot refresh doesn't race
-/// Content-Filter activation, which kills in-flight reqwest connections and
-/// forces a 60s timeout. Returns 1 on success, -1 on error.
+/// Spawns the blocklist refresh task on the active session runtime for
+/// `expected_session`. Returns `1` on success, `0` on session mismatch /
+/// stopped / unconfigured, `-1` on panic.
 #[no_mangle]
-pub extern "C" fn dns_start_blocklist_scheduler() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| match blocklist_scheduler::start() {
-        Ok(()) => 1,
-        Err(e) => {
-            log::error!(
-                "blocklist scheduler not started, periodic refresh is off: {}",
-                e
-            );
-            -1
+pub extern "C" fn dns_start_blocklist_scheduler_for_session(expected_session: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if blocklist_scheduler::start_for_session(expected_session).is_ok() {
+            1
+        } else {
+            0
         }
     }))
     .unwrap_or_else(|_| {
-        log::error!("dns_start_blocklist_scheduler: panic");
+        log::error!("dns_start_blocklist_scheduler_for_session: panic");
         -1
     })
 }
 
-/// Registers a host callback invoked after a periodic blocklist refresh
-/// completes successfully. Manual force updates are acknowledged through
-/// the synchronous FFI return path. This callback lets Swift persist
-/// `last_updated` after a background refresh without Rust rewriting
-/// `blocklist_settings.json`.
+/// Runs an immediate blocklist refresh for `expected_session` and blocks the
+/// caller until it finishes or the session shuts down.
+/// Returns `1` changed, `0` unchanged, `2` loadedStale, `3` sessionRetired,
+/// `-1` failed/stopped/panic.
 #[no_mangle]
-pub extern "C" fn dns_set_blocklist_refresh_callback(cb: blocklist_scheduler::RefreshCallback) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        blocklist_scheduler::set_refresh_callback(cb)
-    }))
-    .map_err(|_| log::error!("dns_set_blocklist_refresh_callback: panic"));
-}
-
-/// Runs an immediate blocklist refresh and blocks the caller until every
-/// category finished. The result is about the lists the user selected. A
-/// failure in any other list is only logged. Returns 1 when they were all
-/// refreshed and at least one file changed and was published, 0 when they were
-/// all refreshed and nothing changed, 2 when they are all loaded but at least
-/// one could not be refreshed and keeps its previous database, and -1 when one
-/// of them is not loaded or on error (scheduler unconfigured, panic).
-#[no_mangle]
-pub extern "C" fn dns_force_blocklist_update_status() -> c_int {
+pub extern "C" fn dns_force_blocklist_update_for_session(expected_session: u64) -> c_int {
     catch_unwind(AssertUnwindSafe(
-        || match blocklist_scheduler::force_update() {
+        || match blocklist_scheduler::force_update_for_session(expected_session) {
             Ok(blocklist_scheduler::ForcedRefresh::Refreshed { changed: true }) => 1,
             Ok(blocklist_scheduler::ForcedRefresh::Refreshed { changed: false }) => 0,
             Ok(blocklist_scheduler::ForcedRefresh::LoadedStale) => 2,
+            Ok(blocklist_scheduler::ForcedRefresh::SessionRetired) => 3,
             Err(e) => {
                 log::error!("blocklist scheduler force_update: {}", e);
                 -1
@@ -996,7 +2031,7 @@ pub extern "C" fn dns_force_blocklist_update_status() -> c_int {
         },
     ))
     .unwrap_or_else(|_| {
-        log::error!("dns_force_blocklist_update_status: panic");
+        log::error!("dns_force_blocklist_update_for_session: panic");
         -1
     })
 }
@@ -1118,6 +2153,10 @@ pub unsafe extern "C" fn dns_apply_policy_snapshot(
             0
         };
 
+        let live = capture_live_session_for_mutation();
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_POLICY_BEFORE_DECODE_HOOK);
+
         let Some(raw) = (unsafe { cstr_to_string(json) }) else {
             return report("invalid input".into());
         };
@@ -1125,17 +2164,26 @@ pub unsafe extern "C" fn dns_apply_policy_snapshot(
             Ok(v) => v,
             Err(e) => return report(format!("invalid json: {e}")),
         };
+        let scope_for_build = live.as_ref().map(|(_, _, scope)| Arc::clone(scope));
         // The build error already identifies the offending entry, and it leads
         // the message so a truncated buffer still names it.
-        let candidate = match crate::policy::build_snapshot(&dto) {
+        let candidate = match crate::policy::build_snapshot_with_scope(&dto, scope_for_build) {
             Ok(v) => v,
             Err(e) => return report(e),
         };
-        let _lifecycle = lifecycle_lock();
-        let Some(state) = get_state() else {
+        let Some((captured_gen, captured_state, captured_scope)) = live else {
             return report("resolver not initialized".into());
         };
-        state.policy.store(std::sync::Arc::new(candidate));
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_POLICY_BEFORE_PUBLISH_HOOK);
+        let _lifecycle = lifecycle_lock();
+        if !is_serving_session(captured_gen)
+            || !captured_scope.is_accepting()
+            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+        {
+            return report("resolver session retired".into());
+        }
+        captured_state.policy.store(std::sync::Arc::new(candidate));
         1
     }))
     .unwrap_or_else(|_| {
@@ -1157,6 +2205,14 @@ pub unsafe extern "C" fn dns_apply_policy_snapshot(
 #[no_mangle]
 pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
+        let Some((captured_gen, captured_state, captured_scope)) =
+            capture_live_session_for_mutation()
+        else {
+            log::error!("dns_apply_ephemeral_routes: resolver not initialized");
+            return 0;
+        };
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_EPHEMERAL_BEFORE_DECODE_HOOK);
         let Some(raw) = (unsafe { cstr_to_string(json) }) else {
             log::error!("dns_apply_ephemeral_routes: invalid input");
             return 0;
@@ -1168,13 +2224,24 @@ pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_in
                 return 0;
             }
         };
-        let candidate = crate::policy::build_ephemeral_routes(&records);
+        let candidate = crate::policy::build_ephemeral_routes_with_scope(
+            &records,
+            Some(Arc::clone(&captured_scope)),
+        );
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_EPHEMERAL_BEFORE_PUBLISH_HOOK);
         let _lifecycle = lifecycle_lock();
-        let Some(state) = get_state() else {
-            log::error!("dns_apply_ephemeral_routes: resolver not initialized");
+        if !is_serving_session(captured_gen)
+            || !captured_scope.is_accepting()
+            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+        {
+            log::warn!(
+                "dns_apply_ephemeral_routes: discarding candidate built for retired session {}",
+                captured_gen
+            );
             return 0;
-        };
-        state
+        }
+        captured_state
             .ephemeral_zones
             .store(std::sync::Arc::new(std::sync::Arc::new(candidate)));
         1
@@ -1201,11 +2268,8 @@ pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_in
 #[no_mangle]
 pub unsafe extern "C" fn dns_apply_network_snapshot(json: *const c_char) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let state = {
-            let _lifecycle = lifecycle_lock();
-            get_state()
-        };
-        let Some(state) = state else {
+        let Some((captured_gen, captured_state, captured_scope)) = capture_live_session_for_mutation()
+        else {
             log::error!("dns_apply_network_snapshot: resolver not initialized");
             return 0;
         };
@@ -1218,7 +2282,13 @@ pub unsafe extern "C" fn dns_apply_network_snapshot(json: *const c_char) -> c_in
         let snapshot = match parsed {
             Ok(snapshot) => snapshot,
             Err(e) => {
-                state.network.invalidate();
+                let _lifecycle = lifecycle_lock();
+                if is_serving_session(captured_gen)
+                    && captured_scope.is_accepting()
+                    && get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+                {
+                    captured_state.network.invalidate();
+                }
                 log::error!(
                     "dns_apply_network_snapshot: {}; NAT64 synthesis off until the next valid snapshot",
                     e
@@ -1226,7 +2296,22 @@ pub unsafe extern "C" fn dns_apply_network_snapshot(json: *const c_char) -> c_in
                 return 0;
             }
         };
-        match crate::network_profile::apply_snapshot(&state.network, snapshot) {
+        let _lifecycle = lifecycle_lock();
+        if !is_serving_session(captured_gen)
+            || !captured_scope.is_accepting()
+            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+        {
+            log::warn!(
+                "dns_apply_network_snapshot: discarding snapshot for retired session {}",
+                captured_gen
+            );
+            return 0;
+        }
+        match crate::network_profile::apply_snapshot_on_scope(
+            &captured_state.network,
+            snapshot,
+            &captured_scope,
+        ) {
             Ok(()) => 1,
             Err(e) => {
                 log::error!("dns_apply_network_snapshot: discovery not started: {}", e);
@@ -1285,19 +2370,7 @@ pub unsafe extern "C" fn dns_allowlist_replace_json(domains_json: *const c_char)
             }
         }
 
-        let db = match blocklist::get_or_open_allowlist() {
-            Ok(Some(db)) => db,
-            Ok(None) => {
-                log::error!("dns_allowlist_replace_json: path not configured");
-                return -1;
-            }
-            Err(e) => {
-                log::error!("dns_allowlist_replace_json: {}", e);
-                return -1;
-            }
-        };
-
-        match db.replace_domains(&names) {
+        match blocklist::replace_allowlist_verified(&names) {
             Ok(()) => 1,
             Err(e) => {
                 log::error!("dns_allowlist_replace_json: {}", e);
@@ -1307,6 +2380,38 @@ pub unsafe extern "C" fn dns_allowlist_replace_json(domains_json: *const c_char)
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_allowlist_replace_json: panic");
+        -1
+    })
+}
+
+/// Makes the allowlist LMDB (the path set with `dns_allowlist_set_path`)
+/// hold exactly the enabled `allowlist` entries of `state_path`, read under
+/// `state.json.lock` (reentrant). A missing `state.json` empties it.
+///
+/// Returns `1` when LMDB holds that set, `0` when nothing was written (a
+/// NULL or non-UTF-8 path, a `state.json` that is invalid, above 16 MiB,
+/// unreadable or of another schema, malformed policy, a domain the resolver
+/// cannot store, an LMDB or containment failure), `-1` on panic. The reason
+/// is logged.
+///
+/// # Safety
+/// `state_path` must be NULL or a valid NUL-terminated C string for the call
+/// duration.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_sync_allowlist_from_state(state_path: *const c_char) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: forwarded caller contract.
+        let Some(path) = (unsafe { cstr_to_string(state_path) }) else {
+            log::error!("dns_config_sync_allowlist_from_state: state_path is NULL or not UTF-8");
+            return 0;
+        };
+        match blocklist::sync_allowlist_from_state(std::path::Path::new(&path)) {
+            blocklist::AllowlistSyncOutcome::Synced { .. } => 1,
+            blocklist::AllowlistSyncOutcome::Refused(_) => 0,
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_config_sync_allowlist_from_state: panic");
         -1
     })
 }
@@ -1327,12 +2432,29 @@ pub unsafe extern "C" fn dns_allowlist_free_json(ptr: *mut c_char) {
     .map_err(|_| log::error!("dns_allowlist_free_json: panic"));
 }
 
-/// Register a callback invoked on every blocked query.
+// --- Blocked-query log sampler (F1A-02) ---
+
+/// Registers the callback that receives sampled BLOCKED lines on the
+/// resolver's telemetry thread, never on the query path. The resolver applies
+/// the log budget (50 lines per monotonic 1 s window) and passes how many lines
+/// it withheld before this one. NULL clears the callback. Stats and the lookup
+/// history count every blocked lookup regardless. Returns `1` on success, `-1`
+/// on panic.
 #[no_mangle]
-pub extern "C" fn dns_set_blocked_callback(cb: blocklist::BlockedCallback) {
-    let _ = catch_unwind(AssertUnwindSafe(|| blocklist::set_blocked_callback(cb)))
-        .map_err(|_| log::error!("dns_set_blocked_callback: panic"));
+pub extern "C" fn dns_set_blocked_sampled_callback(
+    cb: Option<blocklist::BlockedSampledCallback>,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        blocklist::set_blocked_sampled_callback(cb);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_set_blocked_sampled_callback: panic");
+        -1
+    })
 }
+
+// --- End blocked-query log sampler (F1A-02) ---
 
 /// Routes Rust `log::{error,warn,info}!` lines into the hosting process.
 /// Without this the dylib's stderr is discarded by launchd (no
@@ -1342,6 +2464,10 @@ pub extern "C" fn dns_set_blocked_callback(cb: blocklist::BlockedCallback) {
 /// `dns_init`, such as the lookup history set up at agent launch, log as well.
 /// Returns 1 on success, 0 on panic. The host logs the failure so a silent
 /// downgrade to stderr-only output does not go unnoticed.
+///
+/// The callback runs synchronously on resolver threads, including a stop bound
+/// to a deadline, so it must return promptly and must not block or take locks
+/// the resolver may wait on. The Agent's callback only writes to `os.Logger`.
 #[no_mangle]
 pub extern "C" fn dns_set_log_callback(cb: log_hooks::LogCallback) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
@@ -1420,7 +2546,18 @@ pub extern "C" fn dns_set_servfail_callback(cb: log_hooks::ServfailCallback) {
         .map_err(|_| log::error!("dns_set_servfail_callback: panic"));
 }
 
+/// Builds the record of one override. The offline value rules come first and
+/// are `macdns_config::policy_semantic`'s, shared with the configuration
+/// writers, so a value they admit fails here only where hickory's presentation
+/// parser refuses it, as a generic type such as `CAA` can.
 pub(crate) fn parse_override(qtype: &str, value: &str) -> Result<(RecordType, RData), String> {
+    use macdns_config::policy_semantic::{
+        override_value_rejection, parse_mx_preference, DEFAULT_MX_PREFERENCE,
+    };
+
+    if let Some(reason) = override_value_rejection(qtype, value) {
+        return Err(reason);
+    }
     match qtype {
         "A" => {
             let ip: IpAddr = value
@@ -1457,10 +2594,10 @@ pub(crate) fn parse_override(qtype: &str, value: &str) -> Result<(RecordType, RD
         "MX" => {
             let parts: Vec<&str> = value.split_whitespace().collect();
             let (pref, host) = match parts.as_slice() {
-                [host] => (10, *host),
+                [host] => (DEFAULT_MX_PREFERENCE, *host),
                 [pref, host] => (
-                    pref.parse()
-                        .map_err(|e: std::num::ParseIntError| e.to_string())?,
+                    parse_mx_preference(pref)
+                        .ok_or_else(|| format!("invalid MX preference {pref}"))?,
                     *host,
                 ),
                 _ => return Err("MX: [priority] hostname".into()),
@@ -1468,20 +2605,10 @@ pub(crate) fn parse_override(qtype: &str, value: &str) -> Result<(RecordType, RD
             let name = hickory_proto::rr::Name::from_str(host).map_err(|e| e.to_string())?;
             Ok((RecordType::MX, RData::MX(MX::new(pref, name))))
         }
-        "TXT" => {
-            if value.len() > 255 {
-                return Err("TXT value exceeds 255 UTF-8 bytes".into());
-            }
-            Ok((
-                RecordType::TXT,
-                RData::TXT(TXT::new(vec![value.to_string()])),
-            ))
-        }
-        // SRV owner names require underscore labels (`_sip._tcp.example.com`),
-        // which `domain_name::canonicalize` and the App both reject, so an SRV
-        // override can never be addressed. Rejected explicitly to keep the
-        // generic fallback below from re-enabling an unusable record type.
-        "SRV" => Err("SRV overrides are not supported".into()),
+        "TXT" => Ok((
+            RecordType::TXT,
+            RData::TXT(TXT::new(vec![value.to_string()])),
+        )),
         "CAA" => {
             // Presentation format "<flags> <tag> <value>", with a tag such as
             // issue, issuewild or iodef. Parsed through hickory's zonefile path
@@ -1497,10 +2624,9 @@ pub(crate) fn parse_override(qtype: &str, value: &str) -> Result<(RecordType, RD
             Ok((RecordType::CAA, rdata))
         }
         other => {
-            // Every other type hickory knows (HTTPS, SVCB, TLSA, SSHFP, NAPTR,
-            // LOC, DS, DNSKEY, NSEC, NSEC3, RRSIG, DNAME, HINFO and more) goes
-            // through its zonefile presentation parser instead of a hand-rolled
-            // format.
+            // Every other nameable type (HTTPS, SVCB, TLSA, SSHFP, NAPTR, DS,
+            // DNSKEY, NSEC, NSEC3, RRSIG, HINFO and more) goes through hickory's
+            // zonefile presentation parser instead of a hand-rolled format.
             let rtype = RecordType::from_str(other)
                 .map_err(|e| format!("unsupported qtype {:?}: {}", other, e))?;
             let rdata = RData::try_from_str(rtype, value)
@@ -1554,14 +2680,23 @@ fn publish_forward_rebuild_if_current(
 #[no_mangle]
 pub extern "C" fn dns_probe_recursive_resolution() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(state) = get_state() else { return 0 };
-        match block_on(
-            async move { crate::query::probe_recursive_resolution(state.as_ref()).await },
-        ) {
+        let Some((_, state, scope)) = capture_live_session_for_mutation() else {
+            return 0;
+        };
+        let cancel = scope.cancel_token();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if let Err(error) = scope.spawn(async move {
+            let ok = crate::query::probe_recursive_resolution(state.as_ref(), cancel).await;
+            let _ = tx.send(ok);
+        }) {
+            log::warn!("recursive resolution probe failed: {}", error);
+            return 0;
+        }
+        match rx.recv() {
             Ok(true) => 1,
             Ok(false) => 0,
-            Err(error) => {
-                log::warn!("recursive resolution probe failed: {}", error);
+            Err(_) => {
+                log::warn!("recursive resolution probe cancelled by session shutdown");
                 0
             }
         }
@@ -1638,12 +2773,22 @@ pub unsafe extern "C" fn dns_probe_network_dns(
         else {
             return 0;
         };
-        if get_state().is_none() {
+        let Some((_, _, scope)) = capture_live_session_for_mutation() else {
             return 0;
-        }
+        };
         let started = std::time::Instant::now();
         let probed = servers.clone();
-        match block_on(async move { crate::forward::probe_network_dns(&probed).await }) {
+        let scope_for_probe = Arc::clone(&scope);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        if let Err(error) = scope.spawn(async move {
+            let outcome =
+                crate::forward::probe_network_dns_with_scope(&probed, scope_for_probe).await;
+            let _ = tx.send(outcome);
+        }) {
+            log::warn!("network DNS probe failed: {}", error);
+            return 0;
+        }
+        match rx.recv() {
             Ok(Ok(())) => 1,
             Ok(Err(failure)) => {
                 log::warn!(
@@ -1654,8 +2799,8 @@ pub unsafe extern "C" fn dns_probe_network_dns(
                 );
                 0
             }
-            Err(error) => {
-                log::warn!("network DNS probe failed: {}", error);
+            Err(_) => {
+                log::warn!("network DNS probe cancelled by session shutdown");
                 0
             }
         }
@@ -1674,28 +2819,39 @@ pub unsafe extern "C" fn dns_enable_forwarding(
     count: c_int,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let _lifecycle = lifecycle_lock();
+        let Some((captured_gen, captured_state, captured_scope)) =
+            capture_live_session_for_mutation()
+        else {
+            return 0;
+        };
         let Some(v) = (unsafe { read_forwarding_servers("dns_enable_forwarding", servers, count) })
         else {
             return 0;
         };
-        let Some(state) = get_state() else {
-            return 0;
-        };
-        match ForwardResolver::new(&v) {
-            Ok(r) => {
-                if !publish_forward_transition(state.as_ref(), Some(Arc::new(r))) {
-                    log::error!("forwarding generation exhausted; enable rejected");
-                    return 0;
-                }
-                log::debug!("forwarding enabled: {:?}", v);
-                1
-            }
+        let resolver = match ForwardResolver::new_with_scope(&v, Arc::clone(&captured_scope)) {
+            Ok(r) => r,
             Err(e) => {
                 log::error!("forwarding: {}", e);
-                0
+                return 0;
             }
+        };
+        let _lifecycle = lifecycle_lock();
+        if !is_serving_session(captured_gen)
+            || !captured_scope.is_accepting()
+            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+        {
+            log::warn!(
+                "dns_enable_forwarding: discarding forwarding resolver built for retired session {}",
+                captured_gen
+            );
+            return 0;
         }
+        if !publish_forward_transition(captured_state.as_ref(), Some(Arc::new(resolver))) {
+            log::error!("forwarding generation exhausted; enable rejected");
+            return 0;
+        }
+        log::debug!("forwarding enabled: {:?}", v);
+        1
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_enable_forwarding: panic");
@@ -1706,7 +2862,16 @@ pub unsafe extern "C" fn dns_enable_forwarding(
 #[no_mangle]
 pub extern "C" fn dns_disable_forwarding() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
+        // Read the serving generation before waiting for the lock, so a call
+        // made during a restart cannot disable the next session's forwarding.
+        let captured_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
+        if captured_gen == 0 {
+            return 0;
+        }
         let _lifecycle = lifecycle_lock();
+        if !is_serving_session(captured_gen) {
+            return 0;
+        }
         let Some(state) = get_state() else { return 0 };
         if !publish_forward_transition(state.as_ref(), None) {
             log::error!("forwarding generation exhausted; disable rejected");
@@ -1721,6 +2886,15 @@ pub extern "C" fn dns_disable_forwarding() -> c_int {
     })
 }
 
+/// The user-facing flush. It resets everything one session holds: its cached
+/// answers, the cache dump, and, while that session serves, its provider
+/// connections, forward/stub zone resolvers and forwarding resolver, the same
+/// rebuild `dns_notify_network_change` does.
+///
+/// A flush made while a restart is in progress waits for `LIFECYCLE_LOCK` and
+/// acts on the session that restart brings up. Every step runs on that one
+/// captured session, so a restart in the middle never splits the flush across
+/// two generations: the steps left after it are skipped.
 #[no_mangle]
 pub extern "C" fn dns_flush_cache() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -1729,16 +2903,22 @@ pub extern "C" fn dns_flush_cache() {
         // MaintenanceManager calls right after a flush, and the snapshot could
         // write mid-clear entries back to disk.
         //
-        // The blocking clear can outlive its session, so the session is
-        // captured up front: the flush touches only the state it was admitted
-        // against, and the dump removal revalidates the generation.
-        let (session_generation, state) = capture_session();
-        if let Some(s) = state {
-            clear_live_cache_sync(&s, "cache flush");
+        // Unlike `dns_notify_network_change`, the capture deliberately follows
+        // whichever session is live once `LIFECYCLE_LOCK` frees. A flush is the
+        // user's eviction request, and a session restarted while it waited
+        // restored the very dump the flush must remove. The host gets no
+        // return value, so a refused flush would be lost silently.
+        let (lines, rebuild) = flush_cache_and_dump_under_lifecycle_lock();
+        for line in lines {
+            log_shutdown_line(line);
         }
-        // Flush is sticky across restarts. Without removing the dump, the next
-        // `dns_init` would restore the entries the user just evicted.
-        remove_cache_dump_for_session(session_generation, "cache flush");
+
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_FLUSH_BEFORE_REBUILD_HOOK);
+
+        if let Some((token, s, (active_gen, scope))) = rebuild {
+            rebuild_upstreams_for_session(token, active_gen, &s, &scope, "cache flush");
+        }
     }))
     .map_err(|_| log::error!("dns_flush_cache: panic"));
 }
@@ -1753,6 +2933,7 @@ pub extern "C" fn dns_flush_cache() {
 #[no_mangle]
 pub unsafe extern "C" fn dns_set_cache_path(path: *const c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _dump = cache_dump_lock();
         if path.is_null() {
             cache_path_slot().store(None);
             return;
@@ -1886,6 +3067,376 @@ pub unsafe extern "C" fn dns_history_free_json(ptr: *mut c_char) {
     .map_err(|_| log::error!("dns_history_free_json: panic"));
 }
 
+// ---- Configuration ABI (`macdns_config::abi`) -------------------------------
+//
+// Pure entry points: no disk, no runtime, no global state. They work before
+// `dns_init` and in the App, which loads this dylib without starting the
+// resolver. The protocol, its limits and its error codes live in
+// `macdns_config::abi`. These exports only turn raw pointers into slices.
+
+#[cfg(test)]
+mod config_abi_domain_ffi_tests;
+#[cfg(test)]
+mod config_abi_ffi_tests;
+
+// Makes the next configuration ABI call on this thread panic: validate, store
+// or lock.
+#[cfg(test)]
+thread_local! {
+    static CONFIG_ABI_PANIC_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Reads one `(ptr, len)` argument. A length above the slot's limit is never
+/// turned into a slice, so an oversized or bogus length is rejected without
+/// touching the memory behind it.
+///
+/// # Safety
+/// A non-NULL `ptr` whose `len` is within `part`'s limit must be valid for
+/// reads of `len` bytes for `'a`.
+unsafe fn config_abi_part<'a>(
+    ptr: *const u8,
+    len: usize,
+    part: macdns_config::abi::Part,
+) -> macdns_config::abi::AbiPart<'a> {
+    use macdns_config::abi::AbiPart;
+    if ptr.is_null() {
+        return if len == 0 {
+            AbiPart::Absent
+        } else {
+            AbiPart::NullWithLength
+        };
+    }
+    if len > part.limits().0 {
+        return AbiPart::Oversized;
+    }
+    // SAFETY: the caller contract covers `ptr` for `len` bytes, and `len` is
+    // at most 96 MiB, far below `isize::MAX`.
+    AbiPart::Bytes(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Runs one configuration validation op (`macdns_config::abi`): `meta` is the
+/// `{"op": ...}` control object, `doc1` and `doc2` are the documents the op
+/// reads, each `NULL, 0` when unused. Answers `{"ok": true, "data": ...}` or,
+/// for an invalid request, `{"ok": false, "error": {"code", "part",
+/// "message"}}`. The caller owns the returned string and must release it
+/// through `dns_config_free_json`. NULL is returned only on panic or when the
+/// crate breaks its own envelope contract.
+///
+/// # Safety
+/// Each non-NULL pointer must be valid for reads of its length for the call
+/// duration. The bytes need no NUL terminator.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_validate_json(
+    meta_ptr: *const u8,
+    meta_len: usize,
+    doc1_ptr: *const u8,
+    doc1_len: usize,
+    doc2_ptr: *const u8,
+    doc2_len: usize,
+) -> *mut c_char {
+    use macdns_config::abi::{self, Part};
+    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
+        #[cfg(test)]
+        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
+            panic!("dns_config_validate_json: injected test panic");
+        }
+        // SAFETY: forwarded caller contract.
+        let (meta, doc1, doc2) = unsafe {
+            (
+                config_abi_part(meta_ptr, meta_len, Part::Meta),
+                config_abi_part(doc1_ptr, doc1_len, Part::Doc1),
+                config_abi_part(doc2_ptr, doc2_len, Part::Doc2),
+            )
+        };
+        match abi::validate_json(meta, doc1, doc2) {
+            Ok(answer) => CString::new(answer)
+                .map_err(|_| log::error!("dns_config_validate_json: answer contains a NUL byte"))
+                .ok(),
+            Err(fault) => {
+                log::error!("dns_config_validate_json: {}", fault);
+                None
+            }
+        }
+    }));
+    match result {
+        Ok(Some(answer)) => answer.into_raw(),
+        Ok(None) => std::ptr::null_mut(),
+        Err(_) => {
+            log::error!("dns_config_validate_json: panic");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Releases a string returned by `dns_config_validate_json` or
+/// `dns_config_store_json`. NULL is a no-op.
+///
+/// # Safety
+/// `ptr` must be NULL or a pointer returned by one of those exports and not
+/// yet released. Passing any other value is undefined behaviour.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_free_json(ptr: *mut c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: caller contract guarantees ptr came from `CString::into_raw`.
+        let _ = unsafe { CString::from_raw(ptr) };
+    }))
+    .map_err(|_| log::error!("dns_config_free_json: panic"));
+}
+
+// ---- end of configuration ABI -----------------------------------------------
+
+// ---- Configuration store ABI and `state.json` lock (`macdns_config`) --------
+//
+// The persistence side of the configuration core. Unlike the validate ABI
+// these touch the filesystem, but they still need no runtime and work in the
+// App. Store ops report every lock, I/O and size failure inside
+// `{"ok": true, "data": ...}` (`macdns_config::ops`). The lock and its token
+// table live in `macdns_config::file_lock`.
+
+#[cfg(test)]
+mod config_normalization_ffi_tests;
+#[cfg(test)]
+mod config_revision_ffi_tests;
+#[cfg(test)]
+mod config_store_ffi_tests;
+
+/// Runs one configuration store op (`macdns_config::abi`). Same arguments,
+/// limits and envelopes as `dns_config_validate_json`: the answer is owned by
+/// the caller and released through `dns_config_free_json`. NULL is returned
+/// only on panic or when the crate breaks its own envelope contract.
+///
+/// # Safety
+/// Each non-NULL pointer must be valid for reads of its length for the call
+/// duration. The bytes need no NUL terminator.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_store_json(
+    meta_ptr: *const u8,
+    meta_len: usize,
+    doc1_ptr: *const u8,
+    doc1_len: usize,
+    doc2_ptr: *const u8,
+    doc2_len: usize,
+) -> *mut c_char {
+    use macdns_config::abi::{self, Part};
+    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
+        #[cfg(test)]
+        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
+            panic!("dns_config_store_json: injected test panic");
+        }
+        // SAFETY: forwarded caller contract.
+        let (meta, doc1, doc2) = unsafe {
+            (
+                config_abi_part(meta_ptr, meta_len, Part::Meta),
+                config_abi_part(doc1_ptr, doc1_len, Part::Doc1),
+                config_abi_part(doc2_ptr, doc2_len, Part::Doc2),
+            )
+        };
+        let answer = blocklist_mutate_for_session(meta, doc1, doc2)
+            .unwrap_or_else(|| abi::store_json(meta, doc1, doc2));
+        match answer {
+            Ok(answer) => CString::new(answer)
+                .map_err(|_| log::error!("dns_config_store_json: answer contains a NUL byte"))
+                .ok(),
+            Err(fault) => {
+                log::error!("dns_config_store_json: {}", fault);
+                None
+            }
+        }
+    }));
+    match result {
+        Ok(Some(answer)) => answer.into_raw(),
+        Ok(None) => std::ptr::null_mut(),
+        Err(_) => {
+            log::error!("dns_config_store_json: panic");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `blocklist_mutate` carrying `meta.expected_session`, which only the
+/// resolver can check: `macdns_config` holds no session state. Under
+/// `state.json.lock` and then `commit_guard`, the session is admitted as
+/// `dns_configure_blocklist_from_state` admits it (`0` only while
+/// `Stopped`, `G` only while `Serving(G)`), and the op runs with the field
+/// removed. A retired session answers `{"status": "session_retired"}` and
+/// writes nothing.
+///
+/// `None` hands the call to the op unchanged: any other op, or a meta whose
+/// `expected_session` or `state_path` is not one the op could run with, which
+/// the op then refuses as `invalid_argument` without writing.
+fn blocklist_mutate_for_session(
+    meta: macdns_config::abi::AbiPart<'_>,
+    doc1: macdns_config::abi::AbiPart<'_>,
+    doc2: macdns_config::abi::AbiPart<'_>,
+) -> Option<Result<String, macdns_config::abi::InternalFault>> {
+    use macdns_config::abi::{self, AbiPart};
+    use macdns_config::json_codec::{self, RawJsonValue};
+
+    let AbiPart::Bytes(bytes) = meta else {
+        return None;
+    };
+    let text = std::str::from_utf8(bytes).ok()?;
+    let RawJsonValue::Object(mut object) = json_codec::parse(text, abi::MAX_META_DEPTH).ok()?
+    else {
+        return None;
+    };
+    if object.get("op").and_then(RawJsonValue::as_str) != Some("blocklist_mutate") {
+        return None;
+    }
+    let expected_session = match object.get("expected_session")? {
+        RawJsonValue::Number(number) => u64::try_from(number.to_exact_i64()?).ok()?,
+        _ => return None,
+    };
+    let state_path = std::path::PathBuf::from(object.get("state_path")?.as_str()?);
+    macdns_config::file_lock::lock_path_for(&state_path).ok()?;
+    object.remove("expected_session");
+    let pure_meta =
+        json_codec::to_lexeme_json_text(&RawJsonValue::Object(object), abi::MAX_META_BYTES, false)?;
+
+    let envelope =
+        |data: serde_json::Value| Ok(serde_json::json!({"ok": true, "data": data}).to_string());
+    Some(
+        match blocklist_scheduler::run_admitted_state_mutation(
+            &state_path,
+            expected_session,
+            || abi::store_json(AbiPart::Bytes(pure_meta.as_bytes()), doc1, doc2),
+        ) {
+            blocklist_scheduler::AdmittedMutation::Ran(answer) => answer,
+            blocklist_scheduler::AdmittedMutation::SessionRetired => {
+                envelope(serde_json::json!({"status": "session_retired"}))
+            }
+            blocklist_scheduler::AdmittedMutation::LockFailed(reason) => {
+                envelope(serde_json::json!({"status": "io_failure", "reason": reason}))
+            }
+        },
+    )
+}
+
+/// Blocks until this thread holds the exclusive lock on `state_path`
+/// (`flock` on `<state_path>.lock`, created `0600`, reentrant per thread,
+/// parent directory never created). Returns a positive token for
+/// `dns_config_lock_release`, or `-1` when the path is refused, the lock
+/// cannot be taken, or on panic. The reason is logged.
+///
+/// # Safety
+/// `state_path` must be NULL or a valid NUL-terminated C string for the call
+/// duration.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_lock_acquire(state_path: *const c_char) -> i64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
+            panic!("dns_config_lock_acquire: injected test panic");
+        }
+        // SAFETY: forwarded caller contract.
+        let Some(path) = (unsafe { cstr_to_string(state_path) }) else {
+            log::error!("dns_config_lock_acquire: state_path is NULL or not UTF-8");
+            return -1;
+        };
+        match macdns_config::file_lock::acquire_token(std::path::Path::new(&path)) {
+            Ok(token) => token,
+            Err(error) => {
+                log::error!("dns_config_lock_acquire: {}", error);
+                -1
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_config_lock_acquire: panic");
+        -1
+    })
+}
+
+/// Releases the acquisition `token` stands for, from any thread. The `flock`
+/// is released with the thread's last acquisition of that lock. Returns `1`,
+/// or `-1` for a token that is not held (never issued or already released)
+/// and on panic.
+#[no_mangle]
+pub extern "C" fn dns_config_lock_release(token: i64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
+            panic!("dns_config_lock_release: injected test panic");
+        }
+        match macdns_config::file_lock::release_token(token) {
+            Ok(()) => 1,
+            Err(error) => {
+                log::error!("dns_config_lock_release: {}", error);
+                -1
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_config_lock_release: panic");
+        -1
+    })
+}
+
+/// Classifies a `state.json` save (`macdns_config::store_revision::classify`):
+/// a save sent on revision `expected` against a file at `current`, whose
+/// canonical payloads are `incoming` and `persisted`. Returns `1` accept, `2`
+/// idempotent retry, `3` conflict, or `-1` for a negative revision, a NULL
+/// pointer with a non-zero length, a payload above 96 MiB, or a panic. The
+/// payloads are compared in place, never copied.
+///
+/// # Safety
+/// Each non-NULL pointer must be valid for reads of its length for the call
+/// duration.
+#[no_mangle]
+pub unsafe extern "C" fn dns_config_classify_revision_bytes(
+    expected: i64,
+    current: i64,
+    in_ptr: *const u8,
+    in_len: usize,
+    per_ptr: *const u8,
+    per_len: usize,
+) -> c_int {
+    use macdns_config::abi::{AbiPart, Part};
+    use macdns_config::store_revision::{classify, Classification};
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
+            panic!("dns_config_classify_revision_bytes: injected test panic");
+        }
+        if expected < 0 || current < 0 {
+            log::error!("dns_config_classify_revision_bytes: negative revision");
+            return -1;
+        }
+        // SAFETY: forwarded caller contract.
+        let (incoming, persisted) = unsafe {
+            (
+                config_abi_part(in_ptr, in_len, Part::Doc1),
+                config_abi_part(per_ptr, per_len, Part::Doc2),
+            )
+        };
+        fn bytes(part: AbiPart<'_>) -> Option<&[u8]> {
+            match part {
+                AbiPart::Absent => Some(&[]),
+                AbiPart::Bytes(bytes) => Some(bytes),
+                AbiPart::NullWithLength | AbiPart::Oversized => None,
+            }
+        }
+        let (Some(incoming), Some(persisted)) = (bytes(incoming), bytes(persisted)) else {
+            log::error!("dns_config_classify_revision_bytes: NULL or oversized payload");
+            return -1;
+        };
+        match classify(expected, current, incoming, persisted) {
+            Classification::Accept { .. } => 1,
+            Classification::Idempotent => 2,
+            Classification::Conflict => 3,
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_config_classify_revision_bytes: panic");
+        -1
+    })
+}
+
+// ---- end of configuration store ABI -----------------------------------------
+
 /// Deletes every stored lookup: pending events, the database file and its
 /// `-wal`/`-shm` sidecars, then, while history is on, recreates an empty
 /// database. Works while history is off too. Waits up to 5 s
@@ -1952,21 +3503,28 @@ fn live_cache_stats(
 #[no_mangle]
 pub extern "C" fn dns_snapshot_cache() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some(path) = current_cache_path() else {
-            return -1;
+        let (state, path_buf, epoch, writer) = {
+            let _dump = cache_dump_lock();
+            let Some(path) = current_cache_path() else {
+                return -1;
+            };
+            let Some(state) = get_state() else {
+                return -1;
+            };
+            // Single-flight: the host's own guard releases when this call returns,
+            // which after a timeout is long before the abandoned write finishes.
+            let Some(writer) = SnapshotWriterGuard::try_acquire() else {
+                log::info!(
+                    "resolver cache snapshot already running; this call was coalesced into it"
+                );
+                return SNAPSHOT_BUSY;
+            };
+            let epoch = CACHE_SNAPSHOT_EPOCH.load(Ordering::Acquire);
+            (state, path.as_ref().clone(), epoch, writer)
         };
-        let Some(state) = get_state() else {
-            return -1;
-        };
-        // Single-flight: the host's own guard releases when this call returns,
-        // which after a timeout is long before the abandoned write finishes.
-        let Some(writer) = SnapshotWriterGuard::try_acquire() else {
-            log::info!("resolver cache snapshot already running; this call was coalesced into it");
-            return SNAPSHOT_BUSY;
-        };
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_SNAPSHOT_BEFORE_WRITE_HOOK);
         let cache = state.cache.clone();
-        let path_buf = path.as_ref().clone();
-        let epoch = CACHE_SNAPSHOT_EPOCH.load(Ordering::Acquire);
         snapshot_with_deadline(PERIODIC_SNAPSHOT_TIMEOUT, async move {
             // Drain moka's write queue first so the snapshot iterator sees
             // the logical cache state.
@@ -1986,6 +3544,154 @@ pub extern "C" fn dns_snapshot_cache() -> c_int {
     })
 }
 
+// --- Maintenance timer (F1A-01): hourly `dns_snapshot_cache` in `maintenance.rs` ---
+
+/// Arms the hourly cache-snapshot timer on the persistent process runtime. The
+/// first tick fires one hour after the first call. Idempotent: a later call,
+/// and any resolver stop or start, keeps the armed timer and its origin.
+/// Returns `1`, or `-1` on panic.
+#[no_mangle]
+pub extern "C" fn dns_start_maintenance_timer() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        install_ffi_logger();
+        maintenance::start_timer();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_start_maintenance_timer: panic");
+        -1
+    })
+}
+
+/// Disarms the maintenance timer. A snapshot already running finishes on its
+/// own. Idempotent. Returns `1`, or `-1` on panic.
+#[no_mangle]
+pub extern "C" fn dns_stop_maintenance_timer() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        maintenance::stop_timer();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_stop_maintenance_timer: panic");
+        -1
+    })
+}
+
+/// Clears every maintenance override and the observer, lets a parked tick
+/// through and waits up to 2 s for it to finish. Returns `1` when idle, `0` on
+/// timeout, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_reset() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        c_int::from(maintenance::hooks::reset(Duration::from_secs(2)))
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_reset: panic");
+        -1
+    })
+}
+
+/// Configures the next ticks. `running_override`: `-1` reads the real
+/// resolver state, `0` forces stopped, `1` forces serving. With
+/// `use_injected_raw_code` the tick maps `injected_raw_code` as if
+/// `dns_snapshot_cache` had returned it. With `hold_on_barrier` each tick parks
+/// before reading the resolver state until `dns_test_maintenance_release_barrier`.
+/// Returns `1`, or `-1` for another `running_override` or on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_configure(
+    running_override: c_int,
+    use_injected_raw_code: bool,
+    injected_raw_code: c_int,
+    hold_on_barrier: bool,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let running = match running_override {
+            -1 => None,
+            0 => Some(false),
+            1 => Some(true),
+            _ => return -1,
+        };
+        let injected = use_injected_raw_code.then_some(injected_raw_code);
+        maintenance::hooks::configure(running, injected, hold_on_barrier);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_configure: panic");
+        -1
+    })
+}
+
+/// Installs (or, with NULL, clears) the tick observer:
+/// `cb(event_kind, outcome_kind, entries, on_main_thread, ctx)`. `event_kind`:
+/// `1` Enqueued, `2` SnapshotEntered, `3` Completed. `outcome_kind` (Completed
+/// only): `0` Skipped, `1` Coalesced, `2` Wrote (`entries`), `3` TimedOut, `4`
+/// Busy, `5` Failed. Enqueued and Coalesced fire on the `trigger_tick` caller
+/// before it returns. Returns `1`, or `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_set_observer(
+    cb: Option<maintenance::hooks::Observer>,
+    ctx: *mut std::os::raw::c_void,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        maintenance::hooks::set_observer(cb, ctx);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_set_observer: panic");
+        -1
+    })
+}
+
+/// Runs one tick exactly as the hourly timer does. Returns `1`, or `-1` on
+/// panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_trigger_tick() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        maintenance::tick();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_trigger_tick: panic");
+        -1
+    })
+}
+
+/// Waits up to `timeout_ms` for a tick parked on the barrier. Returns `1` when
+/// one is parked, `0` on timeout, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_wait_barrier_reached(timeout_ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        c_int::from(maintenance::hooks::wait_barrier_reached(
+            Duration::from_millis(timeout_ms),
+        ))
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_wait_barrier_reached: panic");
+        -1
+    })
+}
+
+/// Lets one parked tick through the barrier. Returns `1`, or `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_maintenance_release_barrier() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        maintenance::hooks::release_barrier();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_maintenance_release_barrier: panic");
+        -1
+    })
+}
+
+// --- End maintenance timer (F1A-01) ---
+
 /// Runs one periodic snapshot attempt under `deadline` and maps it onto the
 /// FFI return code.
 ///
@@ -1998,7 +3704,7 @@ fn snapshot_with_deadline<F>(deadline: Duration, work: F) -> c_int
 where
     F: std::future::Future<Output = SnapshotAttempt> + Send + 'static,
 {
-    match block_on(async move { tokio::time::timeout(deadline, work).await }) {
+    match process_block_on(async move { tokio::time::timeout(deadline, work).await }) {
         Ok(Ok(Ok(Ok(Some(n))))) => {
             log::info!("resolver cache snapshot wrote {} entries (periodic)", n);
             snapshot_count_to_c_int(n)
@@ -2048,76 +3754,378 @@ fn snapshot_count_to_c_int(n: usize) -> c_int {
 ///   4. Rebuilds the global forwarding resolver, when forwarding is on, for
 ///      the same reason.
 ///
-/// The App's manual flush takes this path too, to force fresh upstream
-/// handshakes.
+/// It acts only on the generation serving when it is called. A call whose
+/// generation is retired before it takes `LIFECYCLE_LOCK` does nothing, so it
+/// never reaches a session restarted in the meantime. The App's manual flush
+/// does not take this path: `dns_flush_cache` runs the same rebuild on the
+/// session it captured.
 ///
 /// A failed forwarding rebuild is non-fatal: the old resolver is kept so
 /// forwarding does not silently disappear.
 #[no_mangle]
 pub extern "C" fn dns_notify_network_change() {
     let _ = catch_unwind(AssertUnwindSafe(|| {
+        // The serving generation is read before logging or waiting for the
+        // lock, so a call made by a generation that stops and restarts in the
+        // meantime acts on nothing instead of on the restarted session.
+        let active_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
+        if active_gen == 0 {
+            return;
+        }
         log::debug!("flushing caches and rebuilding resolvers");
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK);
         // Every step below blocks on the runtime and can outlive its session.
         // Capture both halves once so nothing here reaches into a session that
         // started while this call was running.
-        let (session_generation, state) = capture_session();
-        let Some(s) = state else { return };
-
-        clear_live_cache_sync(&s, "network change");
-        remove_cache_dump_for_session(session_generation, "network change");
-
-        s.pool.close_family_gates_for_network_change();
-        s.pool.rebuild_all_conns("network change");
-        // Re-close after every slot generation has advanced so stale
-        // in-flight events from the previous network cannot seed a
-        // fresh family-gate window between the first close and rebuild.
-        s.pool.close_family_gates_for_network_change();
-
-        let zones_rebuilt = {
+        let Some((session_generation, s, scope)) = ({
             let _lifecycle = lifecycle_lock();
-            let current = s.policy.load_full();
-            let (zones, rebuilt) = current.zones.rebuilt_copy();
-            s.policy
-                .store(Arc::new(crate::policy::RuntimePolicySnapshot {
-                    overrides: current.overrides.clone(),
-                    zones: Arc::new(zones),
-                }));
-            rebuilt
-        };
-        if zones_rebuilt > 0 {
-            log::info!(
-                "zones: {} resolvers rebuilt (network change)",
-                zones_rebuilt
-            );
-        }
-
-        let forward_rebuild = {
-            let _lifecycle = lifecycle_lock();
-            let generation = s.forward_generation.load(Ordering::Acquire);
-            let snapshot = s.forward.load_full();
-            snapshot
-                .as_ref()
-                .as_ref()
-                .map(|existing| (generation, existing.servers.clone()))
-        };
-        if let Some((generation, servers)) = forward_rebuild {
-            match ForwardResolver::new(&servers) {
-                Ok(new) => {
-                    if publish_forward_rebuild_if_current(s.as_ref(), generation, new) {
-                        log::info!("forwarding resolver rebuilt (network change)");
-                    } else {
-                        log::debug!("discarded stale forwarding rebuild (network change)");
+            match lifecycle_and_dump_token() {
+                (SessionLifecycleSnapshot::Serving(generation), token)
+                    if generation == active_gen =>
+                {
+                    #[cfg(test)]
+                    trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK);
+                    match (get_state(), runtime::active_scope_for_session(active_gen)) {
+                        (Some(state), Some(scope)) => Some((token, state, scope)),
+                        _ => None,
                     }
                 }
-                Err(e) => log::warn!(
-                    "forwarding rebuild failed, keeping previous resolver: {}",
-                    e
-                ),
+                _ => None,
             }
-        }
+        }) else {
+            return;
+        };
+
+        clear_live_cache_sync(&s, "network change");
+
+        #[cfg(test)]
+        trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK);
+
+        remove_cache_dump_for_session(session_generation, "network change");
+
+        rebuild_upstreams_for_session(session_generation, active_gen, &s, &scope, "network change");
     }))
     .map_err(|_| log::error!("dns_notify_network_change: panic"));
 }
+
+/// Rebuilds the upstreams of one captured session: every provider connection,
+/// every forward/stub zone resolver and the forwarding resolver. The caller
+/// captured `session_generation`, `active_gen`, `s` and `scope` together under
+/// `LIFECYCLE_LOCK`. Each step first checks that this session still serves and
+/// returns once it does not, so the rebuild never reaches a later session.
+fn rebuild_upstreams_for_session(
+    session_generation: u64,
+    active_gen: u64,
+    s: &ModuleState,
+    scope: &Arc<runtime::SessionScope>,
+    reason: &str,
+) {
+    let still_serving = || {
+        session_is_current(session_generation)
+            && is_serving_session(active_gen)
+            && !scope.is_closed()
+    };
+    if !still_serving() {
+        return;
+    }
+
+    s.pool.close_family_gates_for_network_change();
+    s.pool
+        .rebuild_all_conns_for_session(reason, active_gen, scope);
+    // Re-close after every slot generation has advanced so stale
+    // in-flight events from the previous network cannot seed a
+    // fresh family-gate window between the first close and rebuild.
+    s.pool.close_family_gates_for_network_change();
+
+    let zones_rebuilt = {
+        let _lifecycle = lifecycle_lock();
+        if !still_serving() {
+            return;
+        }
+        let current = s.policy.load_full();
+        let (zones, rebuilt) = current
+            .zones
+            .rebuilt_copy_with_scope(Some(Arc::clone(scope)));
+        s.policy
+            .store(Arc::new(crate::policy::RuntimePolicySnapshot {
+                overrides: current.overrides.clone(),
+                zones: Arc::new(zones),
+            }));
+        rebuilt
+    };
+    if zones_rebuilt > 0 {
+        log::info!("zones: {} resolvers rebuilt ({})", zones_rebuilt, reason);
+    }
+
+    let forward_rebuild = {
+        let _lifecycle = lifecycle_lock();
+        if !still_serving() {
+            return;
+        }
+        let generation = s.forward_generation.load(Ordering::Acquire);
+        let snapshot = s.forward.load_full();
+        snapshot
+            .as_ref()
+            .as_ref()
+            .map(|existing| (generation, existing.servers.clone()))
+    };
+    if let Some((generation, servers)) = forward_rebuild {
+        match ForwardResolver::new_with_scope(&servers, Arc::clone(scope)) {
+            Ok(new) => {
+                if still_serving() && publish_forward_rebuild_if_current(s, generation, new) {
+                    log::info!("forwarding resolver rebuilt ({})", reason);
+                } else {
+                    log::debug!("discarded stale forwarding rebuild ({})", reason);
+                }
+            }
+            Err(e) => log::warn!(
+                "forwarding rebuild failed, keeping previous resolver: {}",
+                e
+            ),
+        }
+    }
+}
+
+/// Redirects all DoH providers to a local HTTPS/HTTP2 test endpoint with a
+/// custom PEM CA root bundle. Available only when built with `test-hooks`.
+/// Returns `1` on success, `-1` on any error (NULL, invalid UTF-8, invalid URL,
+/// non-loopback host, invalid PEM) or panic.
+///
+/// # Safety
+/// `url` and `ca_pem` must be valid, NUL-terminated UTF-8 C strings for the
+/// call duration.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn dns_test_set_local_doh_upstream(
+    url: *const c_char,
+    ca_pem: *const c_char,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(url) = (unsafe { cstr_to_string(url) }) else {
+            return -1;
+        };
+        let Some(ca_pem) = (unsafe { cstr_to_string(ca_pem) }) else {
+            return -1;
+        };
+        match providers::set_local_doh_upstream(&url, &ca_pem) {
+            Ok(()) => 1,
+            Err(e) => {
+                log::warn!("dns_test_set_local_doh_upstream: {}", e);
+                -1
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_set_local_doh_upstream: panic");
+        -1
+    })
+}
+
+/// Clears any local DoH upstream override installed by
+/// `dns_test_set_local_doh_upstream`. Returns `1` on success, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_clear_local_doh_upstream() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        providers::clear_local_doh_upstream();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_clear_local_doh_upstream: panic");
+        -1
+    })
+}
+
+/// Overrides the base URL used by `blocklist_scheduler::sources::hagezi_urls`.
+/// Passing NULL or an empty string clears the override and returns `1`. Any
+/// non-empty string must be a valid `http://` or `https://` URL with a loopback
+/// host (`localhost`, `127.0.0.0/8`, or `[::1]`). Returns `1` on success, `-1`
+/// on invalid UTF-8, invalid/non-loopback URL, or panic.
+///
+/// # Safety
+/// `url` must be NULL or a valid, NUL-terminated UTF-8 C string for the call
+/// duration.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn dns_test_set_blocklist_base_url(url: *const c_char) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if url.is_null() {
+            blocklist_scheduler::sources::set_base_url_override(None);
+            return 1;
+        }
+        let Some(parsed) = (unsafe { cstr_to_string(url) }) else {
+            return -1;
+        };
+        if parsed.is_empty() {
+            blocklist_scheduler::sources::set_base_url_override(None);
+            return 1;
+        }
+        match blocklist_scheduler::sources::set_validated_base_url_override(&parsed) {
+            Ok(()) => 1,
+            Err(e) => {
+                log::warn!("dns_test_set_blocklist_base_url: {}", e);
+                -1
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_set_blocklist_base_url: panic");
+        -1
+    })
+}
+
+/// Overrides the default shutdown deadline used by `dns_shutdown`. Passing `0`
+/// restores the default `5000 ms`. Returns `1` on success, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_set_shutdown_deadline_ms(ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        set_shutdown_deadline_ms(ms);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_set_shutdown_deadline_ms: panic");
+        -1
+    })
+}
+
+/// Injects an artificial delay in `history::writer::Writer::flush` to exercise
+/// delayed writer acknowledgement across shutdown deadlines. Returns `1` on
+/// success, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_set_history_flush_delay_ms(ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        history::set_flush_delay_ms(ms);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_set_history_flush_delay_ms: panic");
+        -1
+    })
+}
+
+/// While `hold` is non-zero, a generation finalizer parks before it publishes
+/// `Stopped`, so a stop that returned `0` stays `Draining` until the hold is
+/// released with `hold = 0`. Returns `1` on success, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_hold_drain_finalizer(hold: c_int) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        set_finalizer_hold(hold != 0);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_hold_drain_finalizer: panic");
+        -1
+    })
+}
+
+/// Injects an artificial delay inside `dns_init` while holding `LIFECYCLE_LOCK`
+/// to exercise shutdown contention during initialization. Returns `1` on
+/// success, `-1` on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_set_init_restore_delay_ms(ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        set_init_restore_delay_ms(ms);
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_set_init_restore_delay_ms: panic");
+        -1
+    })
+}
+
+// --- Blocked-query log sampler test hooks (F1A-02) ---
+
+/// Installs a fresh test sampler with `limit` lines per `window_ms` window for
+/// `dns_test_blocked_emit_at`. The production sampler is never touched.
+/// Returns `1` on success, `-1` when either value is zero, or on panic.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn dns_test_blocked_sampler_configure(limit: u32, window_ms: u64) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if blocklist::test_sampler_configure(limit, window_ms) {
+            1
+        } else {
+            -1
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_blocked_sampler_configure: panic");
+        -1
+    })
+}
+
+/// Runs one blocked observation at the manual time `now_ms` through the test
+/// sampler and the callback registered with `dns_set_blocked_sampled_callback`,
+/// synchronously on the caller's thread. Returns `1` on success, `-1` on a NULL
+/// or non-UTF-8 argument, no configured test sampler, or panic.
+///
+/// # Safety
+/// `domain`, `rule` and `category` must be valid, NUL-terminated C strings for
+/// the call duration.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn dns_test_blocked_emit_at(
+    now_ms: u64,
+    domain: *const c_char,
+    rule: *const c_char,
+    category: *const c_char,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (Some(domain), Some(rule), Some(category)) = (
+            unsafe { cstr_to_string(domain) },
+            unsafe { cstr_to_string(rule) },
+            unsafe { cstr_to_string(category) },
+        ) else {
+            return -1;
+        };
+        if blocklist::test_sampler_emit_at(now_ms, &domain, &rule, &category) {
+            1
+        } else {
+            -1
+        }
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_test_blocked_emit_at: panic");
+        -1
+    })
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod blocked_sampler_hook_tests {
+    use super::*;
+
+    #[test]
+    fn blocked_sampler_hooks_reject_invalid_input_and_accept_valid_input() {
+        let _guard = blocklist::test_lock();
+        let name = CString::new("x.hook-ffi.example").unwrap();
+        let rule = CString::new("example").unwrap();
+        let bad_utf8 = CString::new(vec![0xff_u8, 0xfe]).unwrap();
+
+        assert_eq!(dns_test_blocked_sampler_configure(0, 1_000), -1);
+        assert_eq!(dns_test_blocked_sampler_configure(2, 0), -1);
+        assert_eq!(dns_test_blocked_sampler_configure(2, 1_000), 1);
+        for (d, r, c) in [
+            (std::ptr::null(), rule.as_ptr(), rule.as_ptr()),
+            (name.as_ptr(), std::ptr::null(), rule.as_ptr()),
+            (name.as_ptr(), rule.as_ptr(), std::ptr::null()),
+            (bad_utf8.as_ptr(), rule.as_ptr(), rule.as_ptr()),
+        ] {
+            assert_eq!(unsafe { dns_test_blocked_emit_at(0, d, r, c) }, -1);
+        }
+        assert_eq!(dns_set_blocked_sampled_callback(None), 1);
+        assert_eq!(
+            unsafe { dns_test_blocked_emit_at(0, name.as_ptr(), rule.as_ptr(), rule.as_ptr()) },
+            1
+        );
+    }
+}
+
+// --- End blocked-query log sampler test hooks (F1A-02) ---
 
 #[cfg(test)]
 mod ffi_tests {
@@ -2509,6 +4517,7 @@ mod ffi_tests {
     impl Drop for HistoryGuard {
         fn drop(&mut self) {
             dns_configure_history(0, 30, 0, 7);
+            let _ = crate::history::flush();
         }
     }
 
@@ -3111,6 +5120,84 @@ mod ffi_tests {
         unsafe { dns_set_cache_path(std::ptr::null()) };
     }
 
+    /// A stop can claim `Draining(G)` right after a network change was admitted
+    /// against `Serving(G)`. The change's dump removal still belongs to G, so it
+    /// must not delete the dump the stop writes, and the next start restores it.
+    #[test]
+    fn network_change_admitted_before_a_stop_keeps_the_shutdown_dump() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dump = temp.path().join("cache.dump");
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&dump);
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let state = get_state().expect("state after init");
+
+        let (admitted_tx, admitted_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_admitted_tx, resume_admitted_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((admitted_tx, resume_admitted_rx));
+        let (cleared_tx, cleared_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_cleared_tx, resume_cleared_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((cleared_tx, resume_cleared_rx));
+        let (claimed_tx, claimed_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_stop_tx, resume_stop_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_REQUESTED_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((claimed_tx, resume_stop_rx));
+
+        let change = std::thread::spawn(|| dns_notify_network_change());
+        admitted_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the network change must be admitted against the serving generation");
+        let stop = std::thread::spawn(|| dns_shutdown_with_timeout(0, 5_000));
+        claimed_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the stop must claim Draining while the network change is admitted");
+        let _ = resume_admitted_tx.send(());
+        cleared_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the network change must clear the cache it captured");
+
+        // Warmed after the network change cleared it, so the snapshot of the
+        // stop holds an entry the next start has to restore.
+        let (key, entry) = positive_entry("survivor.example");
+        let cache = state.cache.clone();
+        let inserted = key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+        drop(state);
+
+        let _ = resume_stop_tx.send(());
+        assert_eq!(stop.join().unwrap(), 1);
+        assert!(dump.exists(), "the graceful stop must write a dump");
+        let _ = resume_cleared_tx.send(());
+        change.join().unwrap();
+        assert!(
+            dump.exists(),
+            "a network change admitted before the stop deleted the dump the stop wrote"
+        );
+
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let _shutdown = InitGuard;
+        let cache = get_state().expect("state after the restart").cache.clone();
+        assert!(
+            process_block_on(async move { cache.get(&key).await })
+                .unwrap()
+                .is_some(),
+            "the next start must restore the dump the stop wrote"
+        );
+    }
+
     /// The generation check must not degrade into a permanent veto: a flush
     /// issued by the live session still has to make the dump disappear, or the
     /// next `dns_init` restores the entries the user just evicted.
@@ -3132,6 +5219,192 @@ mod ffi_tests {
             "an explicit flush must stay sticky across restarts"
         );
         unsafe { dns_set_cache_path(std::ptr::null()) };
+    }
+
+    /// Starts `dns_flush_cache` on its own thread and returns once it has
+    /// captured the lifecycle, with the sender that lets it continue.
+    fn flush_paused_after_capture() -> (std::thread::JoinHandle<()>, std::sync::mpsc::SyncSender<()>)
+    {
+        let (captured_tx, captured_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_FLUSH_AFTER_CAPTURE_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((captured_tx, resume_rx));
+        let flush = std::thread::spawn(|| dns_flush_cache());
+        captured_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the flush must capture the lifecycle");
+        (flush, resume_tx)
+    }
+
+    /// Writes a dump holding `name` through a real session and stops it.
+    fn stopped_with_dump_of(name: &str, dump: &std::path::Path) -> crate::cache::CacheKey {
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let (key, entry) = positive_entry(name);
+        let cache = get_state().expect("state after init").cache.clone();
+        let inserted = key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+        assert_eq!(dns_shutdown(0), 1);
+        let restored = DnsCache::new(1_048_576);
+        let path = dump.to_path_buf();
+        assert_eq!(
+            process_block_on(async move {
+                crate::cache_persist::restore_from_path(&restored, &path).await
+            })
+            .unwrap()
+            .unwrap(),
+            1,
+            "the stop must leave a dump holding {name}"
+        );
+        key
+    }
+
+    fn live_cache_holds(key: &crate::cache::CacheKey) -> bool {
+        let cache = get_state().expect("live state").cache.clone();
+        let key = key.clone();
+        process_block_on(async move { cache.get(&key).await })
+            .unwrap()
+            .is_some()
+    }
+
+    /// A flush that captured `Stopped` removes the dump before any `dns_init`
+    /// can restore it. Otherwise a start racing the flush restores the evicted
+    /// answers, the flush then sees the new session's token and keeps the
+    /// dump, and the App is told the flush succeeded.
+    #[test]
+    fn flush_while_stopped_removes_the_dump_before_a_racing_start_restores_it() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dump = temp.path().join("cache.dump");
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&dump);
+        let key = stopped_with_dump_of("evicted-while-stopped.example", &dump);
+
+        let (flush, resume_flush) = flush_paused_after_capture();
+        let start = std::thread::spawn(|| dns_init(pick_test_port()));
+        std::thread::sleep(Duration::from_millis(300));
+        let start_waited = !start.is_finished();
+        let _ = resume_flush.send(());
+        flush.join().unwrap();
+        assert_eq!(start.join().unwrap(), 1);
+        let _shutdown = InitGuard;
+
+        assert!(
+            !dump.exists(),
+            "the flush must remove the dump a racing start could restore"
+        );
+        assert!(
+            !live_cache_holds(&key),
+            "the start racing the flush restored an answer the user evicted"
+        );
+        assert!(
+            start_waited,
+            "dns_init must wait for the flush that captured Stopped"
+        );
+    }
+
+    /// A flush that lands while a stop drains keeps the dump that stop wrote,
+    /// and the next start restores it.
+    #[test]
+    fn flush_while_draining_keeps_the_dump_the_stop_wrote() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dump = temp.path().join("cache.dump");
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&dump);
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let (key, entry) = positive_entry("kept-while-draining.example");
+        let cache = get_state().expect("state after init").cache.clone();
+        let inserted = key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+
+        let rc = graceful_or_forced_stop_checking_at_publication(0, 5_000, || {
+            assert!(
+                dump.exists(),
+                "the graceful stop must have written its dump"
+            );
+            assert_eq!(dns_lifecycle_state(), 2);
+            dns_flush_cache();
+        });
+        assert_eq!(rc, 1);
+        assert!(
+            dump.exists(),
+            "a flush that landed while Draining deleted the dump the stop wrote"
+        );
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let _shutdown = InitGuard;
+        assert!(
+            live_cache_holds(&key),
+            "the next start must restore the dump the stop wrote"
+        );
+    }
+
+    /// A flush that captured `Serving(G)` clears G's cache and removes the dump
+    /// before a stop of G can snapshot or skip. A forced stop that claimed
+    /// `Draining(G)` in between writes no dump, so a removal skipped on its
+    /// token would leave the periodic dump, and the next start would restore
+    /// the evicted answers.
+    #[test]
+    fn flush_while_serving_removes_the_dump_before_a_racing_stop() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dump = temp.path().join("cache.dump");
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&dump);
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let (key, entry) = positive_entry("evicted-while-serving.example");
+        let cache = get_state().expect("state after init").cache.clone();
+        let inserted = key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+        assert_eq!(
+            dns_snapshot_cache(),
+            1,
+            "the periodic dump must hold the entry"
+        );
+
+        let (flush, resume_flush) = flush_paused_after_capture();
+        let stop = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        std::thread::sleep(Duration::from_millis(300));
+        let stop_waited = !stop.is_finished();
+        let _ = resume_flush.send(());
+        flush.join().unwrap();
+        assert_eq!(stop.join().unwrap(), 1);
+
+        assert!(
+            !dump.exists(),
+            "the flush must remove the periodic dump a forced stop leaves in place"
+        );
+        assert_eq!(dns_init(pick_test_port()), 1);
+        let _shutdown = InitGuard;
+        assert!(
+            !live_cache_holds(&key),
+            "the next start restored an answer the user evicted"
+        );
+        assert!(
+            stop_waited,
+            "a stop must wait for the flush that captured Serving"
+        );
     }
 
     /// The host releases its own in-flight guard when the FFI call returns,
@@ -3377,9 +5650,10 @@ mod ffi_tests {
     #[test]
     fn dns_force_blocklist_update_status_errors_without_configure() {
         let _g = ffi_lock();
+        let _ = dns_shutdown(1);
         blocklist_scheduler::stop();
 
-        assert_eq!(dns_force_blocklist_update_status(), -1);
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
     }
 
     #[test]
@@ -3566,6 +5840,3163 @@ mod ffi_tests {
     #[test]
     fn parse_override_unknown_qtype_returns_err() {
         assert!(parse_override("NOTAREALTYPE", "anything").is_err());
+    }
+
+    /// Generates an ephemeral localhost certificate (PEM) and server TLS config
+    /// (ALPN h2) for local DoH integration tests.
+    fn local_doh_pem_and_server_tls() -> (String, Arc<rustls::ServerConfig>) {
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("openssl.cnf"),
+            "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n\
+             [dn]\nCN=localhost\n\
+             [ext]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n\
+             basicConstraints=critical,CA:FALSE\n\
+             keyUsage=digitalSignature,keyEncipherment\n\
+             extendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
+        for args in [
+            vec![
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-days",
+                "1",
+                "-config",
+                "openssl.cnf",
+                "-keyout",
+                "key.pem",
+                "-out",
+                "cert.pem",
+            ],
+            vec![
+                "x509", "-in", "cert.pem", "-out", "cert.der", "-outform", "DER",
+            ],
+            vec![
+                "pkcs8", "-topk8", "-nocrypt", "-in", "key.pem", "-out", "key.der", "-outform",
+                "DER",
+            ],
+        ] {
+            let output = std::process::Command::new("openssl")
+                .args(args)
+                .current_dir(directory.path())
+                .output()
+                .expect("openssl required for local DoH test");
+            assert!(
+                output.status.success(),
+                "openssl failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let ca_pem = std::fs::read_to_string(directory.path().join("cert.pem")).unwrap();
+        let cert_der =
+            CertificateDer::from(std::fs::read(directory.path().join("cert.der")).unwrap());
+        let key_der =
+            PrivatePkcs8KeyDer::from(std::fs::read(directory.path().join("key.der")).unwrap());
+        let crypto = Arc::new(rustls::crypto::ring::default_provider());
+        let mut server = rustls::ServerConfig::builder_with_provider(crypto)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der.into())
+            .unwrap();
+        server.alpn_protocols = vec![b"h2".to_vec()];
+        (ca_pem, Arc::new(server))
+    }
+
+    struct LocalDohOverrideGuard;
+    impl Drop for LocalDohOverrideGuard {
+        fn drop(&mut self) {
+            providers::clear_local_doh_upstream();
+        }
+    }
+
+    struct BlocklistBaseUrlGuard;
+    impl Drop for BlocklistBaseUrlGuard {
+        fn drop(&mut self) {
+            blocklist_scheduler::sources::set_base_url_override(None);
+        }
+    }
+
+    struct TestHookResetGuard;
+    impl Drop for TestHookResetGuard {
+        fn drop(&mut self) {
+            set_shutdown_deadline_ms(0);
+            set_init_restore_delay_ms(0);
+            history::set_flush_delay_ms(0);
+            forward::set_test_probe_port(0);
+            providers::set_skip_init_warmup_for_test(false);
+            query::set_recursive_probe_entered_signal(None);
+            *DRAIN_WAKE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_SNAPSHOT_BEFORE_WRITE_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_POLICY_BEFORE_DECODE_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_POLICY_BEFORE_PUBLISH_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_EPHEMERAL_BEFORE_DECODE_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_EPHEMERAL_BEFORE_PUBLISH_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_FLUSH_BEFORE_REBUILD_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_FLUSH_AFTER_CAPTURE_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_SHUTDOWN_REQUESTED_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_SHUTDOWN_BEFORE_PUBLISH_HOOK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *TEST_PUBLICATION_PAUSE
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+
+    #[test]
+    fn failed_bind_recovers_to_stopped_and_retry_succeeds() {
+        let _g = ffi_lock();
+        assert_eq!(dns_shutdown(1), 1);
+
+        let blocker = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        assert_eq!(dns_init(port), 0);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(dns_current_session_generation(), 0);
+        assert_eq!(dns_bound_port(), 0);
+
+        drop(blocker);
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_bound_port(), port);
+        assert!(dns_current_session_generation() > 0);
+    }
+
+    /// Gate 5: every TLS/HTTP2 connection the resolver opened to the DoH
+    /// peer is closed in this process at the moment `Stopped (0)` is
+    /// published, not some time after it.
+    #[test]
+    fn doh_peer_observes_tls_h2_close_before_stopped() {
+        use bytes::Bytes;
+        use hickory_proto::op::{Message, OpCode};
+        use hickory_proto::rr::Record;
+
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        let _doh_guard = LocalDohOverrideGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let (ca_pem, server_tls) = local_doh_pem_and_server_tls();
+        // Client address of every connection the peer accepted.
+        let accepted = Arc::new(Mutex::new(Vec::<std::net::SocketAddr>::new()));
+
+        let accepted_srv = accepted.clone();
+        let (addr, server_handle) = runtime::process_block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_tls);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, peer)) = listener.accept().await else {
+                        break;
+                    };
+                    accepted_srv.lock().unwrap().push(peer);
+                    let acceptor = acceptor.clone();
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let Ok(mut conn) = h2::server::handshake(tls).await else {
+                            return;
+                        };
+                        while let Some(req) = conn.accept().await {
+                            let Ok((request, mut respond)) = req else {
+                                break;
+                            };
+                            tokio::spawn(async move {
+                                let mut body = request.into_body();
+                                let mut wire = Vec::new();
+                                while let Some(Ok(chunk)) = body.data().await {
+                                    wire.extend_from_slice(&chunk);
+                                    let _ = body.flow_control().release_capacity(chunk.len());
+                                }
+                                let Ok(query) = Message::from_vec(&wire) else {
+                                    return;
+                                };
+                                let mut reply = Message::response(query.metadata.id, OpCode::Query);
+                                let q = query.queries[0].clone();
+                                reply.add_answer(Record::from_rdata(
+                                    q.name().clone(),
+                                    60,
+                                    RData::A(A(std::net::Ipv4Addr::new(93, 184, 216, 34))),
+                                ));
+                                reply.queries.push(q);
+                                let resp_wire = reply.to_vec().unwrap();
+                                let headers = http::Response::builder()
+                                    .header("content-type", "application/dns-message")
+                                    .header("content-length", resp_wire.len())
+                                    .body(())
+                                    .unwrap();
+                                if let Ok(mut send) = respond.send_response(headers, false) {
+                                    let _ = send.send_data(Bytes::from(resp_wire), true);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            (addr, handle)
+        })
+        .unwrap();
+
+        let url = format!("https://127.0.0.1:{}/dns-query", addr.port());
+        providers::set_local_doh_upstream(&url, &ca_pem).unwrap();
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let weak_state = Arc::downgrade(&get_state().expect("live state"));
+        let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
+
+        let wire = query_listener(port, "close-check.macdns-test.com", 1).expect("DoH answer");
+        assert_eq!(response_code(&wire), 0);
+        let accepted_before = accepted.lock().unwrap().clone();
+        let open_before = open_client_sockets_to(addr, &accepted_before);
+        assert!(
+            open_before
+                .iter()
+                .any(|(_, local)| accepted_before.contains(local)),
+            "the answered query must leave open a DoH connection the peer accepted: \
+             {open_before:?} (peer accepted {accepted_before:?})"
+        );
+
+        let rc = stop_checking_at_publication(5_000, || {
+            let accepted = accepted.lock().unwrap().clone();
+            let open = open_client_sockets_to(addr, &accepted);
+            assert!(
+                open.is_empty(),
+                "DoH sockets still open at Stopped (0): {open:?} (peer accepted {accepted:?})"
+            );
+            assert!(
+                weak_state.upgrade().is_none(),
+                "ModuleState and ProviderPool must be dropped before Stopped (0)"
+            );
+            assert!(
+                weak_scope.upgrade().is_none(),
+                "SessionScope and all H2 driver tasks must be dropped before Stopped (0)"
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        server_handle.abort();
+    }
+
+    /// Tags `fd` with a receive buffer size no other socket in the process
+    /// uses and returns the size the kernel kept, so a later check can tell
+    /// this socket from another one that reused its descriptor number.
+    fn tag_socket(fd: std::os::fd::RawFd) -> i32 {
+        let requested: i32 = 77_777;
+        // SAFETY: `fd` is open, and the option value is a live `c_int`.
+        let rc = unsafe {
+            sys::setsockopt(
+                fd,
+                sys::SOL_SOCKET,
+                sys::SO_RCVBUF,
+                (&requested as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "tag the probe socket: {}",
+            std::io::Error::last_os_error()
+        );
+        socket_rcvbuf(fd).expect("read the tag back from the probe socket")
+    }
+
+    /// The receive buffer size of the socket open at `fd`, or `None` when no
+    /// socket is open there.
+    fn socket_rcvbuf(fd: std::os::fd::RawFd) -> Option<i32> {
+        let mut value: i32 = 0;
+        let mut len = std::mem::size_of::<i32>() as u32;
+        // SAFETY: `value` and `len` outlive the call and `len` holds its size.
+        let rc = unsafe {
+            sys::getsockopt(
+                fd,
+                sys::SOL_SOCKET,
+                sys::SO_RCVBUF,
+                (&mut value as *mut i32).cast(),
+                &mut len,
+            )
+        };
+        (rc == 0).then_some(value)
+    }
+
+    /// The Darwin socket calls the probe socket check needs. The crate does
+    /// not depend on `libc`, and libSystem always links them.
+    mod sys {
+        pub const SOL_SOCKET: i32 = 0xffff;
+        pub const SO_RCVBUF: i32 = 0x1002;
+        extern "C" {
+            pub fn setsockopt(
+                fd: i32,
+                level: i32,
+                name: i32,
+                value: *const std::ffi::c_void,
+                len: u32,
+            ) -> i32;
+            pub fn getsockopt(
+                fd: i32,
+                level: i32,
+                name: i32,
+                value: *mut std::ffi::c_void,
+                len: *mut u32,
+            ) -> i32;
+            pub fn getsockname(fd: i32, addr: *mut std::ffi::c_void, len: *mut u32) -> i32;
+            pub fn getpeername(fd: i32, addr: *mut std::ffi::c_void, len: *mut u32) -> i32;
+            pub fn getdtablesize() -> i32;
+        }
+    }
+
+    type SockAddrCall = unsafe extern "C" fn(i32, *mut std::ffi::c_void, *mut u32) -> i32;
+
+    /// The address `call` (`getsockname` or `getpeername`) reports for `fd`,
+    /// with an IPv4-mapped IPv6 address read as IPv4, or `None` when `fd` is
+    /// not an open IPv4 or IPv6 socket or the call fails.
+    fn socket_addr_of(fd: i32, call: SockAddrCall) -> Option<std::net::SocketAddr> {
+        const AF_INET: u8 = 2;
+        const AF_INET6: u8 = 30;
+        let mut buf = [0u8; 128];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` and `len` outlive the call and `len` holds its size.
+        let rc = unsafe { call(fd, buf.as_mut_ptr().cast(), &mut len) };
+        if rc != 0 {
+            return None;
+        }
+        // Darwin `sockaddr_in`: sin_len, sin_family, sin_port (BE), sin_addr.
+        // `sockaddr_in6`: sin6_len, sin6_family, sin6_port (BE), sin6_flowinfo,
+        // sin6_addr.
+        let port = u16::from_be_bytes([buf[2], buf[3]]);
+        match buf[1] {
+            AF_INET if len >= 8 => Some(std::net::SocketAddr::from((
+                std::net::Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]),
+                port,
+            ))),
+            AF_INET6 if len >= 24 => {
+                let mut octets = [0u8; 16];
+                octets.copy_from_slice(&buf[8..24]);
+                let ip = std::net::Ipv6Addr::from(octets);
+                let ip = ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4);
+                Some(std::net::SocketAddr::new(ip, port))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a socket whose local address is `local` holds `endpoint`: the
+    /// same port, on the same address or on the wildcard one.
+    fn holds_endpoint(local: std::net::SocketAddr, endpoint: std::net::SocketAddr) -> bool {
+        local.port() == endpoint.port()
+            && (local.ip() == endpoint.ip() || local.ip().is_unspecified())
+    }
+
+    /// Every descriptor this process has open whose local address holds one
+    /// of `endpoints`, as (fd, local address). The local address outlives the
+    /// connection: a socket shut down for writing whose peer has closed still
+    /// reports it through `getsockname`, while Darwin `getpeername` fails on it
+    /// with `EINVAL`. So a test server records the client endpoint of every
+    /// connection it accepts, and this finds those clients whatever their
+    /// connection state.
+    fn open_sockets_holding(
+        endpoints: &[std::net::SocketAddr],
+    ) -> Vec<(i32, std::net::SocketAddr)> {
+        // SAFETY: no arguments, no side effects.
+        let table = unsafe { sys::getdtablesize() }.clamp(0, 65_536);
+        (0..table)
+            .filter_map(|fd| socket_addr_of(fd, sys::getsockname).map(|local| (fd, local)))
+            .filter(|&(_, local)| endpoints.iter().any(|&e| holds_endpoint(local, e)))
+            .collect()
+    }
+
+    /// Every client socket this process still has open towards a test server
+    /// at `server`, as (fd, local address): the ones whose local address is a
+    /// client endpoint the server accepted (`accepted`), in any connection
+    /// state, and the ones still connected to `server`, which covers a
+    /// connection the server has not accepted yet. It reads the descriptor
+    /// table, so a socket counts as closed only once the process has really
+    /// closed it. Sockets the server accepted have `server` as their local
+    /// address and never match.
+    fn open_client_sockets_to(
+        server: std::net::SocketAddr,
+        accepted: &[std::net::SocketAddr],
+    ) -> Vec<(i32, std::net::SocketAddr)> {
+        let mut open = open_sockets_holding(accepted);
+        // SAFETY: no arguments, no side effects.
+        let table = unsafe { sys::getdtablesize() }.clamp(0, 65_536);
+        for fd in 0..table {
+            if open.iter().any(|&(open_fd, _)| open_fd == fd) {
+                continue;
+            }
+            if socket_addr_of(fd, sys::getpeername) == Some(server) {
+                if let Some(local) = socket_addr_of(fd, sys::getsockname) {
+                    open.push((fd, local));
+                }
+            }
+        }
+        open
+    }
+
+    /// Every descriptor in this process whose receive buffer size is one of
+    /// `tags`. Finds a tagged socket under any descriptor number, a duplicate
+    /// included.
+    fn open_sockets_tagged(tags: &[i32]) -> Vec<i32> {
+        // SAFETY: no arguments, no side effects.
+        let table = unsafe { sys::getdtablesize() }.clamp(0, 65_536);
+        (0..table)
+            .filter(|&fd| socket_rcvbuf(fd).is_some_and(|size| tags.contains(&size)))
+            .collect()
+    }
+
+    /// The detector control: a client descriptor kept open after its peer
+    /// closed and after `shutdown(SHUT_WR)` is still reported, and is no
+    /// longer reported once the process closes it.
+    #[test]
+    fn socket_scan_reports_a_disconnected_client_descriptor_still_open() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        let mut client = std::net::TcpStream::connect(server).unwrap();
+        let (accepted, endpoint) = listener.accept().unwrap();
+        assert_eq!(endpoint, client.local_addr().unwrap());
+        drop(accepted);
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(
+            client.read(&mut buf).unwrap(),
+            0,
+            "the client must see the peer close"
+        );
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let fd = client.as_raw_fd();
+        // Give the FIN exchange time to finish, so the descriptor is fully
+        // disconnected rather than half-open.
+        std::thread::sleep(Duration::from_millis(100));
+
+        let open = open_client_sockets_to(server, &[endpoint]);
+        assert!(
+            open.iter().any(|&(open_fd, _)| open_fd == fd),
+            "the scan missed disconnected client fd {fd} ({endpoint}): {open:?}"
+        );
+
+        drop(client);
+        let open = open_client_sockets_to(server, &[endpoint]);
+        assert!(
+            open.iter().all(|&(open_fd, _)| open_fd != fd),
+            "the scan reported fd {fd} after the process closed it: {open:?}"
+        );
+    }
+
+    /// Starts a stop on its own thread and runs `at_publication` on this one
+    /// while the thread about to publish `Stopped` for the draining
+    /// generation is held there, whether that is the stop itself or a
+    /// finalizer it handed off to. Whatever `at_publication` sees is the
+    /// state at the moment `Stopped` is published. Returns the stop's result.
+    fn stop_checking_at_publication(timeout_ms: u64, at_publication: impl FnOnce()) -> c_int {
+        graceful_or_forced_stop_checking_at_publication(1, timeout_ms, at_publication)
+    }
+
+    /// `stop_checking_at_publication` for a stop that writes its snapshot
+    /// unless `skip_snapshot` is set.
+    fn graceful_or_forced_stop_checking_at_publication(
+        skip_snapshot: c_int,
+        timeout_ms: u64,
+        at_publication: impl FnOnce(),
+    ) -> c_int {
+        struct Resume(std::sync::mpsc::SyncSender<()>);
+        impl Drop for Resume {
+            fn drop(&mut self) {
+                let _ = self.0.try_send(());
+            }
+        }
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_BEFORE_PUBLISH_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+        // Releases the publisher even if `at_publication` panics.
+        let resume = Resume(resume_tx);
+        let stop = std::thread::spawn(move || dns_shutdown_with_timeout(skip_snapshot, timeout_ms));
+        entered_rx
+            .recv_timeout(Duration::from_millis(timeout_ms) + Duration::from_secs(10))
+            .expect("the stop must reach Stopped publication");
+        at_publication();
+        drop(resume);
+        stop.join().unwrap()
+    }
+
+    /// Gate 5: a stop with an ICMP probe in flight closes the probe socket,
+    /// which the `surge_ping` receiver task holds a clone of, and the
+    /// session's IPv6 ICMP socket, by the moment `Stopped (0)` is published.
+    /// Dropping the client only asks that task to stop, so the client going
+    /// away proves nothing about the socket. Each socket is tagged and the
+    /// whole descriptor table is searched for the tag, so a duplicate under
+    /// another descriptor number cannot hide it.
+    #[test]
+    fn surge_ping_client_is_dropped_before_stopped() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+
+        let (pending_tx, pending_rx) = std::sync::mpsc::sync_channel(1);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+        let _ping_task = runtime::spawn(async move {
+            // TEST-NET-1 never answers, so the ping stays pending for its
+            // whole timeout unless the stop ends it.
+            let rtt = probe::active_ping_for_test(
+                IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+                pending_tx,
+            )
+            .await;
+            let _ = done_tx.send(rtt);
+        })
+        .expect("spawn active surge-ping task on session runtime");
+
+        let pending = pending_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the probe task must start its ping")
+            .expect("surge-ping v4 ICMP client must initialize on macOS");
+        assert!(
+            pending.client.upgrade().is_some(),
+            "surge-ping client must be alive while its ping is pending"
+        );
+        let mut tags = vec![tag_socket(pending.socket_fd)];
+        tags.extend(pending.v6_socket_fd.map(tag_socket));
+        let tagged_before = open_sockets_tagged(&tags);
+        assert!(
+            tagged_before.contains(&pending.socket_fd),
+            "the scan must find the tagged receiver socket (fd {}): {tagged_before:?}",
+            pending.socket_fd
+        );
+        if let Some(v6_fd) = pending.v6_socket_fd {
+            assert!(
+                tagged_before.contains(&v6_fd),
+                "the scan must find the tagged IPv6 ICMP socket (fd {v6_fd}): {tagged_before:?}"
+            );
+        }
+        assert!(
+            done_rx.try_recv().is_err(),
+            "the ping must still be pending when the stop starts"
+        );
+
+        let rc = stop_checking_at_publication(5_000, || {
+            assert!(
+                pending.client.upgrade().is_none(),
+                "surge-ping ICMP client must be dropped before Stopped (0)"
+            );
+            let tagged = open_sockets_tagged(&tags);
+            assert!(
+                tagged.is_empty(),
+                "surge-ping ICMP sockets still open at Stopped (0): fds {tagged:?} \
+                 (receiver fd {}, IPv6 fd {:?})",
+                pending.socket_fd,
+                pending.v6_socket_fd
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+    }
+
+    /// Gate 5: a stop during a blocklist refresh closes every HTTP connection
+    /// the downloader has open, all `MAX_CONCURRENT` of them, in this process
+    /// by the moment `Stopped (0)` is published.
+    #[test]
+    fn blocklist_http_server_observes_close_before_stopped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        let _bl_lock = crate::blocklist::test_lock();
+        let _url_guard = BlocklistBaseUrlGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let concurrent = blocklist_scheduler::downloader::MAX_CONCURRENT;
+        // Client address of every connection the server accepted.
+        let accepted = Arc::new(Mutex::new(Vec::<std::net::SocketAddr>::new()));
+        // One message per connection that got its response head and is now
+        // stalled mid-body.
+        let (streaming_tx, streaming_rx) = std::sync::mpsc::channel::<std::net::SocketAddr>();
+        let accepted_srv = accepted.clone();
+        let (http_addr, server_handle) = runtime::process_block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, peer)) = listener.accept().await else {
+                        break;
+                    };
+                    accepted_srv.lock().unwrap().push(peer);
+                    let streaming_tx = streaming_tx.clone();
+                    tokio::spawn(async move {
+                        let mut req_buf = [0u8; 2048];
+                        let _ = sock.read(&mut req_buf).await;
+                        // Stall mid-body so reqwest keeps the TCP socket open.
+                        let resp = concat!(
+                            "HTTP/1.1 200 OK\r\n",
+                            "Content-Type: text/plain\r\n",
+                            "Content-Length: 1048576\r\n",
+                            "\r\n",
+                            "bad.example CNAME .\n"
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_ok() {
+                            let _ = sock.flush().await;
+                            let _ = streaming_tx.send(peer);
+                            let mut drain = [0u8; 64];
+                            while let Ok(n) = sock.read(&mut drain).await {
+                                if n == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            (addr, handle)
+        })
+        .unwrap();
+
+        blocklist_scheduler::sources::set_base_url_override(Some(format!(
+            "http://127.0.0.1:{}",
+            http_addr.port()
+        )));
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let state_path = temp.path().join("state.json");
+        std::fs::write(
+            &state_path,
+            serde_json::json!({
+                "blocklist": {
+                    "enabled": true,
+                    "categories": [{
+                    "name": "Ads",
+                    "identifier": "ads_tracking",
+                    "level": "light",
+                    "action": "nxdomain",
+                    "enabled": true
+                }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let gen = dns_current_session_generation();
+        let weak_state = Arc::downgrade(&get_state().expect("live state"));
+        let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
+        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
+        let dir_c = CString::new(temp.path().to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen) },
+            1
+        );
+
+        let worker = std::thread::spawn(move || dns_force_blocklist_update_for_session(gen));
+        // A refresh covers more lists than `MAX_CONCURRENT` and every
+        // response stalls, so exactly that many downloads end up in flight.
+        let mut streaming = Vec::new();
+        for _ in 0..concurrent {
+            streaming.push(
+                streaming_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("every concurrent blocklist download must reach the server"),
+            );
+        }
+        let open_before = open_client_sockets_to(http_addr, &accepted.lock().unwrap().clone());
+        for peer in &streaming {
+            assert!(
+                open_before.iter().any(|(_, local)| local == peer),
+                "stalled download {peer} must hold an open socket before the stop"
+            );
+        }
+
+        let rc = stop_checking_at_publication(5_000, || {
+            let accepted = accepted.lock().unwrap().clone();
+            assert!(
+                accepted.len() >= concurrent,
+                "server accepted {} connections, expected at least {concurrent}",
+                accepted.len()
+            );
+            let open = open_client_sockets_to(http_addr, &accepted);
+            assert!(
+                open.is_empty(),
+                "blocklist download sockets still open at Stopped (0): {open:?} \
+                 (server accepted {accepted:?})"
+            );
+            assert!(
+                weak_state.upgrade().is_none(),
+                "ModuleState must be dropped before Stopped (0)"
+            );
+            assert!(
+                weak_scope.upgrade().is_none(),
+                "SessionScope and HTTP download tasks must be dropped before Stopped (0)"
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(
+            worker.join().unwrap(),
+            3,
+            "in-flight force_update must report sessionRetired (3)"
+        );
+        server_handle.abort();
+    }
+
+    #[test]
+    fn dns_probe_recursive_resolution_stalled_tls_handshake_closes_before_stopped() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::AsyncReadExt;
+
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        let _doh_guard = LocalDohOverrideGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let (ca_pem, _server_tls) = local_doh_pem_and_server_tls();
+        let accept_count = Arc::new(AtomicUsize::new(0));
+        let accept_count_srv = Arc::clone(&accept_count);
+        // Client address of every connection the server accepted.
+        let accepted = Arc::new(Mutex::new(Vec::<std::net::SocketAddr>::new()));
+        let accepted_srv = accepted.clone();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel::<()>();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel::<()>();
+
+        // Raw TCP server that accepts connections and stalls the TLS handshake
+        // forever without sending any ServerHello bytes.
+        let (addr, server_handle) = runtime::process_block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, peer)) = listener.accept().await else {
+                        break;
+                    };
+                    accepted_srv.lock().unwrap().push(peer);
+                    let idx = accept_count_srv.fetch_add(1, Ordering::SeqCst);
+                    let accepted_tx = accepted_tx.clone();
+                    let closed_tx = closed_tx.clone();
+                    tokio::spawn(async move {
+                        if idx == 0 {
+                            let _ = accepted_tx.send(());
+                        }
+                        let mut buf = [0u8; 256];
+                        loop {
+                            match stream.read(&mut buf).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(_) => {}
+                            }
+                        }
+                        if idx == 0 {
+                            let _ = closed_tx.send(());
+                        }
+                    });
+                }
+            });
+            (addr, handle)
+        })
+        .unwrap();
+
+        providers::set_local_doh_upstream(
+            &format!("https://127.0.0.1:{}/dns-query", addr.port()),
+            &ca_pem,
+        )
+        .unwrap();
+        // Suppress dns_init warm-ups so ONLY dns_probe_recursive_resolution can
+        // open a TCP connection to the stalled TLS server.
+        providers::set_skip_init_warmup_for_test(true);
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let weak_state = Arc::downgrade(&get_state().expect("live state"));
+        let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
+
+        // Confirm dns_init opened zero connections before the recursive probe starts.
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            accept_count.load(Ordering::SeqCst),
+            0,
+            "dns_init warm-ups must not connect to the stalled TLS server"
+        );
+
+        let (probe_entered_tx, probe_entered_rx) = std::sync::mpsc::sync_channel(1);
+        query::set_recursive_probe_entered_signal(Some(probe_entered_tx));
+
+        let probe_thread = std::thread::spawn(|| dns_probe_recursive_resolution());
+        probe_entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("dns_probe_recursive_resolution must enter probe_recursive_resolution");
+        accepted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stalled TLS server must accept probe TCP connection after probe entered");
+        assert!(
+            accept_count.load(Ordering::SeqCst) >= 1,
+            "stalled TLS server must observe TCP accept initiated by probe_recursive_resolution"
+        );
+        let accepted_before = accepted.lock().unwrap().clone();
+        let open_before = open_client_sockets_to(addr, &accepted_before);
+        assert!(
+            open_before
+                .iter()
+                .any(|(_, local)| accepted_before.contains(local)),
+            "the probe must hold open the connection the server accepted: \
+             {open_before:?} (server accepted {accepted_before:?})"
+        );
+
+        let rc = stop_checking_at_publication(5_000, || {
+            let accepted = accepted.lock().unwrap().clone();
+            let open = open_client_sockets_to(addr, &accepted);
+            assert!(
+                open.is_empty(),
+                "recursive probe sockets still open at Stopped (0): {open:?} \
+                 (server accepted {accepted:?})"
+            );
+            assert!(
+                weak_state.upgrade().is_none(),
+                "ModuleState must be dropped before Stopped (0)"
+            );
+            assert!(
+                weak_scope.upgrade().is_none(),
+                "SessionScope and stalled handshake task must be dropped before Stopped (0)"
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        closed_rx
+            .recv_timeout(Duration::from_millis(250))
+            .expect("stalled TLS handshake TCP socket must close on shutdown");
+        assert_eq!(probe_thread.join().unwrap(), 0);
+        server_handle.abort();
+    }
+
+    #[test]
+    fn dns_probe_network_dns_udp_socket_closes_before_stopped() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let silent = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        silent
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (peer_tx, peer_rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            if let Ok((_, peer)) = silent.recv_from(&mut buf) {
+                let _ = peer_tx.send(peer);
+            }
+        });
+
+        forward::set_test_probe_port(silent_port);
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+
+        let probe_thread = std::thread::spawn(|| {
+            let server = CString::new("127.0.0.1").unwrap();
+            let ptrs = [server.as_ptr()];
+            unsafe { dns_probe_network_dns(ptrs.as_ptr(), 1) }
+        });
+
+        let client_addr = peer_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("silent UDP server must observe probe packet");
+        assert!(
+            std::net::UdpSocket::bind(client_addr).is_err(),
+            "probe UDP socket must be open while in flight"
+        );
+        let open_before = open_sockets_holding(&[client_addr]);
+        assert!(
+            !open_before.is_empty(),
+            "the scan must find the in-flight probe socket on {client_addr}"
+        );
+
+        // Checked while `Stopped (0)` is being published: a socket that closes
+        // only after publication must fail here.
+        let rc = stop_checking_at_publication(5_000, || {
+            let open = open_sockets_holding(&[client_addr]);
+            assert!(
+                open.is_empty(),
+                "probe UDP socket still open at Stopped (0): {open:?}"
+            );
+            assert!(
+                std::net::UdpSocket::bind(client_addr).is_ok(),
+                "probe UDP endpoint {client_addr} still bound at Stopped (0)"
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(probe_thread.join().unwrap(), 0);
+        reader.join().unwrap();
+    }
+
+    /// Connects to the resolver's TCP listener on `port`, asks for `name` and
+    /// returns the stream once the answer arrived, so the listener's child for
+    /// this connection is running and waiting for the next query.
+    fn tcp_client_with_one_answer(port: u16, name: &str) -> std::net::TcpStream {
+        use std::io::{Read, Write};
+        let mut wire = vec![
+            0x00, 0x02, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in name.trim_end_matches('.').split('.') {
+            wire.push(label.len() as u8);
+            wire.extend_from_slice(label.as_bytes());
+        }
+        wire.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let mut stream =
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .write_all(&(wire.len() as u16).to_be_bytes())
+            .unwrap();
+        stream.write_all(&wire).unwrap();
+        let mut len = [0u8; 2];
+        stream
+            .read_exact(&mut len)
+            .expect("the TCP listener must answer");
+        let mut answer = vec![0u8; u16::from_be_bytes(len) as usize];
+        stream.read_exact(&mut answer).unwrap();
+        stream
+    }
+
+    #[test]
+    fn inflight_udp_query_during_shutdown_and_immediate_same_port_restart() {
+        use bytes::Bytes;
+        use hickory_proto::op::{Message, OpCode};
+        use hickory_proto::rr::Record;
+
+        let _g = ffi_lock();
+        let _doh_guard = LocalDohOverrideGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let (ca_pem, server_tls) = local_doh_pem_and_server_tls();
+        let (received_tx, received_rx) = std::sync::mpsc::channel::<()>();
+        let (addr, server_handle) = runtime::process_block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_tls);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let acceptor = acceptor.clone();
+                    let received_tx = received_tx.clone();
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let Ok(mut conn) = h2::server::handshake(tls).await else {
+                            return;
+                        };
+                        while let Some(Ok((request, mut respond))) = conn.accept().await {
+                            let received_tx = received_tx.clone();
+                            tokio::spawn(async move {
+                                let mut body = request.into_body();
+                                let mut wire = Vec::new();
+                                while let Some(Ok(chunk)) = body.data().await {
+                                    wire.extend_from_slice(&chunk);
+                                    let _ = body.flow_control().release_capacity(chunk.len());
+                                }
+                                let Ok(query) = Message::from_vec(&wire) else {
+                                    return;
+                                };
+                                let q = query.queries[0].clone();
+                                if q.name().to_ascii().contains("held-query") {
+                                    let _ = received_tx.send(());
+                                    // Stall longer than session grace so shutdown aborts it.
+                                    tokio::time::sleep(Duration::from_secs(10)).await;
+                                }
+                                let mut reply = Message::response(query.metadata.id, OpCode::Query);
+                                reply.add_answer(Record::from_rdata(
+                                    q.name().clone(),
+                                    60,
+                                    RData::A(A(std::net::Ipv4Addr::new(93, 184, 216, 34))),
+                                ));
+                                reply.queries.push(q);
+                                let resp_wire = reply.to_vec().unwrap();
+                                let headers = http::Response::builder()
+                                    .header("content-type", "application/dns-message")
+                                    .header("content-length", resp_wire.len())
+                                    .body(())
+                                    .unwrap();
+                                if let Ok(mut send) = respond.send_response(headers, false) {
+                                    let _ = send.send_data(Bytes::from(resp_wire), true);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            (addr, handle)
+        })
+        .unwrap();
+
+        providers::set_local_doh_upstream(
+            &format!("https://127.0.0.1:{}/dns-query", addr.port()),
+            &ca_pem,
+        )
+        .unwrap();
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_bound_port(), port);
+
+        let query_thread =
+            std::thread::spawn(move || query_listener(port, "held-query.macdns-test.com", 1));
+        received_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("held query must reach upstream");
+        // An idle TCP client keeps a child of the TCP listener open: it got
+        // its answer and the child waits for the next query (RFC 7766).
+        let _idle_tcp_client = tcp_client_with_one_answer(port, "localhost");
+
+        // Every listener socket, and every connection a TCP listener
+        // accepted, has the listener's endpoint as its local address.
+        let listener_endpoints = [
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        ];
+        let open_before = open_sockets_holding(&listener_endpoints);
+        assert!(
+            open_before.len() >= 3,
+            "the scan must find the UDP and TCP listeners and the idle TCP child: {open_before:?}"
+        );
+        let rc = stop_checking_at_publication(5_000, || {
+            let open = open_sockets_holding(&listener_endpoints);
+            assert!(
+                open.is_empty(),
+                "listener sockets or TCP children still open at Stopped (0): {open:?}"
+            );
+        });
+        assert_eq!(rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(dns_bound_port(), 0);
+
+        // Immediate restart on the exact same port must succeed.
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        assert_eq!(dns_bound_port(), port);
+        assert_eq!(dns_lifecycle_state(), 1);
+
+        let _ = query_thread.join();
+        server_handle.abort();
+    }
+
+    #[test]
+    fn concurrent_shutdowns_join_single_finalizer_and_preserve_restart() {
+        let _g = ffi_lock();
+        assert_eq!(dns_shutdown(1), 1);
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let gen1 = dns_current_session_generation();
+        assert!(gen1 > 0);
+
+        let commit = blocklist_scheduler::downloader::commit_guard();
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let b1 = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            dns_shutdown_with_timeout(1, 100)
+        });
+        let b2 = barrier.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            dns_shutdown_with_timeout(1, 5_000)
+        });
+
+        let rc1 = t1.join().unwrap();
+        assert_eq!(rc1, 0, "short-deadline shutdown must return Draining (0)");
+        assert_eq!(dns_lifecycle_state(), 2);
+        assert_eq!(dns_init(port), 0, "dns_init must be refused while Draining");
+
+        drop(commit);
+        let rc2 = t2.join().unwrap();
+        assert_eq!(rc2, 1, "joined shutdown must return Stopped (1)");
+        assert_eq!(
+            teardown_executions_for_generation(gen1),
+            1,
+            "exactly one teardown must execute for generation {gen1}"
+        );
+        assert!(finalizer_runs_for_generation(gen1) <= 1);
+
+        // Immediate restart after Draining -> Stopped must keep G+1 Serving.
+        assert_eq!(dns_init(port), 1);
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        assert_eq!(dns_lifecycle_state(), 1);
+
+        // Two concurrent short-deadline shutdowns racing Serving(G+1) -> Draining(G+1)
+        // must spawn and execute the single background finalizer exactly once (`== 1`).
+        let commit2 = blocklist_scheduler::downloader::commit_guard();
+        let barrier2 = Arc::new(std::sync::Barrier::new(2));
+        let b2_1 = barrier2.clone();
+        let s1 = std::thread::spawn(move || {
+            b2_1.wait();
+            dns_shutdown_with_timeout(1, 100)
+        });
+        let b2_2 = barrier2.clone();
+        let s2 = std::thread::spawn(move || {
+            b2_2.wait();
+            dns_shutdown_with_timeout(1, 100)
+        });
+        assert_eq!(s1.join().unwrap(), 0);
+        assert_eq!(s2.join().unwrap(), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        drop(commit2);
+        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(
+            finalizer_runs_for_generation(gen2),
+            1,
+            "exactly one background finalizer must execute for generation {gen2}"
+        );
+        assert_eq!(
+            teardown_executions_for_generation(gen2),
+            1,
+            "exactly one teardown must execute for generation {gen2}"
+        );
+
+        // Restart to G+2 stays Serving.
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        let gen3 = dns_current_session_generation();
+        assert!(gen3 > gen2);
+        assert_eq!(dns_lifecycle_state(), 1);
+    }
+
+    #[test]
+    fn waiter_resuming_after_restart_returns_cleanly_and_preserves_new_session() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        // Case A: waiter 2 blocked in `dns_shutdown_with_timeout` for G while G
+        // finishes draining and G+1 immediately starts before waiter 2 resumes.
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let gen1 = dns_current_session_generation();
+        let commit = blocklist_scheduler::downloader::commit_guard();
+        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        let (woke_tx, woke_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *DRAIN_WAKE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = Some((woke_tx, resume_rx));
+
+        let waiter2 = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        // Give waiter2 a moment to enter wait_timeout on Draining(gen1).
+        std::thread::sleep(Duration::from_millis(40));
+        drop(commit);
+
+        woke_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("waiter 2 must wake when G reaches Stopped");
+        assert_eq!(finalizer_runs_for_generation(gen1), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+
+        // Restart immediately to G+1 BEFORE waiter 2 resumes.
+        assert_eq!(dns_init(port), 1);
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        assert_eq!(dns_lifecycle_state(), 1);
+
+        let _ = resume_tx.send(());
+        assert_eq!(
+            waiter2.join().unwrap(),
+            1,
+            "waiter 2 for G must return cleanly after G finished"
+        );
+        assert_eq!(
+            dns_lifecycle_state(),
+            1,
+            "G+1 must remain Serving after waiter 2 resumes"
+        );
+        assert_eq!(dns_current_session_generation(), gen2);
+
+        // Case B: waiter blocked in `dns_wait_until_stopped` for G+1 while G+1
+        // finishes draining and G+2 immediately starts before waiter resumes.
+        let commit2 = blocklist_scheduler::downloader::commit_guard();
+        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        let (woke_tx, woke_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *DRAIN_WAKE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = Some((woke_tx, resume_rx));
+
+        let waiter_stop = std::thread::spawn(|| dns_wait_until_stopped(5_000));
+        std::thread::sleep(Duration::from_millis(40));
+        drop(commit2);
+
+        woke_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("dns_wait_until_stopped waiter must wake when G+1 reaches Stopped");
+        assert_eq!(finalizer_runs_for_generation(gen2), 1);
+
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        let gen3 = dns_current_session_generation();
+        assert!(gen3 > gen2);
+
+        let _ = resume_tx.send(());
+        // Waiter resumes cleanly (returns 0 because G+2 is already active) and
+        // G+2 stays Serving untouched.
+        assert_eq!(waiter_stop.join().unwrap(), 0);
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_current_session_generation(), gen3);
+    }
+
+    #[test]
+    fn shutdown_during_slow_dns_init_returns_draining_within_deadline() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        set_init_restore_delay_ms(400);
+        let port = pick_test_port();
+        let init_thread = std::thread::spawn(move || dns_init(port));
+
+        // Wait until dns_init enters Initializing (state 1) while holding LIFECYCLE_LOCK.
+        let wait_start = Instant::now();
+        while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dns_lifecycle_state(), 1);
+
+        let started = Instant::now();
+        let rc = dns_shutdown_with_timeout(1, 80);
+        let elapsed = started.elapsed();
+        assert_eq!(rc, 0, "shutdown must return Draining (0) at deadline");
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "shutdown exceeded deadline waiting for dns_init: {:?}",
+            elapsed
+        );
+
+        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(init_thread.join().unwrap(), 0);
+    }
+
+    /// A host log callback can stall a stop. The stop must own its generation
+    /// before it calls out, so a stop that stalls can never drain a generation
+    /// started while it was stalled.
+    #[test]
+    fn stalled_stop_never_drains_a_generation_started_during_the_stall() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        let gen1 = dns_current_session_generation();
+        assert!(gen1 > 0);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_REQUESTED_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+        let stop_a = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("stop A must reach its log callback");
+
+        // Stop B and a restart run while stop A is stalled in its callback.
+        let started = Instant::now();
+        // The budget is long enough for a complete teardown, so stop B
+        // returning 0 means it joined stop A's drain rather than ran out of time.
+        let stop_b = dns_shutdown_with_timeout(1, 1_500);
+        let stop_b_elapsed = started.elapsed();
+        let restarted = dns_init(port);
+        let restarted_gen = dns_current_session_generation();
+
+        let _ = resume_tx.send(());
+        let stop_a_rc = stop_a.join().unwrap();
+
+        if restarted == 1 {
+            assert_eq!(
+                dns_current_session_generation(),
+                restarted_gen,
+                "stalled stop A drained generation {restarted_gen}, started after A was called"
+            );
+        }
+        assert_eq!(
+            stop_b, 0,
+            "stop B must join the drain of generation {gen1} that stop A already owns"
+        );
+        assert!(
+            stop_b_elapsed < Duration::from_millis(1_900),
+            "stop B exceeded its deadline: {stop_b_elapsed:?}"
+        );
+        assert_eq!(restarted, 0, "no restart while generation {gen1} drains");
+        assert_eq!(stop_a_rc, 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+
+        assert_eq!(dns_init(port), 1);
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        let policy = CString::new(
+            r#"{"overrides":[{"domain":"stall.corp.test","qtype":"A","value":"10.9.9.8"}],
+                "forwardZones":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            unsafe { dns_apply_policy_snapshot(policy.as_ptr(), std::ptr::null_mut(), 0) },
+            1
+        );
+        let wire = query_listener(port, "stall.corp.test", 1).expect("generation 2 answers");
+        assert_eq!(
+            first_a_record(&wire),
+            Some(std::net::Ipv4Addr::new(10, 9, 9, 8))
+        );
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_current_session_generation(), gen2);
+    }
+
+    /// Publishing `Stopped` rests on the generation check in `LIFECYCLE_STATE`.
+    /// An unrelated holder of `LIFECYCLE_LOCK` must not push a finished stop
+    /// past its deadline. The barrier sits where every path publishes, so the
+    /// test holds whether the stop finishes itself or hands off to a
+    /// finalizer.
+    #[test]
+    fn shutdown_publishes_within_deadline_while_lifecycle_lock_is_held() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_BEFORE_PUBLISH_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+
+        const BUDGET_MS: u64 = 600;
+        const MARGIN: Duration = Duration::from_millis(150);
+        let (returned_tx, returned_rx) = std::sync::mpsc::sync_channel(1);
+        let stop_thread = std::thread::spawn(move || {
+            let stop_id = std::thread::current().id();
+            let started = Instant::now();
+            let rc = dns_shutdown_with_timeout(1, BUDGET_MS);
+            let elapsed = started.elapsed();
+            let _ = returned_tx.send((rc, elapsed));
+            stop_id
+        });
+        let publisher = entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the stop or its finalizer must reach Stopped publication");
+
+        let (held_tx, held_rx) = std::sync::mpsc::sync_channel(1);
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (published_tx, published_rx) = std::sync::mpsc::sync_channel(1);
+        let holder = std::thread::spawn(move || {
+            let _held = LIFECYCLE_LOCK.lock();
+            let _ = held_tx.send(());
+            let _ = release_rx.recv();
+            // Still holding the lock: it reports what it saw before it lets go.
+            let _ = published_tx.send(dns_lifecycle_state());
+        });
+        held_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("holder must take LIFECYCLE_LOCK");
+        let resumed = Instant::now();
+        let _ = resume_tx.send(());
+
+        assert_eq!(
+            dns_wait_until_stopped(BUDGET_MS),
+            1,
+            "publication must complete while another thread holds LIFECYCLE_LOCK"
+        );
+        let publication = resumed.elapsed();
+        assert!(
+            publication < Duration::from_millis(BUDGET_MS),
+            "publication took {publication:?} behind a held LIFECYCLE_LOCK"
+        );
+
+        let (rc, elapsed) = returned_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the stop must return");
+        let stop_id = stop_thread.join().unwrap();
+        let _ = release_tx.send(());
+        assert_eq!(
+            published_rx.recv_timeout(Duration::from_secs(10)),
+            Ok(0),
+            "Stopped must be published before the competing holder released the lock"
+        );
+        holder.join().unwrap();
+
+        // The time the barrier itself held a synchronous stop does not count
+        // against that stop's budget.
+        let paused = TEST_PUBLICATION_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .expect("the barrier must record its pause");
+        if publisher == stop_id {
+            assert_eq!(rc, 1, "a stop that publishes Stopped itself returns 1");
+            assert!(
+                elapsed.saturating_sub(paused) < Duration::from_millis(BUDGET_MS) + MARGIN,
+                "shutdown spent {:?} of its own time, past its {BUDGET_MS} ms deadline",
+                elapsed.saturating_sub(paused)
+            );
+        } else {
+            assert_eq!(
+                rc, 0,
+                "a stop that handed publication to a finalizer returns 0"
+            );
+            assert!(
+                elapsed < Duration::from_millis(BUDGET_MS) + MARGIN,
+                "shutdown returned after {elapsed:?}, past its {BUDGET_MS} ms deadline"
+            );
+        }
+        assert_eq!(dns_lifecycle_state(), 0);
+    }
+
+    /// A policy call made while no generation serves must fail, even when the
+    /// next generation is serving by the time the call gets `LIFECYCLE_LOCK`.
+    #[test]
+    fn policy_call_made_during_restart_never_reaches_the_next_generation() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        set_init_restore_delay_ms(600);
+        let init_thread = std::thread::spawn(move || dns_init(port));
+        let wait_start = Instant::now();
+        while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_current_session_generation(), 0);
+
+        let apply = std::thread::spawn(|| {
+            let policy = CString::new(
+                r#"{"overrides":[{"domain":"restart.corp.test","qtype":"A","value":"10.123.0.1"}],
+                    "forwardZones":[]}"#,
+            )
+            .unwrap();
+            unsafe { dns_apply_policy_snapshot(policy.as_ptr(), std::ptr::null_mut(), 0) }
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            dns_current_session_generation(),
+            0,
+            "the policy call must start before generation 2 serves"
+        );
+
+        assert_eq!(init_thread.join().unwrap(), 1);
+        set_init_restore_delay_ms(0);
+        assert!(dns_current_session_generation() > 0);
+        assert_eq!(
+            apply.join().unwrap(),
+            0,
+            "a policy call made with no serving generation must fail"
+        );
+        let wire = query_listener(port, "restart.corp.test", 1).expect("response");
+        assert_ne!(
+            first_a_record(&wire),
+            Some(std::net::Ipv4Addr::new(10, 123, 0, 1)),
+            "generation 2 served the override of a call made before it existed"
+        );
+    }
+
+    /// A forwarding disable made while no generation serves must fail instead
+    /// of disabling forwarding on the generation that starts while it waits.
+    #[test]
+    fn disable_forwarding_made_during_restart_never_reaches_the_next_generation() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        set_init_restore_delay_ms(600);
+        let init_thread = std::thread::spawn(move || dns_init(port));
+        let wait_start = Instant::now();
+        while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_current_session_generation(), 0);
+
+        let disable = std::thread::spawn(|| dns_disable_forwarding());
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            dns_current_session_generation(),
+            0,
+            "the disable call must start before generation 2 serves"
+        );
+
+        assert_eq!(init_thread.join().unwrap(), 1);
+        set_init_restore_delay_ms(0);
+        assert!(dns_current_session_generation() > 0);
+        assert_eq!(
+            disable.join().unwrap(),
+            0,
+            "a forwarding disable made with no serving generation must fail"
+        );
+    }
+
+    #[test]
+    fn shutdown_commits_inflight_handle_wire_lookup_after_session_drain() {
+        use bytes::Bytes;
+        use hickory_proto::op::{Message, OpCode};
+        use hickory_proto::rr::Record;
+
+        let _g = ffi_lock();
+        let _doh_guard = LocalDohOverrideGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let _history = HistoryGuard::enable();
+
+        let (ca_pem, server_tls) = local_doh_pem_and_server_tls();
+        let (received_tx, received_rx) = std::sync::mpsc::channel::<()>();
+        let (addr, server_handle) = runtime::process_block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(server_tls);
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let acceptor = acceptor.clone();
+                    let received_tx = received_tx.clone();
+                    tokio::spawn(async move {
+                        let Ok(tls) = acceptor.accept(stream).await else {
+                            return;
+                        };
+                        let Ok(mut conn) = h2::server::handshake(tls).await else {
+                            return;
+                        };
+                        while let Some(Ok((request, mut respond))) = conn.accept().await {
+                            let received_tx = received_tx.clone();
+                            tokio::spawn(async move {
+                                let mut body = request.into_body();
+                                let mut wire = Vec::new();
+                                while let Some(Ok(chunk)) = body.data().await {
+                                    wire.extend_from_slice(&chunk);
+                                    let _ = body.flow_control().release_capacity(chunk.len());
+                                }
+                                let Ok(query) = Message::from_vec(&wire) else {
+                                    return;
+                                };
+                                let q = query.queries[0].clone();
+                                if q.name().to_ascii().contains("history-ffi-inflight") {
+                                    let _ = received_tx.send(());
+                                    // Finish within the 500 ms session grace period.
+                                    tokio::time::sleep(Duration::from_millis(120)).await;
+                                }
+                                let mut reply = Message::response(query.metadata.id, OpCode::Query);
+                                reply.add_answer(Record::from_rdata(
+                                    q.name().clone(),
+                                    60,
+                                    RData::A(A(std::net::Ipv4Addr::new(93, 184, 216, 34))),
+                                ));
+                                reply.queries.push(q);
+                                let resp_wire = reply.to_vec().unwrap();
+                                let headers = http::Response::builder()
+                                    .header("content-type", "application/dns-message")
+                                    .header("content-length", resp_wire.len())
+                                    .body(())
+                                    .unwrap();
+                                if let Ok(mut send) = respond.send_response(headers, false) {
+                                    let _ = send.send_data(Bytes::from(resp_wire), true);
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+            (addr, handle)
+        })
+        .unwrap();
+
+        providers::set_local_doh_upstream(
+            &format!("https://127.0.0.1:{}/dns-query", addr.port()),
+            &ca_pem,
+        )
+        .unwrap();
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+
+        let qthread = std::thread::spawn(move || {
+            query_listener(port, "history-ffi-inflight.macdns-test.com", 1)
+        });
+        received_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("in-flight query must reach DoH upstream");
+
+        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        let _ = qthread.join();
+
+        // No extra history::flush() call: shutdown emitted flush strictly after
+        // session.tracker + drop(session_rt), so this lookup is already in SQLite.
+        assert!(
+            history_log_names().contains(&"history-ffi-inflight.macdns-test.com".to_string()),
+            "last in-flight lookup must be committed before Stopped (0)"
+        );
+        server_handle.abort();
+    }
+
+    #[test]
+    fn delayed_history_writer_keeps_draining_until_real_ack_and_write_error_still_stops() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        let history_guard = HistoryGuard::enable();
+        assert!(history::flush());
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        query_listener(port, "history-ffi-delayed.localhost", 1).expect("response");
+
+        // Delay > shutdown_deadline (200ms) AND strictly > FLUSH_TIMEOUT (2000ms).
+        history::set_flush_delay_ms(2_500);
+        let started = Instant::now();
+        assert_eq!(dns_shutdown_with_timeout(1, 200), 0);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        // Sleep past the old 2s FLUSH_TIMEOUT and explicitly prove shutdown is
+        // STILL Draining (did not falsely complete at 2s).
+        let past_flush_timeout = Duration::from_millis(2_150);
+        if let Some(rem) = past_flush_timeout.checked_sub(started.elapsed()) {
+            std::thread::sleep(rem);
+        }
+        assert!(started.elapsed() >= past_flush_timeout);
+        assert_eq!(
+            dns_lifecycle_state(),
+            2,
+            "shutdown must stay Draining strictly past the 2s FLUSH_TIMEOUT until writer acks"
+        );
+        assert_eq!(dns_wait_until_stopped(50), 0);
+
+        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert!(history_log_names().contains(&"history-ffi-delayed.localhost".to_string()));
+        history::set_flush_delay_ms(0);
+
+        // Real failed-commit case: install a SQLite BEFORE INSERT trigger on the
+        // live, open DB so `Writer::commit()` genuinely attempts `insert_batch`
+        // on a non-empty batch, receives an actual SQLite error, returns `false`,
+        // and shutdown STILL transitions cleanly to Stopped (0).
+        let db_path = history_guard.dir.path().join("query-history.sqlite");
+        let conn = rusqlite::Connection::open(&db_path).expect("open real history sqlite DB");
+        conn.execute_batch(
+            "CREATE TRIGGER test_abort_lookups_insert \
+             BEFORE INSERT ON lookups \
+             BEGIN SELECT RAISE(ABORT, 'injected sqlite commit failure'); END;",
+        )
+        .expect("install abort trigger on lookups table");
+        drop(conn);
+
+        let failed_before = history::failed_commit_count_for_test();
+        let port2 = pick_test_port();
+        assert_eq!(dns_init(port2), 1);
+        query_listener(port2, "history-ffi-commit-fail.localhost", 1).expect("response");
+        assert_eq!(dns_shutdown_with_timeout(1, 3_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert!(
+            history::failed_commit_count_for_test() > failed_before,
+            "Writer::commit() must have genuinely failed on a non-empty batch"
+        );
+        assert!(
+            !history_log_names().contains(&"history-ffi-commit-fail.localhost".to_string()),
+            "aborted insert must not appear in history log"
+        );
+    }
+
+    #[test]
+    fn commit_guard_held_past_deadline_keeps_draining_until_released() {
+        let _g = ffi_lock();
+        assert_eq!(dns_shutdown(1), 1);
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let commit = blocklist_scheduler::downloader::commit_guard();
+
+        assert_eq!(dns_shutdown_with_timeout(1, 100), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+        assert_eq!(dns_init(port), 0);
+        assert_eq!(dns_wait_until_stopped(100), 0);
+
+        drop(commit);
+        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+    }
+
+    #[test]
+    fn blocklist_configure_and_reload_stopped_succeed_while_force_update_fails() {
+        let _g = ffi_lock();
+        let _bl_lock = crate::blocklist::test_lock();
+        assert_eq!(dns_shutdown(1), 1);
+        blocklist_scheduler::stop();
+        crate::blocklist::reset_for_tests(&[]);
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
+        let versioned = crate::lmdb::paths::versioned_db_path(
+            &dir.join("ads_tracking_multi.db"),
+            "0123456789abcdef0123456789abcdef",
+        );
+        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned).unwrap());
+        crate::lmdb::paths::publish_current_db_path(&dir.join("ads_tracking_multi.db"), &versioned)
+            .unwrap();
+        let state_path = dir.join("state.json");
+        std::fs::write(
+            &state_path,
+            serde_json::json!({
+                "blocklist": {
+                    "enabled": true,
+                    "categories": [{
+                    "name": "Ads",
+                    "identifier": "ads_tracking",
+                    "level": "multi",
+                    "action": "nxdomain",
+                    "enabled": true
+                }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
+        let dir_c = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+
+        assert_eq!(
+            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0) },
+            1
+        );
+        assert_eq!(
+            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0) },
+            1
+        );
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(
+            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 999) },
+            3
+        );
+
+        blocklist_scheduler::stop();
+        crate::blocklist::reset_for_tests(&[&versioned]);
+    }
+
+    #[test]
+    fn stop_restart_accepts_current_session_and_rejects_old_session() {
+        let _g = ffi_lock();
+        let _bl_lock = crate::blocklist::test_lock();
+        assert_eq!(dns_shutdown(1), 1);
+        blocklist_scheduler::stop();
+        crate::blocklist::reset_for_tests(&[]);
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
+        let versioned = crate::lmdb::paths::versioned_db_path(
+            &dir.join("ads_tracking_multi.db"),
+            "0123456789abcdef0123456789abcdef",
+        );
+        drop(crate::lmdb::BlocklistDb::open_for_write(&versioned).unwrap());
+        crate::lmdb::paths::publish_current_db_path(&dir.join("ads_tracking_multi.db"), &versioned)
+            .unwrap();
+        let state_path = dir.join("state.json");
+        std::fs::write(
+            &state_path,
+            serde_json::json!({
+                "blocklist": {
+                    "enabled": true,
+                    "categories": [{
+                    "name": "Ads",
+                    "identifier": "ads_tracking",
+                    "level": "multi",
+                    "action": "nxdomain",
+                    "enabled": true
+                }]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
+        let dir_c = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
+
+        let port = pick_test_port();
+        assert_eq!(dns_init(port), 1);
+        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_shutdown(1), 1);
+
+        assert_eq!(dns_init(port), 1);
+        let _shutdown = InitGuard;
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+
+        // Old session rejected everywhere.
+        assert_eq!(
+            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen1) },
+            3
+        );
+        assert_eq!(
+            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen1) },
+            3
+        );
+        assert_eq!(dns_start_blocklist_scheduler_for_session(gen1), 0);
+        assert_eq!(dns_force_blocklist_update_for_session(gen1), 3);
+
+        // Current session accepted.
+        assert_eq!(
+            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen2) },
+            1
+        );
+        assert_eq!(
+            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen2) },
+            1
+        );
+
+        crate::blocklist::reset_for_tests(&[&versioned]);
+    }
+
+    #[test]
+    fn force_update_returns_session_retired_during_draining() {
+        let _g = ffi_lock();
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+
+        // Stopped: force_update ALWAYS returns -1 for both 0 and non-zero session IDs.
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(dns_force_blocklist_update_for_session(999), -1);
+
+        // A held commit guard makes dns_init wait until it is released.
+        let stopped_commit = blocklist_scheduler::downloader::commit_guard();
+        let init_done = Arc::new(AtomicBool::new(false));
+        let init_done_bg = Arc::clone(&init_done);
+        let init_thread = std::thread::spawn(move || {
+            let rc = dns_init(0);
+            init_done_bg.store(true, Ordering::Release);
+            rc
+        });
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(
+            !init_done.load(Ordering::Acquire),
+            "dns_init must wait until the commit guard is released"
+        );
+        drop(stopped_commit);
+        assert_eq!(init_thread.join().unwrap(), 1);
+        assert_eq!(dns_lifecycle_state(), 1);
+
+        let gen = dns_current_session_generation();
+        assert!(gen > 0);
+
+        // Hold teardown open in Draining(gen) with the commit guard.
+        let commit = blocklist_scheduler::downloader::commit_guard();
+        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        // During Draining(gen): force_update(gen) MUST return 3 (SessionRetired),
+        // and force_update(0) MUST return -1.
+        assert_eq!(
+            dns_force_blocklist_update_for_session(gen),
+            3,
+            "force_update(G) during Draining(G) must return SessionRetired (3)"
+        );
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+
+        drop(commit);
+        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+    }
+
+    #[test]
+    fn dns_snapshot_cache_retired_session_cannot_publish_under_new_epoch() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let temp = tempfile::TempDir::new().unwrap();
+        let dump = temp.path().join("cache.dump");
+        use_test_cache_path(&dump);
+
+        assert_eq!(dns_init(0), 1);
+        let old_state = get_state().expect("session G state");
+        let (key, entry) = positive_entry("retired-session-entry.example");
+        let old_cache = old_state.cache.clone();
+        block_on(async move {
+            old_cache.insert(key, entry, 300).await;
+            old_cache.flush_pending().await;
+        })
+        .unwrap();
+
+        let (captured_tx, captured_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SNAPSHOT_BEFORE_WRITE_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((captured_tx, resume_rx));
+
+        let snap_thread = std::thread::spawn(|| dns_snapshot_cache());
+        captured_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("dns_snapshot_cache must capture (state, path, epoch) before write");
+
+        // Restart to G+1 while G's snapshot is poised to write.
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        std::fs::write(&dump, b"new-session-dump-sentinel").unwrap();
+
+        let _ = resume_tx.send(());
+        let rc = snap_thread.join().unwrap();
+        assert_eq!(
+            rc, -1,
+            "retired session's dns_snapshot_cache must be rejected after restart"
+        );
+        assert_eq!(
+            std::fs::read(&dump).unwrap(),
+            b"new-session-dump-sentinel",
+            "retired session's cache must never overwrite new session's dump"
+        );
+        unsafe { dns_set_cache_path(std::ptr::null()) };
+    }
+
+    #[test]
+    fn stale_policy_and_ephemeral_routes_rejected_after_restart() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        // Policy snapshot built on G must be rejected if G restarts to G+1 before publish.
+        assert_eq!(dns_init(0), 1);
+        let (built_tx, built_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_POLICY_BEFORE_PUBLISH_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((built_tx, resume_rx));
+
+        let policy_thread = std::thread::spawn(|| {
+            let json = CString::new(
+                r#"{"overrides":[{"domain":"stale.example","qtype":"A","value":"10.0.0.9"}],
+                    "forwardZones":[{"domain":"stale.local","forwardIP":"10.0.0.53"}]}"#,
+            )
+            .unwrap();
+            unsafe { dns_apply_policy_snapshot(json.as_ptr(), std::ptr::null_mut(), 0) }
+        });
+        built_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("policy build on G must reach publish hook");
+
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _ = resume_tx.send(());
+        assert_eq!(
+            policy_thread.join().unwrap(),
+            0,
+            "policy candidate built on retired session G must be rejected"
+        );
+        let g2_state = get_state().expect("G+1 state");
+        let g2_policy = g2_state.policy.load();
+        assert!(g2_policy
+            .overrides
+            .get_exact("stale.example", RecordType::A)
+            .is_none());
+        assert!(g2_policy.zones.entry_for("host.stale.local").is_none());
+
+        // Ephemeral routes built on G+1 must be rejected if G+1 restarts to G+2 before publish.
+        let (built_tx, built_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_EPHEMERAL_BEFORE_PUBLISH_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((built_tx, resume_rx));
+
+        let eph_thread = std::thread::spawn(|| {
+            let json =
+                CString::new(r#"[{"domain":"stale.lan","forwardIP":"192.0.2.53"}]"#).unwrap();
+            unsafe { dns_apply_ephemeral_routes(json.as_ptr()) }
+        });
+        built_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("ephemeral routes build on G+1 must reach publish hook");
+
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let _ = resume_tx.send(());
+        assert_eq!(
+            eph_thread.join().unwrap(),
+            0,
+            "ephemeral routes built on retired session G+1 must be rejected"
+        );
+        let g3_state = get_state().expect("G+2 state");
+        assert!(g3_state
+            .ephemeral_zones
+            .load()
+            .entry_for("host.stale.lan")
+            .is_none());
+    }
+
+    #[test]
+    fn stale_policy_and_ephemeral_routes_captured_before_decode_rejected_after_restart() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        // Policy snapshot captured in gen 1 BEFORE JSON decode must be rejected
+        // after restart to gen 2 and must not overwrite gen 2's policy.
+        assert_eq!(dns_init(0), 1);
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_POLICY_BEFORE_DECODE_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+
+        let stale_policy_thread = std::thread::spawn(|| {
+            let json = CString::new(
+                r#"{"overrides":[{"domain":"pre-decode-stale.example","qtype":"A","value":"10.0.0.9"}],
+                    "forwardZones":[{"domain":"pre-decode.local","forwardIP":"10.0.0.53"}]}"#,
+            )
+            .unwrap();
+            unsafe { dns_apply_policy_snapshot(json.as_ptr(), std::ptr::null_mut(), 0) }
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("policy call on G must pause before JSON decode");
+
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let g2_policy_json = CString::new(
+            r#"{"overrides":[{"domain":"gen2.example","qtype":"A","value":"10.2.0.2"}],
+                "forwardZones":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            unsafe { dns_apply_policy_snapshot(g2_policy_json.as_ptr(), std::ptr::null_mut(), 0) },
+            1
+        );
+
+        let _ = resume_tx.send(());
+        assert_eq!(
+            stale_policy_thread.join().unwrap(),
+            0,
+            "policy call captured in gen 1 before decode must fail after restart to gen 2"
+        );
+        let g2_state = get_state().expect("gen 2 state");
+        let g2_policy = g2_state.policy.load();
+        assert!(g2_policy
+            .overrides
+            .get_exact("gen2.example", RecordType::A)
+            .is_some());
+        assert!(g2_policy
+            .overrides
+            .get_exact("pre-decode-stale.example", RecordType::A)
+            .is_none());
+        assert!(g2_policy.zones.entry_for("host.pre-decode.local").is_none());
+
+        // Ephemeral routes captured in gen 2 BEFORE JSON decode must be rejected
+        // after restart to gen 3 and must not overwrite gen 3's ephemeral routes.
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_EPHEMERAL_BEFORE_DECODE_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+
+        let stale_eph_thread = std::thread::spawn(|| {
+            let json =
+                CString::new(r#"[{"domain":"pre-decode.lan","forwardIP":"192.0.2.53"}]"#).unwrap();
+            unsafe { dns_apply_ephemeral_routes(json.as_ptr()) }
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("ephemeral routes call on gen 2 must pause before JSON decode");
+
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let g3_eph_json =
+            CString::new(r#"[{"domain":"gen3.lan","forwardIP":"192.0.2.54"}]"#).unwrap();
+        assert_eq!(
+            unsafe { dns_apply_ephemeral_routes(g3_eph_json.as_ptr()) },
+            1
+        );
+
+        let _ = resume_tx.send(());
+        assert_eq!(
+            stale_eph_thread.join().unwrap(),
+            0,
+            "ephemeral routes call captured in gen 2 before decode must fail after restart to gen 3"
+        );
+        let g3_state = get_state().expect("gen 3 state");
+        assert!(g3_state
+            .ephemeral_zones
+            .load()
+            .entry_for("host.gen3.lan")
+            .is_some());
+        assert!(g3_state
+            .ephemeral_zones
+            .load()
+            .entry_for("host.pre-decode.lan")
+            .is_none());
+    }
+
+    #[test]
+    fn network_change_from_retired_session_opens_zero_connections_to_old_doh_server() {
+        use bytes::Bytes;
+        use hickory_proto::op::{Message, OpCode};
+        use hickory_proto::rr::Record;
+        use std::sync::atomic::AtomicUsize;
+
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        let _doh_guard = LocalDohOverrideGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        let (ca_pem, server_tls) = local_doh_pem_and_server_tls();
+
+        let spawn_doh_server = |tls: Arc<rustls::ServerConfig>| {
+            let tcp_accepts = Arc::new(AtomicUsize::new(0));
+            let accepts_for_srv = Arc::clone(&tcp_accepts);
+            let (addr, handle) = runtime::process_block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+                let handle = tokio::spawn(async move {
+                    loop {
+                        let Ok((stream, _)) = listener.accept().await else {
+                            break;
+                        };
+                        accepts_for_srv.fetch_add(1, Ordering::SeqCst);
+                        let acceptor = acceptor.clone();
+                        tokio::spawn(async move {
+                            let Ok(tls) = acceptor.accept(stream).await else {
+                                return;
+                            };
+                            let Ok(mut conn) = h2::server::handshake(tls).await else {
+                                return;
+                            };
+                            while let Some(Ok((request, mut respond))) = conn.accept().await {
+                                tokio::spawn(async move {
+                                    let mut body = request.into_body();
+                                    let mut wire = Vec::new();
+                                    while let Some(Ok(chunk)) = body.data().await {
+                                        wire.extend_from_slice(&chunk);
+                                        let _ = body.flow_control().release_capacity(chunk.len());
+                                    }
+                                    let Ok(query) = Message::from_vec(&wire) else {
+                                        return;
+                                    };
+                                    let mut reply =
+                                        Message::response(query.metadata.id, OpCode::Query);
+                                    let q = query.queries[0].clone();
+                                    reply.add_answer(Record::from_rdata(
+                                        q.name().clone(),
+                                        60,
+                                        RData::A(A(std::net::Ipv4Addr::new(93, 184, 216, 34))),
+                                    ));
+                                    reply.queries.push(q);
+                                    let resp_wire = reply.to_vec().unwrap();
+                                    let headers = http::Response::builder()
+                                        .header("content-type", "application/dns-message")
+                                        .header("content-length", resp_wire.len())
+                                        .body(())
+                                        .unwrap();
+                                    if let Ok(mut send) = respond.send_response(headers, false) {
+                                        let _ = send.send_data(Bytes::from(resp_wire), true);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+                (addr, handle)
+            })
+            .unwrap();
+            (addr, tcp_accepts, handle)
+        };
+
+        let (addr1, server1_accepts, server1_handle) = spawn_doh_server(Arc::clone(&server_tls));
+        let (addr2, server2_accepts, server2_handle) = spawn_doh_server(server_tls);
+
+        providers::set_local_doh_upstream(
+            &format!("https://127.0.0.1:{}/dns-query", addr1.port()),
+            &ca_pem,
+        )
+        .unwrap();
+        assert_eq!(dns_init(0), 1);
+        let port1 = dns_bound_port();
+        assert!(query_listener(port1, "gen1-check.macdns-test.com", 1).is_some());
+        assert!(server1_accepts.load(Ordering::SeqCst) >= 1);
+
+        let (paused_tx, paused_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((paused_tx, resume_rx));
+
+        let net_change_thread = std::thread::spawn(|| dns_notify_network_change());
+        paused_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("gen 1 dns_notify_network_change must pause right after cache clear");
+
+        // Shut down gen 1 completely and restart gen 2 against server 2.
+        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        let server1_accepts_after_gen1_stop = server1_accepts.load(Ordering::SeqCst);
+
+        providers::set_local_doh_upstream(
+            &format!("https://127.0.0.1:{}/dns-query", addr2.port()),
+            &ca_pem,
+        )
+        .unwrap();
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let port2 = dns_bound_port();
+
+        // Resume retired gen 1's dns_notify_network_change while gen 2 is active.
+        let _ = resume_tx.send(());
+        net_change_thread.join().unwrap();
+
+        // Sleep past WARMUP_JITTER_MAX (150ms) and exercise gen 2 against server 2.
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(query_listener(port2, "gen2-check.macdns-test.com", 1).is_some());
+        assert!(server2_accepts.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            server1_accepts.load(Ordering::SeqCst),
+            server1_accepts_after_gen1_stop,
+            "retired gen 1 dns_notify_network_change must open ZERO additional connections to gen 1 DoH server"
+        );
+
+        server1_handle.abort();
+        server2_handle.abort();
+    }
+
+    #[test]
+    fn shutdown_bounds_cache_dump_lock_to_deadline_and_completes_via_finalizer() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+
+        assert_eq!(dns_init(0), 1);
+        let gen = dns_current_session_generation();
+        assert!(gen > 0);
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
+        let holder = std::thread::spawn(move || {
+            let _dump = cache_dump_lock();
+            let _ = locked_tx.send(());
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder thread must acquire CACHE_DUMP_LOCK");
+
+        let started = Instant::now();
+        let rc = dns_shutdown_with_timeout(1, 50);
+        let elapsed = started.elapsed();
+        assert_eq!(
+            rc, 0,
+            "shutdown must return Draining (0) when CACHE_DUMP_LOCK is held past timeout_ms"
+        );
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "shutdown must respect timeout_ms when CACHE_DUMP_LOCK is contended, took {:?}",
+            elapsed
+        );
+        assert_eq!(dns_lifecycle_state(), 2);
+
+        assert_eq!(
+            dns_wait_until_stopped(2_000),
+            1,
+            "shutdown finalizer must reach Stopped (0) once CACHE_DUMP_LOCK releases"
+        );
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(finalizer_runs_for_generation(gen), 1);
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn force_blocklist_update_frozen_abi_matrix() {
+        let _g = ffi_lock();
+        let _bl_lock = crate::blocklist::test_lock();
+        assert_eq!(dns_shutdown(1), 1);
+        blocklist_scheduler::stop();
+        assert_eq!(dns_lifecycle_state(), 0);
+
+        // 1. Stopped: both force(0) and force(999) MUST return -1.
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(dns_force_blocklist_update_for_session(999), -1);
+
+        // 2. Serving(G) unconfigured: force(G) MUST return -1.
+        assert_eq!(dns_init(0), 1);
+        let gen1 = dns_current_session_generation();
+        assert!(gen1 > 0);
+        assert!(!blocklist_scheduler::has_scheduler_slot_for_test());
+        assert_eq!(
+            dns_force_blocklist_update_for_session(gen1),
+            -1,
+            "unconfigured Serving(G) must return -1"
+        );
+
+        // 3. Draining(G) with scheduler slot cleared during drain: force(G) MUST return 3.
+        let commit = blocklist_scheduler::downloader::commit_guard();
+        assert_eq!(dns_shutdown_with_timeout(1, 50), 0);
+        assert_eq!(dns_lifecycle_state(), 2);
+        assert!(
+            !blocklist_scheduler::has_scheduler_slot_for_test(),
+            "scheduler slot must be cleared during Draining(G)"
+        );
+        assert_eq!(
+            dns_force_blocklist_update_for_session(gen1),
+            3,
+            "Draining(G) must return SessionRetired (3) even when scheduler slot is cleared"
+        );
+        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+
+        drop(commit);
+        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(dns_lifecycle_state(), 0);
+        assert_eq!(dns_force_blocklist_update_for_session(gen1), -1);
+
+        // 4. Serving(G+1): force(G) MUST return 3.
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        assert_eq!(
+            dns_force_blocklist_update_for_session(gen1),
+            3,
+            "Serving(G+1) must return SessionRetired (3) for stale session G"
+        );
+    }
+
+    #[test]
+    fn dns_init_ephemeral_port_serves_both_udp_and_tcp() {
+        use std::io::{Read, Write};
+        use std::net::{Ipv4Addr, TcpStream};
+
+        let _g = ffi_lock();
+        assert_eq!(dns_shutdown(1), 1);
+
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let port = dns_bound_port();
+        assert!(port > 0, "dns_init(0) must publish the actual bound port");
+
+        // UDP query to 127.0.0.1:port.
+        let udp_wire = query_listener(port, "ephemeral-udp.localhost", 1)
+            .expect("UDP query to ephemeral bound port must succeed");
+        assert_eq!(response_code(&udp_wire), 0);
+        assert_eq!(first_a_record(&udp_wire), Some(Ipv4Addr::LOCALHOST));
+
+        // TCP query (RFC 1035 2-byte length prefix) to the exact same 127.0.0.1:port.
+        let mut query = vec![
+            0x00, 0x02, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        for label in "ephemeral-tcp.localhost".split('.') {
+            query.push(label.len() as u8);
+            query.extend_from_slice(label.as_bytes());
+        }
+        query.push(0);
+        query.extend_from_slice(&1u16.to_be_bytes());
+        query.extend_from_slice(&1u16.to_be_bytes());
+
+        let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .expect("TCP listener must be bound to the exact same ephemeral port as UDP");
+        tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let len_prefix = (query.len() as u16).to_be_bytes();
+        tcp.write_all(&len_prefix).unwrap();
+        tcp.write_all(&query).unwrap();
+        let mut resp_len = [0u8; 2];
+        tcp.read_exact(&mut resp_len).unwrap();
+        let mut resp_wire = vec![0u8; u16::from_be_bytes(resp_len) as usize];
+        tcp.read_exact(&mut resp_wire).unwrap();
+
+        assert_eq!(response_code(&resp_wire), 0);
+        assert_eq!(first_a_record(&resp_wire), Some(Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn test_hook_url_validation_rejects_invalid_and_non_loopback_hosts() {
+        let _doh_guard = LocalDohOverrideGuard;
+        let _url_guard = BlocklistBaseUrlGuard;
+        let (ca_pem, _) = local_doh_pem_and_server_tls();
+
+        // Local DoH upstream rejects non-loopback IPs and invalid URLs.
+        assert!(providers::set_local_doh_upstream("https://1.1.1.1/dns-query", &ca_pem).is_err());
+        assert!(providers::set_local_doh_upstream("@invalid-uri", &ca_pem).is_err());
+        assert!(
+            providers::set_local_doh_upstream("https://127.0.0.1:8443/dns-query", &ca_pem).is_ok()
+        );
+        assert!(providers::set_local_doh_upstream("https://[::1]:8443/dns-query", &ca_pem).is_ok());
+
+        // Blocklist base URL rejects malformed URIs and non-loopback hosts.
+        assert!(
+            blocklist_scheduler::sources::set_validated_base_url_override("@invalid-uri").is_err()
+        );
+        assert!(
+            blocklist_scheduler::sources::set_validated_base_url_override("http://example.com/")
+                .is_err()
+        );
+        assert!(
+            blocklist_scheduler::sources::set_validated_base_url_override("https://1.1.1.1/rpz")
+                .is_err()
+        );
+        assert!(
+            blocklist_scheduler::sources::set_validated_base_url_override("http://127.0.0.1:8080")
+                .is_ok()
+        );
+        assert!(blocklist_scheduler::sources::has_base_url_override());
+        assert!(
+            blocklist_scheduler::sources::set_validated_base_url_override("https://[::1]:8443/rpz")
+                .is_ok()
+        );
+        blocklist_scheduler::sources::set_base_url_override(None);
+        assert!(!blocklist_scheduler::sources::has_base_url_override());
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn ffi_test_hooks_return_minus_one_on_errors_and_clear_on_null_or_empty() {
+        let _doh_guard = LocalDohOverrideGuard;
+        let _url_guard = BlocklistBaseUrlGuard;
+        let (ca_pem, _) = local_doh_pem_and_server_tls();
+        let pem_c = CString::new(ca_pem).unwrap();
+
+        // dns_test_set_local_doh_upstream: every error returns -1 (never 0).
+        let non_loopback_doh = CString::new("https://1.1.1.1/dns-query").unwrap();
+        let invalid_uri = CString::new("@invalid-uri").unwrap();
+        let valid_doh = CString::new("https://127.0.0.1:8443/dns-query").unwrap();
+        let bad_pem = CString::new("not-a-pem").unwrap();
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(std::ptr::null(), pem_c.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(valid_doh.as_ptr(), std::ptr::null()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(non_loopback_doh.as_ptr(), pem_c.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(invalid_uri.as_ptr(), pem_c.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(valid_doh.as_ptr(), bad_pem.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_local_doh_upstream(valid_doh.as_ptr(), pem_c.as_ptr()) },
+            1
+        );
+        assert_eq!(dns_test_clear_local_doh_upstream(), 1);
+
+        // dns_test_set_blocklist_base_url: invalid/non-loopback -> -1; NULL/empty -> 1 & clear.
+        let example_url = CString::new("http://example.com/").unwrap();
+        let valid_bl = CString::new("http://127.0.0.1:9090").unwrap();
+        let empty = CString::new("").unwrap();
+        let invalid_utf8: [u8; 2] = [0xFF, 0x00];
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(invalid_uri.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(example_url.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(non_loopback_doh.as_ptr()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(invalid_utf8.as_ptr().cast()) },
+            -1
+        );
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(valid_bl.as_ptr()) },
+            1
+        );
+        assert!(blocklist_scheduler::sources::has_base_url_override());
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(empty.as_ptr()) },
+            1
+        );
+        assert!(!blocklist_scheduler::sources::has_base_url_override());
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(valid_bl.as_ptr()) },
+            1
+        );
+        assert!(blocklist_scheduler::sources::has_base_url_override());
+        assert_eq!(
+            unsafe { dns_test_set_blocklist_base_url(std::ptr::null()) },
+            1
+        );
+        assert!(!blocklist_scheduler::sources::has_base_url_override());
+    }
+
+    thread_local! {
+        /// Set on threads whose lines the lock probe ignores: `dns_init` logs
+        /// under `LIFECYCLE_LOCK` by design, and only stop paths are probed.
+        /// The line that reports a stop aborting an init is a stop line and
+        /// stays probed (`INIT_ABORTED_BY_STOP`).
+        static LOCK_PROBE_EXEMPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    const INIT_ABORTED_BY_STOP: &str = "dns_init aborted: concurrent shutdown claimed generation";
+    static LOCK_PROBE_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static LOCK_PROBE_VIOLATIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// `LIFECYCLE_STATE` is held by other threads only for a moment. A thread
+    /// that logs while holding it keeps it for the whole callback, so a
+    /// `try_lock` that keeps failing for 100 ms means the logging thread holds it.
+    fn lifecycle_state_held_by_logging_thread() -> bool {
+        let started = Instant::now();
+        loop {
+            match LIFECYCLE_STATE.try_lock() {
+                Ok(_) | Err(std::sync::TryLockError::Poisoned(_)) => return false,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if started.elapsed() >= Duration::from_millis(100) {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+
+    /// Records every line, and every line delivered while the logging thread
+    /// holds `LIFECYCLE_LOCK` or `LIFECYCLE_STATE`.
+    extern "C" fn probe_lifecycle_locks(_level: i32, _target: *const c_char, msg: *const c_char) {
+        // SAFETY: the logging callback owns a valid C string for this call.
+        let msg = unsafe { CStr::from_ptr(msg) }
+            .to_string_lossy()
+            .into_owned();
+        if LOCK_PROBE_EXEMPT.with(std::cell::Cell::get) && !msg.starts_with(INIT_ABORTED_BY_STOP) {
+            return;
+        }
+        let mut held = Vec::new();
+        if LIFECYCLE_LOCK.is_held_by_current_thread() {
+            held.push("LIFECYCLE_LOCK");
+        }
+        if lifecycle_state_held_by_logging_thread() {
+            held.push("LIFECYCLE_STATE");
+        }
+        if !held.is_empty() {
+            LOCK_PROBE_VIOLATIONS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(format!("{held:?}: {msg}"));
+        }
+        LOCK_PROBE_LINES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(msg);
+    }
+
+    fn exempt_dns_init(port: c_ushort) -> c_int {
+        LOCK_PROBE_EXEMPT.with(|e| e.set(true));
+        let rc = dns_init(port);
+        LOCK_PROBE_EXEMPT.with(|e| e.set(false));
+        rc
+    }
+
+    fn lock_probe_saw(line: &str) -> bool {
+        LOCK_PROBE_LINES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|l| l == line)
+    }
+
+    /// The host log callback runs synchronously. A stop path or a finalizer
+    /// that logged under `LIFECYCLE_LOCK` or `LIFECYCLE_STATE` would hold every
+    /// other stop, `dns_init` and `dns_wait_until_stopped` for as long as the
+    /// host takes.
+    #[test]
+    fn stop_paths_never_log_under_the_lifecycle_locks() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&temp.path().join("cache.dump"));
+        let history = HistoryGuard::enable();
+        LOCK_PROBE_LINES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        LOCK_PROBE_VIOLATIONS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let _callback = log_hooks::install_test_log_callback(probe_lifecycle_locks);
+
+        // Fast path, with a snapshot.
+        assert_eq!(exempt_dns_init(0), 1);
+        assert_eq!(dns_shutdown_with_timeout(0, 5_000), 1);
+        assert!(lock_probe_saw("resolver shutdown complete"));
+
+        // A stop that joins another stop's drain.
+        assert_eq!(exempt_dns_init(0), 1);
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_REQUESTED_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+        let owner = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the owning stop must claim the drain");
+        let joiner = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = resume_tx.send(());
+        assert_eq!(owner.join().unwrap(), 1);
+        assert_eq!(joiner.join().unwrap(), 1);
+
+        // Init-contention finalizer, with a snapshot.
+        set_init_restore_delay_ms(400);
+        let port = pick_test_port();
+        let init_thread = std::thread::spawn(move || exempt_dns_init(port));
+        let wait_start = Instant::now();
+        while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_shutdown_with_timeout(0, 80), 0);
+        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(init_thread.join().unwrap(), 0);
+        set_init_restore_delay_ms(0);
+        assert!(lock_probe_saw(
+            "resolver shutdown complete (init-contention finalizer)"
+        ));
+        assert!(
+            LOCK_PROBE_LINES
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .any(|l| l.starts_with(INIT_ABORTED_BY_STOP)),
+            "the stop that aborted an init must report it"
+        );
+
+        // Cache-dump-contention finalizer.
+        assert_eq!(exempt_dns_init(0), 1);
+        let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
+        let holder = std::thread::spawn(move || {
+            let _dump = cache_dump_lock();
+            let _ = locked_tx.send(());
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("holder thread must acquire CACHE_DUMP_LOCK");
+        assert_eq!(dns_shutdown_with_timeout(1, 50), 0);
+        assert_eq!(dns_wait_until_stopped(2_000), 1);
+        holder.join().unwrap();
+        assert!(lock_probe_saw(
+            "resolver shutdown complete (cache-dump-contention finalizer)"
+        ));
+
+        // Generation finalizer waiting for a pending history flush.
+        let port = pick_test_port();
+        assert_eq!(exempt_dns_init(port), 1);
+        query_listener(port, "lock-probe.localhost", 1).expect("response");
+        history::set_flush_delay_ms(600);
+        assert_eq!(dns_shutdown_with_timeout(1, 200), 0);
+        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        history::set_flush_delay_ms(0);
+        assert!(lock_probe_saw("resolver shutdown complete (finalizer)"));
+        drop(history);
+
+        let violations = LOCK_PROBE_VIOLATIONS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert!(
+            violations.is_empty(),
+            "lines logged under a lifecycle lock: {violations:#?}"
+        );
+    }
+
+    /// Host log callback that takes 100 ms on the lines a stop reports last
+    /// and records which of them reached the host. It stands in for a slow
+    /// but non-blocking host.
+    static SNAPSHOT_FAILURE_SEEN: AtomicBool = AtomicBool::new(false);
+    static SHUTDOWN_COMPLETE_SEEN: AtomicBool = AtomicBool::new(false);
+    static CONTENTION_SNAPSHOT_SKIP_SEEN: AtomicBool = AtomicBool::new(false);
+    static CONTENTION_COMPLETE_SEEN: AtomicBool = AtomicBool::new(false);
+    extern "C" fn slow_on_final_stop_lines(
+        _level: i32,
+        _target: *const c_char,
+        msg: *const c_char,
+    ) {
+        // SAFETY: the logging callback owns a valid C string for this call.
+        let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+        let flag = if msg.contains("resolver cache snapshot failed") {
+            &SNAPSHOT_FAILURE_SEEN
+        } else if msg == "resolver shutdown complete" {
+            &SHUTDOWN_COMPLETE_SEEN
+        } else if msg.contains("shutdown snapshot skipped") {
+            &CONTENTION_SNAPSHOT_SKIP_SEEN
+        } else if msg.contains("resolver shutdown complete (init-contention finalizer)") {
+            &CONTENTION_COMPLETE_SEEN
+        } else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    }
+
+    struct ClearCachePath;
+    impl Drop for ClearCachePath {
+        fn drop(&mut self) {
+            unsafe { dns_set_cache_path(std::ptr::null()) };
+        }
+    }
+
+    /// The Agent exits as soon as a stop returns `1`. By then the stop's own
+    /// report has reached the host, and so has the report of the stop it
+    /// joined.
+    #[test]
+    fn shutdown_returns_after_its_snapshot_failure_reached_the_host() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        let temp = tempfile::TempDir::new().unwrap();
+        let blocker = temp.path().join("not-a-directory");
+        std::fs::write(&blocker, b"").unwrap();
+        let _clear_path = ClearCachePath;
+        use_test_cache_path(&blocker.join("cache.bin"));
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        SNAPSHOT_FAILURE_SEEN.store(false, Ordering::SeqCst);
+        SHUTDOWN_COMPLETE_SEEN.store(false, Ordering::SeqCst);
+        let _callback = log_hooks::install_test_log_callback(slow_on_final_stop_lines);
+
+        assert_eq!(dns_shutdown_with_timeout(0, 5_000), 1);
+        assert!(
+            SNAPSHOT_FAILURE_SEEN.load(Ordering::SeqCst),
+            "`resolver cache snapshot failed` had not reached the host when the stop returned"
+        );
+        assert!(
+            SHUTDOWN_COMPLETE_SEEN.load(Ordering::SeqCst),
+            "`resolver shutdown complete` had not reached the host when the stop returned"
+        );
+
+        // A second stop joins the drain the first one owns and returns `1`
+        // only after the owner's report reached the host.
+        assert_eq!(dns_init(0), 1);
+        SNAPSHOT_FAILURE_SEEN.store(false, Ordering::SeqCst);
+        SHUTDOWN_COMPLETE_SEEN.store(false, Ordering::SeqCst);
+        let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_SHUTDOWN_REQUESTED_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
+        let owner = std::thread::spawn(|| dns_shutdown_with_timeout(0, 5_000));
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the owning stop must claim the drain");
+        let joiner = std::thread::spawn(|| {
+            let rc = dns_shutdown_with_timeout(1, 5_000);
+            (
+                rc,
+                SNAPSHOT_FAILURE_SEEN.load(Ordering::SeqCst),
+                SHUTDOWN_COMPLETE_SEEN.load(Ordering::SeqCst),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = resume_tx.send(());
+        assert_eq!(owner.join().unwrap(), 1);
+        let (joined_rc, failure_seen, complete_seen) = joiner.join().unwrap();
+        assert_eq!(joined_rc, 1);
+        assert!(
+            failure_seen,
+            "the owner's snapshot failure had not reached the host when the joined stop returned"
+        );
+        assert!(
+            complete_seen,
+            "the owner's completion line had not reached the host when the joined stop returned"
+        );
+    }
+
+    /// Lines a finalizer logs after the stop returned `0` reach the host
+    /// before `dns_wait_until_stopped` reports `Stopped`.
+    #[test]
+    fn wait_until_stopped_returns_after_the_finalizer_lines_reached_the_host() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        CONTENTION_SNAPSHOT_SKIP_SEEN.store(false, Ordering::SeqCst);
+        CONTENTION_COMPLETE_SEEN.store(false, Ordering::SeqCst);
+        let _callback = log_hooks::install_test_log_callback(slow_on_final_stop_lines);
+
+        set_init_restore_delay_ms(400);
+        let port = pick_test_port();
+        let init_thread = std::thread::spawn(move || dns_init(port));
+        let wait_start = Instant::now();
+        while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(dns_lifecycle_state(), 1);
+        assert_eq!(dns_shutdown_with_timeout(0, 80), 0);
+
+        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert!(
+            CONTENTION_SNAPSHOT_SKIP_SEEN.load(Ordering::SeqCst),
+            "the finalizer's snapshot warning had not reached the host"
+        );
+        assert!(
+            CONTENTION_COMPLETE_SEEN.load(Ordering::SeqCst),
+            "the finalizer's completion line had not reached the host"
+        );
+        assert_eq!(init_thread.join().unwrap(), 0);
+    }
+
+    fn conn_generations(state: &ModuleState) -> Vec<u64> {
+        state
+            .pool
+            .all()
+            .iter()
+            .flat_map(|p| p.conns.iter().map(|c| c.generation()))
+            .collect()
+    }
+
+    /// The App's Flush Cache rebuilds the upstreams of the session it flushed,
+    /// so the Agent no longer pairs it with `dns_notify_network_change`.
+    #[test]
+    fn dns_flush_cache_rebuilds_provider_conns() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let state = get_state().expect("state initialized");
+        let before = conn_generations(&state);
+        assert!(!before.is_empty(), "provider pool should have connections");
+
+        dns_flush_cache();
+
+        let after = conn_generations(&state);
+        assert_eq!(after.len(), before.len());
+        assert!(
+            after.iter().zip(before.iter()).all(|(a, b)| a > b),
+            "a cache flush must rebuild every provider connection"
+        );
+    }
+
+    /// A flush captured by generation 1 that a restart overtakes after the
+    /// cache clear must stop there: generation 1 is cleared, and generation 2
+    /// keeps its cache and its provider connections.
+    #[test]
+    fn flush_overtaken_by_a_restart_acts_on_one_generation_only() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let gen1 = dns_current_session_generation();
+        let gen1_state = get_state().expect("generation 1 state");
+        let (gen1_key, gen1_entry) = positive_entry("flushed.example");
+        let cache = gen1_state.cache.clone();
+        let inserted = gen1_key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, gen1_entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+
+        let (paused_tx, paused_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_FLUSH_BEFORE_REBUILD_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((paused_tx, resume_rx));
+        let flush = std::thread::spawn(|| dns_flush_cache());
+        paused_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the flush must pause before its rebuild");
+
+        let cache = gen1_state.cache.clone();
+        assert!(
+            process_block_on(async move { cache.get(&gen1_key).await })
+                .unwrap()
+                .is_none(),
+            "the flush must clear generation {gen1}'s cache"
+        );
+
+        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        let gen2_state = get_state().expect("generation 2 state");
+        let (gen2_key, gen2_entry) = positive_entry("kept.example");
+        let cache = gen2_state.cache.clone();
+        let inserted = gen2_key.clone();
+        process_block_on(async move {
+            cache.insert(inserted, gen2_entry, 120).await;
+            cache.flush_pending().await;
+        })
+        .unwrap();
+        let epoch_before = gen2_state.cache.capture_epoch();
+        let conns_before = conn_generations(&gen2_state);
+
+        let _ = resume_tx.send(());
+        flush.join().unwrap();
+
+        assert_eq!(
+            gen2_state.cache.capture_epoch(),
+            epoch_before,
+            "a flush captured by generation {gen1} cleared generation {gen2}'s cache"
+        );
+        let cache = gen2_state.cache.clone();
+        assert!(
+            process_block_on(async move { cache.get(&gen2_key).await })
+                .unwrap()
+                .is_some(),
+            "generation {gen2}'s cached answer was evicted"
+        );
+        assert_eq!(
+            conn_generations(&gen2_state),
+            conns_before,
+            "a flush captured by generation {gen1} rebuilt generation {gen2}'s providers"
+        );
+        assert_eq!(dns_current_session_generation(), gen2);
+    }
+
+    /// A `dns_notify_network_change` admitted by generation 1 that stalls
+    /// before taking `LIFECYCLE_LOCK` must not clear generation 2's cache or
+    /// rebuild its providers once it resumes.
+    #[test]
+    fn retired_network_change_never_touches_the_restarted_session() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        providers::set_skip_init_warmup_for_test(true);
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let gen1 = dns_current_session_generation();
+        assert!(gen1 > 0);
+
+        let (paused_tx, paused_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((paused_tx, resume_rx));
+        let network_change = std::thread::spawn(|| dns_notify_network_change());
+        paused_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("generation 1's network change must pause before LIFECYCLE_LOCK");
+
+        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let gen2 = dns_current_session_generation();
+        assert!(gen2 > gen1);
+        let state = get_state().expect("generation 2 state");
+        let key = crate::cache::CacheKey::from("kept.example", RecordType::A);
+        let mut entry =
+            crate::cache::CachedEntry::scaffold(hickory_proto::op::Message::query(), "Test".into());
+        entry.expires_at = Instant::now() + Duration::from_secs(300);
+        let cache = state.cache.clone();
+        let inserted_key = key.clone();
+        process_block_on(async move { cache.inner_insert_raw(inserted_key, entry).await }).unwrap();
+        let epoch_before = state.cache.capture_epoch();
+        let conn_generations = |state: &ModuleState| -> Vec<u64> {
+            state
+                .pool
+                .all()
+                .iter()
+                .flat_map(|p| p.conns.iter().map(|c| c.generation()))
+                .collect()
+        };
+        let conns_before = conn_generations(&state);
+
+        let _ = resume_tx.send(());
+        network_change.join().unwrap();
+
+        assert_eq!(
+            state.cache.capture_epoch(),
+            epoch_before,
+            "a network change admitted by generation {gen1} cleared generation {gen2}'s cache"
+        );
+        let cache = state.cache.clone();
+        let still_cached = process_block_on(async move {
+            cache.flush_pending().await;
+            cache.iter().any(|(k, _)| *k == key)
+        })
+        .unwrap();
+        assert!(
+            still_cached,
+            "generation {gen2}'s cached answer was evicted"
+        );
+        assert_eq!(
+            conn_generations(&state),
+            conns_before,
+            "a network change admitted by generation {gen1} rebuilt generation {gen2}'s providers"
+        );
+        assert_eq!(dns_current_session_generation(), gen2);
+    }
+
+    static STALLING_ALREADY_INITIALIZED_ENTERED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn stall_on_already_initialized(
+        _level: i32,
+        _target: *const c_char,
+        msg: *const c_char,
+    ) {
+        // SAFETY: the logging callback owns a valid C string for this call.
+        let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+        if msg.contains("already initialized") {
+            STALLING_ALREADY_INITIALIZED_ENTERED.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// `dns_init` on a serving resolver logs its idempotent answer. If that
+    /// log ran while holding `LIFECYCLE_STATE`, a slow host would hold every
+    /// stop and every `dns_wait_until_stopped` past its deadline.
+    #[test]
+    fn idempotent_init_log_never_holds_a_stop_past_its_deadline() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        STALLING_ALREADY_INITIALIZED_ENTERED.store(false, Ordering::SeqCst);
+        let _callback = log_hooks::install_test_log_callback(stall_on_already_initialized);
+
+        let second_init = std::thread::spawn(|| dns_init(0));
+        let wait_started = Instant::now();
+        while !STALLING_ALREADY_INITIALIZED_ENTERED.load(Ordering::SeqCst) {
+            assert!(wait_started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let started = Instant::now();
+        let waited = dns_wait_until_stopped(100);
+        let wait_elapsed = started.elapsed();
+        assert_eq!(waited, 0, "the resolver is still serving");
+        assert!(
+            wait_elapsed < Duration::from_millis(300),
+            "dns_wait_until_stopped(100) returned after {wait_elapsed:?}"
+        );
+        let started = Instant::now();
+        let rc = dns_shutdown_with_timeout(1, 300);
+        let stop_elapsed = started.elapsed();
+        assert!(
+            stop_elapsed < Duration::from_millis(500),
+            "dns_shutdown_with_timeout(1, 300) returned after {stop_elapsed:?}"
+        );
+        assert_eq!(second_init.join().unwrap(), 1);
+        if rc == 0 {
+            assert_eq!(dns_wait_until_stopped(5_000), 1);
+        }
+    }
+
+    /// Host log callback that stalls on the scheduler's not-started error and
+    /// signals once it has entered.
+    static STALLING_SCHEDULER_ERROR_ENTERED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn stall_on_scheduler_error(
+        _level: i32,
+        _target: *const c_char,
+        msg: *const c_char,
+    ) {
+        // SAFETY: the logging callback owns a valid C string for this call.
+        let msg = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
+        if msg.contains("periodic refresh is off") {
+            STALLING_SCHEDULER_ERROR_ENTERED.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    /// `dns_start_blocklist_scheduler_for_session` logs its failure. Logging
+    /// while it holds the scheduler slot would hold a stop, which takes the
+    /// same slot, past its deadline.
+    #[test]
+    fn scheduler_start_failure_log_never_holds_a_stop_past_its_deadline() {
+        let _g = ffi_lock();
+        let _reset = TestHookResetGuard;
+        assert_eq!(dns_shutdown(1), 1);
+        blocklist_scheduler::stop();
+        assert_eq!(dns_init(0), 1);
+        let _shutdown = InitGuard;
+        let gen = dns_current_session_generation();
+        STALLING_SCHEDULER_ERROR_ENTERED.store(false, Ordering::SeqCst);
+        let _callback = log_hooks::install_test_log_callback(stall_on_scheduler_error);
+
+        let start = std::thread::spawn(move || dns_start_blocklist_scheduler_for_session(gen));
+        let wait_started = Instant::now();
+        while !STALLING_SCHEDULER_ERROR_ENTERED.load(Ordering::SeqCst) {
+            assert!(wait_started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let started = Instant::now();
+        let rc = dns_shutdown_with_timeout(1, 300);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "dns_shutdown_with_timeout(1, 300) returned after {elapsed:?}"
+        );
+        assert_eq!(
+            start.join().unwrap(),
+            0,
+            "the scheduler was never configured"
+        );
+        if rc == 0 {
+            assert_eq!(dns_wait_until_stopped(5_000), 1);
+        }
     }
 }
 

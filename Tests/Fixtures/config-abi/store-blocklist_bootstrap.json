@@ -1,0 +1,500 @@
+{
+  "comment": [
+    "Agent launch, decision 4: the blocklist fragment of state.json and the adoption of the legacy blocklist_settings.json, here named legacy-projection.json.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "blocklist_bootstrap",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "an absent fragment gets the defaults and an orphan legacy file goes",
+      "note": "Decision 4: a document without blocklist ignores the legacy file and writes the default profile. The legacy file is removed once state.json holds it (Q5).",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":4,\"isEnabled\":false}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 5
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 5,\n  \"isEnabled\" : false,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a missing state.json gets a document holding only the defaults",
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": false,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "a malformed fragment adopts a valid legacy file",
+      "note": "Decision 4: the strict BlocklistSettings grammar, nxdomain to null in every category, db_base_path never persisted, last_updated kept.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":2,\"blocklist\":{\"enabled\":\"yes\"}}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"NXDOMAIN\",\"enabled\":false},{\"name\":\"misc name\",\"identifier\":\"misc\",\"level\":\"multi\",\"action\":\"localhost\",\"enabled\":true}],\"last_updated\":786000000.25}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "legacy_projection",
+        "legacy_removed": true,
+        "extracted_revision": 3
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : false,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      },\n      {\n        \"action\" : \"localhost\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"multi\",\n        \"name\" : \"misc name\"\n      }\n    ],\n    \"enabled\" : false,\n    \"last_updated\" : 786000000.25\n  },\n  \"configRevision\" : 3,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a malformed fragment with a legacy file missing db_base_path gets the defaults",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":true,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a malformed fragment with a legacy category missing action gets the defaults",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"n\",\"identifier\":\"i\",\"level\":\"l\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a malformed fragment with a 129-category legacy file gets the defaults",
+      "note": "Decision 4 ceilings: a legacy file above 128 categories is not adopted (Q7).",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "legacy-projection.json": {
+          "repeat": {
+            "prefix": "{\"enabled\":true,\"db_base_path\":\"/b\",\"categories\":[",
+            "item": "{\"name\":\"c name\",\"identifier\":\"c\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}",
+            "count": 129,
+            "suffix": "]}"
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a malformed fragment with a legacy file above 1 MiB gets the defaults",
+      "note": "Decision 4 ceilings: a legacy file above 1,048,576 bytes is not adopted (Q7).",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "legacy-projection.json": {
+          "generate": {
+            "prefix": "{\"enabled\":true,\"db_base_path\":\"/b\",\"categories\":[]",
+            "fill": " ",
+            "suffix": "}",
+            "total_bytes": 1048577
+          }
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a malformed fragment without a legacy file gets the defaults",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":6,\"blocklist\":{\"enabled\":true}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": false,
+        "extracted_revision": 7
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 7,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "an nxdomain action is migrated in place, every other member kept",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":7,\"blocklist\":{\"enabled\":true,\"futurePolicy\":17,\"categories\":[{\"name\":\"ads name\",\"identifier\":\"ads\",\"level\":\"multi\",\"action\":\"nxdomain\",\"enabled\":false,\"extra\":1}],\"last_updated\":1e2}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "fragment",
+        "legacy_removed": false,
+        "extracted_revision": 8
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : false,\n        \"extra\" : 1,\n        \"identifier\" : \"ads\",\n        \"level\" : \"multi\",\n        \"name\" : \"ads name\"\n      }\n    ],\n    \"enabled\" : true,\n    \"futurePolicy\" : 17,\n    \"last_updated\" : 1e2\n  },\n  \"configRevision\" : 8,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        }
+      }
+    },
+    {
+      "name": "a fragment that needs no change is not rewritten and the legacy file goes",
+      "note": "Q5: the legacy file is removed once state.json holds a usable fragment, even one already there.",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":7,\"isEnabled\":true,\"blocklist\":{\"enabled\":true,\"futurePolicy\":17,\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "unchanged",
+        "source": "fragment",
+        "legacy_removed": true,
+        "extracted_revision": 7
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "legacy-projection.json": null
+      }
+    },
+    {
+      "name": "a last_updated beyond f64 is never replaced",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":3,\"isEnabled\":true,\"blocklist\":{\"enabled\":true,\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}],\"last_updated\":1e310}}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "unchanged",
+        "source": "fragment",
+        "legacy_removed": false,
+        "extracted_revision": 3
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "schema 2 leaves both files",
+      "files": {
+        "state.json": {
+          "text": "{\"schemaVersion\":2,\"blocklist\":7}"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "refused_incompatible",
+        "source": null,
+        "legacy_removed": false
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "legacy-projection.json": "unchanged"
+      }
+    },
+    {
+      "name": "a fragment above 128 categories leaves both files",
+      "note": "Q6: a fragment above its limits is a refusal, never malformed, so the legacy file is not adopted over it.",
+      "files": {
+        "state.json": {
+          "repeat": {
+            "prefix": "{\"blocklist\":{\"enabled\":true,\"categories\":[",
+            "item": "{\"name\":\"c name\",\"identifier\":\"c\",\"level\":\"multi\",\"action\":\"null\",\"enabled\":true}",
+            "count": 129,
+            "suffix": "]}}"
+          }
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "blocklist_too_large",
+        "source": "fragment",
+        "legacy_removed": false
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "legacy-projection.json": "unchanged"
+      }
+    },
+    {
+      "name": "an unparseable state.json leaves both files",
+      "files": {
+        "state.json": {
+          "text": "{"
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "invalid_state",
+        "source": null,
+        "legacy_removed": false,
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "legacy-projection.json": "unchanged"
+      }
+    },
+    {
+      "name": "a state.json above 16 MiB leaves both files",
+      "files": {
+        "state.json": {
+          "generate": {
+            "prefix": "{\"a\":\"",
+            "fill": "x",
+            "suffix": "\"}",
+            "total_bytes": 16777217
+          }
+        },
+        "legacy-projection.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "file_too_large",
+        "source": null,
+        "legacy_removed": false,
+        "reason": "*"
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged",
+        "legacy-projection.json": "unchanged"
+      }
+    },
+    {
+      "name": "a directory at the legacy path is never removed",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "legacy-projection.json": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": false,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "legacy-projection.json": {
+          "directory": true
+        }
+      }
+    },
+    {
+      "name": "a symlink at the legacy path is removed and its target never read",
+      "files": {
+        "state.json": {
+          "text": "{\"blocklist\":[]}"
+        },
+        "elsewhere.json": {
+          "text": "{\"enabled\":false,\"db_base_path\":\"/legacy/blocklists\",\"categories\":[{\"name\":\"Malware & Security Pro\",\"identifier\":\"malware_security\",\"level\":\"tif.medium\",\"action\":\"null\",\"enabled\":true}]}"
+        },
+        "legacy-projection.json": {
+          "symlink": "@DIR@/elsewhere.json"
+        }
+      },
+      "meta": {
+        "op": "blocklist_bootstrap",
+        "state_path": "@DIR@/state.json",
+        "legacy_projection_path": "@DIR@/legacy-projection.json",
+        "timestamp": 800000000.25
+      },
+      "baseline": {
+        "status": "written",
+        "source": "defaults",
+        "legacy_removed": true,
+        "extracted_revision": 1
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "text": "{\n  \"blocklist\" : {\n    \"categories\" : [\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"ads_tracking\",\n        \"level\" : \"multi\",\n        \"name\" : \"Ads & Tracking Normal\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"malware_security\",\n        \"level\" : \"tif.medium\",\n        \"name\" : \"Malware & Security Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"adult\",\n        \"level\" : \"nsfw\",\n        \"name\" : \"Adult Content\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"gambling\",\n        \"level\" : \"gambling\",\n        \"name\" : \"Gambling Pro\"\n      },\n      {\n        \"action\" : \"null\",\n        \"enabled\" : true,\n        \"identifier\" : \"misc\",\n        \"level\" : \"popupads\",\n        \"name\" : \"Miscellaneous Light\"\n      }\n    ],\n    \"enabled\" : true\n  },\n  \"configRevision\" : 1,\n  \"schemaVersion\" : 1,\n  \"timestamp\" : @TIMESTAMP@\n}"
+        },
+        "elsewhere.json": "unchanged",
+        "legacy-projection.json": null
+      }
+    }
+  ]
+}

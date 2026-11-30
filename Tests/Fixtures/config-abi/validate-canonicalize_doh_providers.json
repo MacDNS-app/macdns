@@ -1,0 +1,150 @@
+{
+  "comment": [
+    "Swift: DoHProviderID.canonicalized(_:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "canonicalize_doh_providers",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "empty falls back to defaults",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": []
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      }
+    },
+    {
+      "name": "one",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "google"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "google"
+        ]
+      }
+    },
+    {
+      "name": "canonical order",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "quad9",
+          "cloudflare"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "quad9"
+        ]
+      }
+    },
+    {
+      "name": "case sensitive",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "Google"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      }
+    },
+    {
+      "name": "unknown only",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "unknown"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      }
+    },
+    {
+      "name": "duplicates collapse",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "google",
+          "google"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "google"
+        ]
+      }
+    },
+    {
+      "name": "unknown dropped",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "google",
+          "bogus"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "google"
+        ]
+      }
+    },
+    {
+      "name": "empty string",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          ""
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      }
+    },
+    {
+      "name": "all",
+      "meta": {
+        "op": "canonicalize_doh_providers",
+        "providers": [
+          "quad9",
+          "google",
+          "cloudflare"
+        ]
+      },
+      "baseline": {
+        "providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ]
+      }
+    }
+  ]
+}

@@ -7,11 +7,11 @@ use crate::provider_transport::{
 };
 use crate::provider_transport_trace::lookup_span;
 use crate::providers::{ns_cfg, opts};
+use crate::runtime::SessionRuntimeProvider;
 use bytes::Bytes;
 use hickory_proto::op::{Message, OpCode, Query};
 use hickory_proto::rr::rdata::{A, NS};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::{NameServerPool, PoolContext, TlsConfig};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use std::ffi::{c_char, CStr};
@@ -165,7 +165,7 @@ impl Peer {
                 config: self.client.clone(),
             },
         ));
-        let pool = NameServerPool::from_config([cfg], cx, TokioRuntimeProvider::default());
+        let pool = NameServerPool::from_config([cfg], cx, SessionRuntimeProvider::new());
         ProviderUpstream::new(pool, cache_size, intermediates, true)
     }
 

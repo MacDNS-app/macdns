@@ -54,6 +54,8 @@ case "$task" in
     staple) require_done notarize ;;
     sparkle-sign) require_done staple ;;
     release-build) require_done sparkle-sign ;;
+    build-resolver-debug) sleep 0.1 ;;
+    test-swift) require_done build-resolver-debug ;;
 esac
 test "${FAIL_TASK:-}" != "$task" || {
     echo "Injected failure: $task" >&2
@@ -64,12 +66,14 @@ printf '%s done\n' "$task" >> "$TEST_DIR/events"
 SH
 
 {
-    echo '.PHONY: release-build assemble-app-bundle prepare build_resolver build_swift build_extension build_content_filter verify_build verify_swift_build check-release-build-sequence dmg notarize staple sparkle-sign'
+    echo '.PHONY: release-build assemble-app-bundle test-swift prepare build_resolver build_swift build_extension build_content_filter verify_build verify_swift_build check-release-build-sequence dmg notarize staple sparkle-sign build-resolver-debug'
     extract_rule "$repo/Makefile" release-build
     printf '\t@sh "$(TEST_DIR)/../worker.sh" release-build\n'
     extract_rule "$repo/Sources/MacDNS/Makefile" assemble-app-bundle
     printf '\t@sh "$(TEST_DIR)/../worker.sh" assemble-app-bundle\n'
-    for task in prepare build_resolver build_swift build_extension build_content_filter verify_build verify_swift_build check-release-build-sequence dmg notarize staple sparkle-sign; do
+    extract_rule "$repo/Makefile" test-swift
+    printf '\t@sh "$(TEST_DIR)/../worker.sh" test-swift\n'
+    for task in prepare build_resolver build_swift build_extension build_content_filter verify_build verify_swift_build check-release-build-sequence dmg notarize staple sparkle-sign build-resolver-debug; do
         printf '%s:\n\t@sh "$(TEST_DIR)/../worker.sh" %s\n' "$task" "$task"
     done
 } > "$work/Makefile"
@@ -104,3 +108,5 @@ run_case release release-build '' ''
 run_case sequence-failure release-build check-release-build-sequence 'dmg notarize staple sparkle-sign release-build'
 run_case dmg-failure release-build dmg 'notarize staple sparkle-sign release-build'
 run_case notarize-failure release-build notarize 'staple sparkle-sign release-build'
+run_case swift-test test-swift '' ''
+run_case swift-test-failure test-swift build-resolver-debug 'test-swift'

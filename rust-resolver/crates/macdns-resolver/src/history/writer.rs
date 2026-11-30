@@ -19,6 +19,22 @@ const WRITE_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const OPEN_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
+#[cfg(any(test, feature = "test-hooks"))]
+static TEST_FLUSH_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+static TEST_FAILED_COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) fn set_flush_delay_ms(ms: u64) {
+    TEST_FLUSH_DELAY_MS.store(ms, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(super) fn failed_commit_count() -> u64 {
+    TEST_FAILED_COMMITS.load(Ordering::Acquire)
+}
+
 pub(super) enum Inbound {
     Event(LookupEvent),
     /// Nudges a writer blocked on the event queue to read its controls.
@@ -268,6 +284,13 @@ impl Writer {
 
     /// Commits everything queued before the flush request was sent.
     fn flush(&mut self) -> bool {
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            let delay_ms = TEST_FLUSH_DELAY_MS.load(Ordering::Acquire);
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+        }
         while let Ok(inbound) = self.events.try_recv() {
             if let Inbound::Event(event) = inbound {
                 self.push(event);
@@ -294,6 +317,8 @@ impl Writer {
         match store.insert_batch(&batch) {
             Ok(()) => true,
             Err(e) => {
+                #[cfg(test)]
+                TEST_FAILED_COMMITS.fetch_add(1, Ordering::AcqRel);
                 self.shared.note_dropped(batch.len() as u64);
                 self.on_write_error(&e);
                 false

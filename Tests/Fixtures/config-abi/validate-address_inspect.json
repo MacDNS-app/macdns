@@ -1,0 +1,556 @@
+{
+  "comment": [
+    "Swift: DNSResolverAddressParser.isIPAddress, unusableForwardTargetKind, isUsableForwardTarget.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "address_inspect",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "conformance 0.0.0.0",
+      "meta": {
+        "op": "address_inspect",
+        "value": "0.0.0.0"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "unspecified",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance 255.255.255.255",
+      "meta": {
+        "op": "address_inspect",
+        "value": "255.255.255.255"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "broadcast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance 224.0.0.251",
+      "meta": {
+        "op": "address_inspect",
+        "value": "224.0.0.251"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance 239.255.255.250",
+      "meta": {
+        "op": "address_inspect",
+        "value": "239.255.255.250"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance ::",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "unspecified",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance ff02::fb",
+      "meta": {
+        "op": "address_inspect",
+        "value": "ff02::fb"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "conformance 127.0.0.1",
+      "meta": {
+        "op": "address_inspect",
+        "value": "127.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "conformance ::1",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "conformance 10.0.0.1",
+      "meta": {
+        "op": "address_inspect",
+        "value": "10.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "conformance 192.168.1.1",
+      "meta": {
+        "op": "address_inspect",
+        "value": "192.168.1.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "conformance 2001:db8::53",
+      "meta": {
+        "op": "address_inspect",
+        "value": "2001:db8::53"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "conformance not-an-ip",
+      "meta": {
+        "op": "address_inspect",
+        "value": "not-an-ip"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "empty",
+      "meta": {
+        "op": "address_inspect",
+        "value": ""
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "bsd short form",
+      "meta": {
+        "op": "address_inspect",
+        "value": "120.0.2"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "five octets",
+      "meta": {
+        "op": "address_inspect",
+        "value": "1.2.3.4.5"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "leading zero octet",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "01.2.3.4"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "octet over 255",
+      "meta": {
+        "op": "address_inspect",
+        "value": "256.1.1.1"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "leading space",
+      "meta": {
+        "op": "address_inspect",
+        "value": " 1.1.1.1"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "trailing space",
+      "meta": {
+        "op": "address_inspect",
+        "value": "1.1.1.1 "
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "ipv6 scope",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "fe80::1%en0"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "ipv6 link local",
+      "meta": {
+        "op": "address_inspect",
+        "value": "fe80::1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "ipv4 mapped",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::ffff:1.2.3.4"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "ipv4 mapped multicast",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::ffff:224.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "ipv6 multicast ff00::",
+      "meta": {
+        "op": "address_inspect",
+        "value": "ff00::"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "bracketed ipv6",
+      "meta": {
+        "op": "address_inspect",
+        "value": "[::1]"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "nul after ipv4",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "1.1.1.1\u0000x"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "first non-zero",
+      "meta": {
+        "op": "address_inspect",
+        "value": "0.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "multicast lower bound",
+      "meta": {
+        "op": "address_inspect",
+        "value": "224.0.0.0"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "multicast upper bound",
+      "meta": {
+        "op": "address_inspect",
+        "value": "239.255.255.255"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "class e",
+      "meta": {
+        "op": "address_inspect",
+        "value": "240.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "almost broadcast",
+      "meta": {
+        "op": "address_inspect",
+        "value": "255.255.255.254"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "full ipv6",
+      "meta": {
+        "op": "address_inspect",
+        "value": "1:2:3:4:5:6:7:8"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "too many ipv6 groups",
+      "meta": {
+        "op": "address_inspect",
+        "value": "1:2:3:4:5:6:7:8:9"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "ipv6 uppercase",
+      "meta": {
+        "op": "address_inspect",
+        "value": "2001:DB8::53"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      }
+    },
+    {
+      "name": "hex ipv4",
+      "meta": {
+        "op": "address_inspect",
+        "value": "0x7f.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "leading zero first octet 010.0.0.1",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "010.0.0.1"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "leading zero unspecified 00.0.0.0",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "00.0.0.0"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "unspecified",
+        "usable_forward_target": false
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "leading zero in an ipv4-mapped tail",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::ffff:01.2.3.4"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "empty ipv6 scope",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "fe80::1%"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "scoped multicast",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "ff02::fb%en0"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": "multicast",
+        "usable_forward_target": false
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    },
+    {
+      "name": "nul after ipv6",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "address_inspect",
+        "value": "::1\u0000"
+      },
+      "baseline": {
+        "is_ip_address": true,
+        "unusable_kind": null,
+        "usable_forward_target": true
+      },
+      "approved": {
+        "is_ip_address": false,
+        "unusable_kind": null,
+        "usable_forward_target": false
+      }
+    }
+  ]
+}

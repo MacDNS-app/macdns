@@ -73,11 +73,15 @@ has no one-time migration marker.
 Reintroducing `"nxdomain"` in an App category causes it to be rewritten at the next bootstrap.
 Custom addresses and `"localhost"` are preserved.
 
-Migration uses the existing `state.json` file lock, configuration revision increment, and transactional
-projection writer. `state.json` remains authoritative. The scheduler's `blocklist_settings.json` is
-regenerated from it. A later bootstrap does not increment the revision again once migration is
-complete, unless a category has been changed back to `"nxdomain"`. Blocklist databases and normal
-LMDB hot reload are unchanged.
+Migration runs in the agent's blocklist bootstrap under the `state.json` file lock and increments
+the configuration revision. `state.json` holds the only copy of the blocklist settings, and the
+scheduler reads them from it. A later bootstrap does not increment the revision again once
+migration is complete, unless a category has been changed back to `"nxdomain"`. Blocklist databases
+and normal LMDB hot reload are unchanged.
+
+Older builds kept a second copy in `blocklist_settings.json`. The current agent adopts that file at
+bootstrap only when the `blocklist` fragment of `state.json` is malformed, and removes it once
+`state.json` holds usable blocklist settings.
 
 The lower-level Rust runtime configuration still accepts an explicit `"nxdomain"` action. MacDNS
 App categories do not retain that action across agent bootstrap.
@@ -101,14 +105,26 @@ To keep filtering enabled, or recover after a downgrade that already failed:
 4. In that file, change only `blocklist.categories[].action` values equal to `"null"` back to
    `"nxdomain"`. Preserve custom addresses and `"localhost"`.
 5. Install and open the older build, then turn DNS on. Registering the older agent runs its
-   bootstrap, which regenerates `blocklist_settings.json` from `state.json` before services start.
+   bootstrap, which writes the `blocklist_settings.json` its scheduler reads from `state.json`
+   before services start.
 
 The agent uses launchd `KeepAlive`, so killing its process or closing the App is insufficient.
 Unregistering it prevents automatic restart during the edit. Do not open the newer build between
 editing and starting the older agent, because the newer agent normalizes the actions to `"null"`.
 
 Restoring a pre-upgrade `state.json` backup is also possible if one was saved manually. Editing or
-restoring only the derived `blocklist_settings.json` is insufficient.
+restoring only `blocklist_settings.json` is insufficient, because the older agent rewrites it from
+`state.json` at bootstrap and the current agent removes it.
+
+Local Records and forward zones have their own downgrade limit. From 2.8, names are validated
+by `macdns-config`, the same code in the App, the Agent and the resolver, and owners use UTS-46
+(Configuration validation in `docs/ARCHITECTURE.md`). A build before 2.8 refuses names that use a
+UTS-46-mapped spelling, such as `Ａ.example` or a leading U+212A KELVIN SIGN, and names that mix an
+A-label with Unicode text, such as `é.xn--4db`. Its save gate checks every enabled entry, so while
+such a name is in `state.json` every save is refused. Before downgrading below 2.8, delete those
+entries and add them again in their ASCII form or entirely in Unicode. Editing such a name in
+place does not work when the new text is Unicode-equivalent to the old one (for example the Kelvin
+sign replaced by an ASCII `K`), because the settings text field keeps the old text.
 
 ## References
 

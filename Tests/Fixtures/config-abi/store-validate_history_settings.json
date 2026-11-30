@@ -1,0 +1,164 @@
+{
+  "comment": [
+    "Swift: QueryHistorySettings(config:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "validate_history_settings",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "absent keys take the defaults",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{}"
+      },
+      "baseline": {
+        "error": null,
+        "settings": {
+          "enabled": true,
+          "popular_count": 0,
+          "popular_days": 7,
+          "retention_days": 30
+        }
+      }
+    },
+    {
+      "name": "allowed choices",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryEnabled\":false,\"queryHistoryRetentionDays\":90,\"popularPrefetchCount\":250,\"popularPrefetchDays\":30}"
+      },
+      "baseline": {
+        "error": null,
+        "settings": {
+          "enabled": false,
+          "popular_count": 250,
+          "popular_days": 30,
+          "retention_days": 90
+        }
+      }
+    },
+    {
+      "name": "retention not a choice",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryRetentionDays\":8}"
+      },
+      "baseline": {
+        "error": "queryHistoryRetentionDays 8 is not one of 7, 14, 30, 90",
+        "settings": null
+      }
+    },
+    {
+      "name": "popular count not a choice",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"popularPrefetchCount\":3}"
+      },
+      "baseline": {
+        "error": "popularPrefetchCount 3 is not one of 0, 100, 250, 500, 1000, 2000",
+        "settings": null
+      }
+    },
+    {
+      "name": "popular days not a choice",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"popularPrefetchDays\":2}"
+      },
+      "baseline": {
+        "error": "popularPrefetchDays 2 is not one of 1, 7, 14, 30",
+        "settings": null
+      }
+    },
+    {
+      "name": "popular days longer than retention",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryRetentionDays\":7,\"popularPrefetchDays\":14}"
+      },
+      "baseline": {
+        "error": "popularPrefetchDays 14 is longer than queryHistoryRetentionDays 7",
+        "settings": null
+      }
+    },
+    {
+      "name": "integer written as 30.0",
+      "note": "A number with a fraction or exponent is the wrong type, as CFNumberIsFloatType decides for Foundation.",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryRetentionDays\":30.0}"
+      },
+      "baseline": {
+        "error": "queryHistoryRetentionDays has the wrong type",
+        "settings": null
+      }
+    },
+    {
+      "name": "integer written as 3e1",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryRetentionDays\":3e1}"
+      },
+      "baseline": {
+        "error": "queryHistoryRetentionDays has the wrong type",
+        "settings": null
+      }
+    },
+    {
+      "name": "integer as a string",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryRetentionDays\":\"30\"}"
+      },
+      "baseline": {
+        "error": "queryHistoryRetentionDays has the wrong type",
+        "settings": null
+      }
+    },
+    {
+      "name": "enabled as 1",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"queryHistoryEnabled\":1}"
+      },
+      "baseline": {
+        "error": "queryHistoryEnabled has the wrong type",
+        "settings": null
+      }
+    },
+    {
+      "name": "count as true",
+      "meta": {
+        "op": "validate_history_settings"
+      },
+      "doc1": {
+        "text": "{\"popularPrefetchCount\":true}"
+      },
+      "baseline": {
+        "error": "popularPrefetchCount has the wrong type",
+        "settings": null
+      }
+    }
+  ]
+}

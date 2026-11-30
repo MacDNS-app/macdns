@@ -1,20 +1,20 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+use crate::runtime::{SessionResolver, SessionRuntimeProvider, SessionScope};
 use hickory_proto::op::ResponseCode;
 use hickory_proto::rr::{Name, RecordType};
 use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError, NoRecords};
-use hickory_resolver::TokioResolver;
 use std::net::IpAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::zones::validate_forward_target;
 
 pub struct ForwardResolver {
-    pub resolver: TokioResolver,
+    pub resolver: SessionResolver,
     pub servers: Vec<String>,
 }
 
@@ -26,22 +26,36 @@ impl ForwardResolver {
     /// nothing usable is left does this fail, which leaves the caller on its
     /// existing no-servers path (bypass) instead of a silent black hole.
     pub fn new(servers: &[String]) -> Result<Self, String> {
-        Self::build(servers, 53)
+        Self::build(servers, 53)?.into_resolver(None)
+    }
+
+    pub fn new_with_scope(servers: &[String], scope: Arc<SessionScope>) -> Result<Self, String> {
+        Self::build(servers, 53)?.into_resolver(Some(scope))
     }
 
     #[cfg(test)]
     pub(crate) fn for_local_test(port: u16) -> Self {
-        Self::build(&["127.0.0.1".into()], port).unwrap()
+        Self::build(&["127.0.0.1".into()], port)
+            .and_then(|targets| targets.into_resolver(None))
+            .unwrap()
     }
 
-    fn build(servers: &[String], port: u16) -> Result<Self, String> {
+    /// Validates the targets. The runtime is bound separately, so live
+    /// forwarding and the network-DNS probe share this one build path.
+    fn build(servers: &[String], port: u16) -> Result<ForwardTargets, String> {
         if servers.is_empty() {
             return Err("no forwarding servers".into());
         }
         let mut name_servers = Vec::with_capacity(servers.len());
         let mut usable = Vec::with_capacity(servers.len());
         for s in servers {
-            let ip = IpAddr::from_str(s).map_err(|e| format!("{}: {}", s, e))?;
+            // The servers come from the network. A link-local resolver that
+            // configd scoped (`fe80::1%en0`) does not parse, and must not take
+            // the other servers down with it.
+            let Ok(ip) = IpAddr::from_str(s) else {
+                log::warn!("forwarding: skipping {s}: not an IP address");
+                continue;
+            };
             if let Err(e) = validate_forward_target(ip) {
                 log::warn!("forwarding: skipping {}", e);
                 continue;
@@ -56,14 +70,31 @@ impl ForwardResolver {
         if name_servers.is_empty() {
             return Err("no usable forwarding servers".into());
         }
-        let cfg = ResolverConfig::from_parts(None, vec![], name_servers);
-        let resolver = TokioResolver::builder_with_config(cfg, TokioRuntimeProvider::default())
-            .with_options(build_forward_opts())
-            .build()
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
+        Ok(ForwardTargets {
+            config: ResolverConfig::from_parts(None, vec![], name_servers),
+            usable,
+        })
+    }
+}
+
+/// Forwarding targets that passed validation, not yet bound to a runtime.
+struct ForwardTargets {
+    config: ResolverConfig,
+    usable: Vec<String>,
+}
+
+impl ForwardTargets {
+    fn into_resolver(self, scope: Option<Arc<SessionScope>>) -> Result<ForwardResolver, String> {
+        let resolver = SessionResolver::builder_with_config(
+            self.config,
+            SessionRuntimeProvider::for_optional_scope(scope),
+        )
+        .with_options(build_forward_opts())
+        .build()
+        .map_err(|e| e.to_string())?;
+        Ok(ForwardResolver {
             resolver,
-            servers: usable,
+            servers: self.usable,
         })
     }
 }
@@ -73,6 +104,14 @@ impl ForwardResolver {
 /// that never settles.
 const NETWORK_DNS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
+static TEST_PROBE_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_test_probe_port(port: u16) {
+    TEST_PROBE_PORT.store(port, std::sync::atomic::Ordering::Release);
+}
+
 /// Proves that the network's own resolvers answer before captive detection
 /// moves public DNS onto them. Any NOERROR or NXDOMAIN reply counts, because
 /// both show a working resolver. Timeouts, SERVFAIL and REFUSED do not, so a
@@ -80,15 +119,50 @@ const NETWORK_DNS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// It uses the same transport and options as live forwarding and bypasses
 /// every resolver cache.
 pub async fn probe_network_dns(servers: &[String]) -> Result<(), String> {
-    probe_network_dns_at(servers, 53, NETWORK_DNS_PROBE_TIMEOUT).await
+    probe_network_dns_inner(servers, None).await
 }
 
+pub async fn probe_network_dns_with_scope(
+    servers: &[String],
+    scope: Arc<SessionScope>,
+) -> Result<(), String> {
+    probe_network_dns_inner(servers, Some(scope)).await
+}
+
+async fn probe_network_dns_inner(
+    servers: &[String],
+    scope: Option<Arc<SessionScope>>,
+) -> Result<(), String> {
+    #[cfg(test)]
+    let port = {
+        let p = TEST_PROBE_PORT.load(std::sync::atomic::Ordering::Acquire);
+        if p == 0 {
+            53
+        } else {
+            p
+        }
+    };
+    #[cfg(not(test))]
+    let port = 53;
+    probe_network_dns_at_with_scope(servers, port, NETWORK_DNS_PROBE_TIMEOUT, scope).await
+}
+
+#[cfg(test)]
 async fn probe_network_dns_at(
     servers: &[String],
     port: u16,
     bound: Duration,
 ) -> Result<(), String> {
-    let forward = ForwardResolver::build(servers, port)?;
+    probe_network_dns_at_with_scope(servers, port, bound, None).await
+}
+
+async fn probe_network_dns_at_with_scope(
+    servers: &[String],
+    port: u16,
+    bound: Duration,
+    scope: Option<Arc<SessionScope>>,
+) -> Result<(), String> {
+    let forward = ForwardResolver::build(servers, port)?.into_resolver(scope)?;
     let name = Name::from_str("apple.com.").map_err(|e| e.to_string())?;
     match tokio::time::timeout(bound, forward.resolver.lookup(name, RecordType::A)).await {
         Err(_) => Err("timeout".into()),
@@ -158,6 +232,19 @@ mod tests {
                 .expect("a usable server must still build a resolver");
 
         assert_eq!(resolver.servers, vec!["192.168.1.1".to_string()]);
+    }
+
+    #[test]
+    fn scoped_system_resolver_is_skipped_and_the_rest_still_serve() {
+        let resolver = ForwardResolver::new(&[
+            "fe80::1%en0".into(),
+            "192.168.1.1".into(),
+            "fe80::2%en0".into(),
+        ])
+        .expect("a scoped server must not fail the forwarder build");
+
+        assert_eq!(resolver.servers, vec!["192.168.1.1".to_string()]);
+        assert!(ForwardResolver::new(&["fe80::1%en0".into()]).is_err());
     }
 
     #[test]

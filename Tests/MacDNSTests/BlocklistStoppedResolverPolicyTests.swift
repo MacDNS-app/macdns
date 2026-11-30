@@ -93,7 +93,7 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
         XCTAssertEqual(resolver.configureCallCount, 1)
         XCTAssertEqual(resolver.reloads.callCount, 1, "LMDB hot reload still applies the selection")
         XCTAssertEqual(store.settings(), newSettings, "the new selection must not roll back")
-        XCTAssertEqual(try projectedSettings(store), newSettings)
+        XCTAssertEqual(try persistedSettings(store), newSettings)
     }
 
     func testCategoryChangeWithStoppedResolverPersistsWithoutRefresh() throws {
@@ -111,7 +111,7 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
 
         XCTAssertEqual(resolver.refreshes.callCount, 0)
         XCTAssertEqual(store.settings(), newSettings, "the new selection must not roll back")
-        XCTAssertEqual(try projectedSettings(store), newSettings)
+        XCTAssertEqual(try persistedSettings(store), newSettings)
     }
 
     // MARK: - Running resolver
@@ -155,7 +155,7 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
 
         XCTAssertEqual(resolver.refreshes.callCount, 1)
         XCTAssertEqual(store.settings(), newSettings, "the new selection must not roll back")
-        XCTAssertEqual(try projectedSettings(store), newSettings)
+        XCTAssertEqual(try persistedSettings(store), newSettings)
     }
 
     func testCategoryChangeKeepsSelectionWhenSelectedListsAreLoadedButStale() throws {
@@ -168,7 +168,7 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
 
         XCTAssertEqual(resolver.refreshes.callCount, 1)
         XCTAssertEqual(store.settings(), newSettings, "the new selection must not roll back")
-        XCTAssertEqual(try projectedSettings(store), newSettings)
+        XCTAssertEqual(try persistedSettings(store), newSettings)
     }
 
     /// "Update Now" is the user asking for fresh lists. An older copy still
@@ -283,12 +283,20 @@ final class BlocklistStoppedResolverPolicyTests: XCTestCase {
         )
     }
 
-    private func projectedSettings(
+    /// The settings `state.json` holds, read with this test's directory.
+    private func persistedSettings(
         _ store: StateFileBlocklistSettingsStore
     ) throws -> BlocklistSettings {
-        try JSONCoding.decoder.decode(
-            BlocklistSettings.self,
-            from: Data(contentsOf: URL(fileURLWithPath: store.projectionPath))
-        )
+        guard case .valid(let config) = StateFileLock.load(stateFile: URL(fileURLWithPath: store.stateFilePath)),
+            case .valid(let settings) = BlocklistSettingsTransactionPolicy.persisted(
+                in: config,
+                dbBasePath: blocklistsDirectory.path
+            )
+        else {
+            throw NSError(
+                domain: "BlocklistStoppedResolverPolicyTests", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "state.json holds no valid blocklist settings"])
+        }
+        return settings
     }
 }

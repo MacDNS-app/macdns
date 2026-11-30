@@ -1,0 +1,59 @@
+{
+  "description": "dns_config_validate_json protocol errors: payload_too_large. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "meta of exactly 1 MiB passes the size check",
+      "meta": {
+        "padded": {
+          "prefix": "{\"op\":\"no_such_op\",\"pad\":\"",
+          "fill": "a",
+          "suffix": "\"}",
+          "total_bytes": 1048576
+        }
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "unknown_op",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "meta of 1 MiB + 1 byte",
+      "meta": {
+        "padded": {
+          "prefix": "{\"op\":\"no_such_op\",\"pad\":\"",
+          "fill": "a",
+          "suffix": "\"}",
+          "total_bytes": 1048577
+        }
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "payload_too_large",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "size is checked before content",
+      "meta": {
+        "padded": {
+          "prefix": "\u0000ÿ",
+          "fill": "a",
+          "suffix": "",
+          "total_bytes": 1048577
+        }
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "payload_too_large",
+        "part": "meta"
+      }
+    }
+  ]
+}

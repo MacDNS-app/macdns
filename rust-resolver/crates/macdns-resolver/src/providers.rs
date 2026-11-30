@@ -5,11 +5,11 @@ use crate::config::DoHProviderId;
 use crate::provider_transport::{
     lookup_diagnostics, request_options, LookupResult, ProviderUpstream,
 };
+use crate::runtime::{SessionRuntimeProvider, SessionScope};
 use arc_swap::ArcSwap;
 use futures::stream::{FuturesUnordered, StreamExt};
 use hickory_proto::op::{DnsRequestOptions, Query};
 use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::{Name, RecordType};
 use hickory_resolver::{NameServerPool, PoolContext, TlsConfig};
@@ -238,6 +238,28 @@ impl FamilyGateSet {
     fn for_provider_ids(provider_ids: Vec<DoHProviderId>) -> Arc<Self> {
         let mut v4_targets = Vec::with_capacity(provider_ids.len() * 2);
         let mut v6_targets = Vec::with_capacity(provider_ids.len() * 2);
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(ov) = local_doh_override() {
+            for provider_id in provider_ids {
+                match ov.ip {
+                    IpAddr::V4(_) => v4_targets.push(FamilyGateEndpoint {
+                        provider_id,
+                        ip: ov.ip,
+                    }),
+                    IpAddr::V6(_) => v6_targets.push(FamilyGateEndpoint {
+                        provider_id,
+                        ip: ov.ip,
+                    }),
+                }
+            }
+            return Arc::new(Self {
+                v4_targets,
+                v6_targets,
+                v4_open_until_secs: AtomicU64::new(0),
+                v6_open_until_secs: AtomicU64::new(0),
+                inner: Mutex::new(FamilyGateInner::default()),
+            });
+        }
         for provider_id in provider_ids {
             let spec = provider_spec_for_id(provider_id);
             v4_targets.extend(
@@ -469,15 +491,28 @@ pub struct ProviderConn {
     /// Cancels the stuck-Warming watchdog armed for the current generation.
     /// Replaced on every arming and cancelled by every mutation of `inner`.
     warming_watchdog: Mutex<Option<CancellationToken>>,
+    /// Session scope owning this slot when built inside `dns_init`. `None` for
+    /// standalone unit-test pools built outside a resolver session.
+    session_scope: Option<Arc<SessionScope>>,
     pub latency: LatencyWindow,
 }
 
 impl ProviderConn {
+    #[cfg(test)]
     fn new(cfg: NameServerConfig, target_ip: IpAddr, family: AddressFamily) -> Arc<Self> {
+        Self::new_with_scope(cfg, target_ip, family, None)
+    }
+
+    fn new_with_scope(
+        cfg: NameServerConfig,
+        target_ip: IpAddr,
+        family: AddressFamily,
+        session_scope: Option<Arc<SessionScope>>,
+    ) -> Arc<Self> {
         // Startup panics on build failure because there is no previous
         // resolver to fall back to. Background rebuilds keep the previous one.
-        let (upstream, options, dnssec) =
-            try_build_resolver(cfg.clone()).expect("DoH provider build failed at init");
+        let (upstream, options, dnssec) = try_build_resolver(cfg.clone(), session_scope.clone())
+            .expect("DoH provider build failed at init");
         let inner = InnerState {
             gen: 0,
             state: ConnState::Warming,
@@ -498,6 +533,7 @@ impl ProviderConn {
             requests_served: AtomicU64::new(0),
             write_lock: Mutex::new(()),
             warming_watchdog: Mutex::new(None),
+            session_scope,
             latency: LatencyWindow::new(),
         })
     }
@@ -797,17 +833,33 @@ impl ProviderConn {
     /// swap run under `write_lock`, so `BuildFailed` always refers to the
     /// caller's own generation, never one another caller just rebuilt.
     pub(crate) fn rebuild_if(&self, expected: u64) -> RebuildOutcome {
+        self.rebuild_if_with_scope(expected, self.session_scope.clone())
+    }
+
+    fn rebuild_if_with_scope(
+        &self,
+        expected: u64,
+        scope: Option<Arc<SessionScope>>,
+    ) -> RebuildOutcome {
         let _guard = self.write_lock.lock().unwrap_or_else(|p| p.into_inner());
         let current = self.inner.load_full();
         if current.gen != expected {
             return RebuildOutcome::StaleGen;
         }
-        self.rebuild_locked(&current)
+        self.rebuild_locked_with_scope(&current, scope)
     }
 
     // Caller holds write_lock so validation and replacement share one transaction.
     fn rebuild_locked(&self, current: &Arc<InnerState>) -> RebuildOutcome {
-        let (upstream, options, dnssec) = match try_build_resolver(self.cfg.clone()) {
+        self.rebuild_locked_with_scope(current, self.session_scope.clone())
+    }
+
+    fn rebuild_locked_with_scope(
+        &self,
+        current: &Arc<InnerState>,
+        scope: Option<Arc<SessionScope>>,
+    ) -> RebuildOutcome {
+        let (upstream, options, dnssec) = match try_build_resolver(self.cfg.clone(), scope) {
             Ok(built) => built,
             Err(e) => {
                 self.store_build_failed_state_locked(current);
@@ -1456,7 +1508,7 @@ impl Provider {
     async fn replace_conn(&self, conn: &ProviderConn, idx: usize, current: &InnerState) -> bool {
         let prefix = provider_conn_log_prefix(self.name, idx, conn.target_ip());
         let (upstream, request_options, built_for_dnssec) =
-            match try_build_resolver(conn.cfg.clone()) {
+            match try_build_resolver(conn.cfg.clone(), conn.session_scope.clone()) {
                 Ok(built) => built,
                 Err(error) => {
                     log::warn!(
@@ -1551,6 +1603,30 @@ fn provider_conn_log_prefix(provider_name: &str, idx: usize, target_ip: IpAddr) 
     format!("provider[{provider_name}] conn[{idx}] ip[{target_ip}]")
 }
 
+#[cfg(test)]
+static SKIP_INIT_WARMUP_FOR_TEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn set_skip_init_warmup_for_test(skip: bool) {
+    SKIP_INIT_WARMUP_FOR_TEST.store(skip, Ordering::Release);
+}
+
+fn session_scope_can_spawn(
+    scope: &SessionScope,
+    generation: u64,
+    allow_initializing: bool,
+) -> bool {
+    if scope.is_closed() || scope.generation() != generation {
+        return false;
+    }
+    if allow_initializing {
+        crate::is_initializing_or_serving_session(generation)
+    } else {
+        crate::is_serving_session(generation)
+    }
+}
+
 /// Spawns the warm-up that promotes a slot from `Warming` to `Ready`, after
 /// the initial pool fill and after every rebuild. A random delay of up to
 /// `WARMUP_JITTER_MAX` keeps the conns to one upstream IP from handshaking at
@@ -1567,6 +1643,31 @@ fn spawn_warmup(
     idx: usize,
     family_gates: Arc<FamilyGateSet>,
 ) {
+    spawn_warmup_inner(conn, provider_id, provider_name, idx, family_gates, false);
+}
+
+fn spawn_warmup_inner(
+    conn: Arc<ProviderConn>,
+    provider_id: DoHProviderId,
+    provider_name: &'static str,
+    idx: usize,
+    family_gates: Arc<FamilyGateSet>,
+    allow_initializing: bool,
+) {
+    if let Some(scope) = conn.session_scope.clone() {
+        let generation = scope.generation();
+        spawn_warmup_on_scope(
+            conn,
+            provider_id,
+            provider_name,
+            idx,
+            family_gates,
+            generation,
+            scope,
+            allow_initializing,
+        );
+        return;
+    }
     // Armed before the spawn so the watchdog also covers a warm-up task that
     // never starts.
     arm_stuck_warming_watchdog(
@@ -1582,48 +1683,116 @@ fn spawn_warmup(
     let target_ip = conn.target_ip();
     let family = conn.family();
     let result = crate::runtime::spawn(async move {
-        // Pin the generation being warmed. If a rebuild lands first, the
-        // rebuilder warms the new generation and this result is dropped.
-        let snapshot = conn.snapshot();
-        let warmup_gen = snapshot.gen;
-        let jitter_us = rng().random_range(0u64..WARMUP_JITTER_MAX.as_micros() as u64);
-        tokio::time::sleep(Duration::from_micros(jitter_us)).await;
-        let start = Instant::now();
-        let res = conn.probe(idx, &snapshot, WARMUP_TIMEOUT).await;
-        if probe_indicates_alive(&res) {
-            // Warm-up latency stays out of the window: it includes the
-            // one-time TLS handshake, not steady-state query latency.
-            if conn.try_set_state_if_gen(warmup_gen, ConnState::Ready) {
-                family_gates.record_success_for_ip(provider_id, family, target_ip);
-                if warmup_gen > 0 || matches!(&res, Ok(Err(NetError::Busy))) {
-                    conn.log_probe_result(
-                        &provider_conn_log_prefix(provider_name, idx, target_ip),
-                        warmup_gen,
-                        "warmup",
-                        start.elapsed(),
-                        &res,
-                        true,
-                    );
-                }
-                conn.mark_used();
-            }
-        } else if conn.try_set_state_if_gen(warmup_gen, ConnState::Degraded) {
-            family_gates.record_failure_for_ip(provider_id, family, target_ip);
-            conn.log_probe_result(
-                &provider_conn_log_prefix(provider_name, idx, target_ip),
-                warmup_gen,
-                "warmup",
-                start.elapsed(),
-                &res,
-                false,
-            );
-        }
+        run_warmup_task(conn, provider_id, provider_name, idx, family_gates, None).await;
     });
     if let Err(e) = result {
         log::warn!(
             "{} warm-up spawn failed: {} — stuck-Warming rescue will retry",
             provider_conn_log_prefix(provider_name, idx, target_ip),
             e
+        );
+    }
+    let _ = family;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_warmup_on_scope(
+    conn: Arc<ProviderConn>,
+    provider_id: DoHProviderId,
+    provider_name: &'static str,
+    idx: usize,
+    family_gates: Arc<FamilyGateSet>,
+    generation: u64,
+    scope: Arc<SessionScope>,
+    allow_initializing: bool,
+) {
+    if !session_scope_can_spawn(&scope, generation, allow_initializing) {
+        return;
+    }
+    // Armed on the exact captured session scope; never falls back to global runtime.
+    arm_stuck_warming_watchdog_on_scope(
+        conn.clone(),
+        provider_id,
+        provider_name,
+        idx,
+        family_gates.clone(),
+        generation,
+        Arc::clone(&scope),
+        allow_initializing,
+    );
+    if !session_scope_can_spawn(&scope, generation, allow_initializing) {
+        conn.cancel_warming_watchdog();
+        return;
+    }
+    let scope_for_task = Arc::clone(&scope);
+    let conn_for_cancel = conn.clone();
+    if scope
+        .spawn(async move {
+            run_warmup_task(
+                conn,
+                provider_id,
+                provider_name,
+                idx,
+                family_gates,
+                Some((generation, scope_for_task, allow_initializing)),
+            )
+            .await;
+        })
+        .is_err()
+    {
+        conn_for_cancel.cancel_warming_watchdog();
+    }
+}
+
+async fn run_warmup_task(
+    conn: Arc<ProviderConn>,
+    provider_id: DoHProviderId,
+    provider_name: &'static str,
+    idx: usize,
+    family_gates: Arc<FamilyGateSet>,
+    session_guard: Option<(u64, Arc<SessionScope>, bool)>,
+) {
+    let target_ip = conn.target_ip();
+    let family = conn.family();
+    // Pin the generation being warmed. If a rebuild lands first, the
+    // rebuilder warms the new generation and this result is dropped.
+    let snapshot = conn.snapshot();
+    let warmup_gen = snapshot.gen;
+    let jitter_us = rng().random_range(0u64..WARMUP_JITTER_MAX.as_micros() as u64);
+    tokio::time::sleep(Duration::from_micros(jitter_us)).await;
+    if let Some((generation, ref scope, allow_initializing)) = session_guard {
+        if !session_scope_can_spawn(scope, generation, allow_initializing) {
+            return;
+        }
+    }
+    let start = Instant::now();
+    let res = conn.probe(idx, &snapshot, WARMUP_TIMEOUT).await;
+    if probe_indicates_alive(&res) {
+        // Warm-up latency stays out of the window: it includes the
+        // one-time TLS handshake, not steady-state query latency.
+        if conn.try_set_state_if_gen(warmup_gen, ConnState::Ready) {
+            family_gates.record_success_for_ip(provider_id, family, target_ip);
+            if warmup_gen > 0 || matches!(&res, Ok(Err(NetError::Busy))) {
+                conn.log_probe_result(
+                    &provider_conn_log_prefix(provider_name, idx, target_ip),
+                    warmup_gen,
+                    "warmup",
+                    start.elapsed(),
+                    &res,
+                    true,
+                );
+            }
+            conn.mark_used();
+        }
+    } else if conn.try_set_state_if_gen(warmup_gen, ConnState::Degraded) {
+        family_gates.record_failure_for_ip(provider_id, family, target_ip);
+        conn.log_probe_result(
+            &provider_conn_log_prefix(provider_name, idx, target_ip),
+            warmup_gen,
+            "warmup",
+            start.elapsed(),
+            &res,
+            false,
         );
     }
 }
@@ -1681,6 +1850,63 @@ fn arm_stuck_warming_watchdog(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn arm_stuck_warming_watchdog_on_scope(
+    conn: Arc<ProviderConn>,
+    provider_id: DoHProviderId,
+    provider_name: &'static str,
+    idx: usize,
+    family_gates: Arc<FamilyGateSet>,
+    generation: u64,
+    scope: Arc<SessionScope>,
+    allow_initializing: bool,
+) {
+    if !session_scope_can_spawn(&scope, generation, allow_initializing) {
+        return;
+    }
+    let snapshot = conn.snapshot();
+    if snapshot.state != ConnState::Warming {
+        return;
+    }
+    let armed_gen = snapshot.gen;
+    let token = conn.arm_warming_watchdog();
+    let watchdog_conn = conn.clone();
+    let scope_for_task = Arc::clone(&scope);
+    let spawned = scope
+        .spawn(async move {
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = tokio::time::sleep(STUCK_WARMING_THRESHOLD) => {}
+            }
+            if !session_scope_can_spawn(&scope_for_task, generation, false) {
+                return;
+            }
+            let current = watchdog_conn.snapshot();
+            if current.gen != armed_gen || current.state != ConnState::Warming {
+                return;
+            }
+            log::warn!(
+                "{} stuck in Warming for {:?}, rebuilding now",
+                provider_conn_log_prefix(provider_name, idx, watchdog_conn.target_ip()),
+                STUCK_WARMING_THRESHOLD
+            );
+            recover_stuck_warming_on_scope(
+                watchdog_conn,
+                armed_gen,
+                provider_id,
+                provider_name,
+                idx,
+                family_gates,
+                generation,
+                scope_for_task,
+            );
+        })
+        .is_ok();
+    if !spawned {
+        conn.cancel_warming_watchdog();
+    }
+}
+
 /// Rebuilds and rewarms a slot the watchdog found stuck, like the
 /// transport-error path. The fresh generation gets its own warm-up and
 /// watchdog.
@@ -1712,25 +1938,64 @@ fn recover_stuck_warming(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn recover_stuck_warming_on_scope(
+    conn: Arc<ProviderConn>,
+    armed_gen: u64,
+    provider_id: DoHProviderId,
+    provider_name: &'static str,
+    idx: usize,
+    family_gates: Arc<FamilyGateSet>,
+    generation: u64,
+    scope: Arc<SessionScope>,
+) {
+    if !session_scope_can_spawn(&scope, generation, false) {
+        return;
+    }
+    match conn.rebuild_if_with_scope(armed_gen, Some(Arc::clone(&scope))) {
+        RebuildOutcome::Rebuilt => {
+            if family_gates.is_allowed(conn.family()) {
+                spawn_warmup_on_scope(
+                    conn,
+                    provider_id,
+                    provider_name,
+                    idx,
+                    family_gates,
+                    generation,
+                    scope,
+                    false,
+                );
+            }
+        }
+        RebuildOutcome::BuildFailed(error) => {
+            family_gates.record_failure_for_ip(provider_id, conn.family(), conn.target_ip());
+            log::warn!(
+                "{} stuck-Warming rebuild failed, keeping previous resolver: {}",
+                provider_conn_log_prefix(provider_name, idx, conn.target_ip()),
+                error
+            );
+        }
+        RebuildOutcome::StaleGen => {
+            // A maintenance tick or transport error already rebuilt it.
+        }
+    }
+}
+
 /// Spawns a detached task on the runtime the caller already runs on, falling
-/// back to the resolver's global runtime for off-runtime callers (`dns_init`,
-/// FFI threads). Returns `false` when neither is available.
+/// back to the resolver's global runtime for off-runtime callers (standalone
+/// unit tests outside a bound session). Bound sessions always spawn directly
+/// on their captured `SessionScope`.
 fn spawn_detached<F>(future: F) -> bool
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn(future);
-            true
-        }
-        Err(_) => crate::runtime::spawn(future).is_ok(),
-    }
+    crate::runtime::spawn_on_current_or_global(future).is_ok()
 }
 
 pub struct ProviderPool {
     providers: Vec<Arc<Provider>>,
     family_gates: Arc<FamilyGateSet>,
+    session_scope: Option<Arc<SessionScope>>,
 }
 
 pub(crate) fn ns_cfg(ip: IpAddr, tls: &str, path: &str) -> NameServerConfig {
@@ -1800,16 +2065,219 @@ pub(crate) fn opts() -> ResolverOpts {
 /// that left the bit clear. A client that set CD reaches the provider with
 /// `CD=1` either way. DO is always set. Both travel with the resolver, so a
 /// slot never serves under a policy it was not built for.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Clone)]
+struct LocalDohOverride {
+    ip: IpAddr,
+    port: u16,
+    server_name: String,
+    path: String,
+    client_config: rustls::ClientConfig,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+static LOCAL_DOH_OVERRIDE: Mutex<Option<LocalDohOverride>> = Mutex::new(None);
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn local_doh_override() -> Option<LocalDohOverride> {
+    LOCAL_DOH_OVERRIDE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn clear_local_doh_upstream() {
+    *LOCAL_DOH_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn set_local_doh_upstream(url: &str, ca_pem: &str) -> Result<(), String> {
+    let (ip, port, server_name, path) = parse_local_doh_url(url)?;
+    rustls::pki_types::ServerName::try_from(server_name.as_str())
+        .map_err(|_| format!("invalid DoH server name {server_name:?}"))?;
+    let certs = decode_pem_certificates(ca_pem)?;
+    if certs.is_empty() {
+        return Err("ca_pem contains no CERTIFICATE blocks".into());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in certs {
+        roots
+            .add(cert)
+            .map_err(|e| format!("invalid CA certificate: {e}"))?;
+    }
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let mut client_config = rustls::ClientConfig::builder_with_provider(crypto)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls protocol versions failed: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_config.alpn_protocols = vec![b"h2".to_vec()];
+    *LOCAL_DOH_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = Some(LocalDohOverride {
+        ip,
+        port,
+        server_name,
+        path,
+        client_config,
+    });
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn parse_local_doh_url(url: &str) -> Result<(IpAddr, u16, String, String), String> {
+    let rest = url
+        .trim()
+        .strip_prefix("https://")
+        .ok_or_else(|| "local DoH URL must use https://".to_string())?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/dns-query".to_string()),
+    };
+    if authority.is_empty() {
+        return Err("local DoH URL missing host".into());
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let close = bracketed
+            .find(']')
+            .ok_or_else(|| "malformed IPv6 host in local DoH URL".to_string())?;
+        let host = &bracketed[..close];
+        let after = &bracketed[close + 1..];
+        let port = if after.is_empty() {
+            443
+        } else {
+            let p = after
+                .strip_prefix(':')
+                .ok_or_else(|| "malformed port after IPv6 host".to_string())?;
+            p.parse::<u16>()
+                .map_err(|_| "invalid port in local DoH URL".to_string())?
+        };
+        (host, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| "invalid port in local DoH URL".to_string())?;
+        (h, port)
+    } else {
+        (authority, 443)
+    };
+    let (ip, server_name) = if host.eq_ignore_ascii_case("localhost") {
+        (IpAddr::V4(Ipv4Addr::LOCALHOST), "localhost".to_string())
+    } else if let Ok(ip) = host.parse::<IpAddr>() {
+        if !ip.is_loopback() {
+            return Err(format!(
+                "local DoH URL host must be a loopback address, got {ip}"
+            ));
+        }
+        (ip, host.to_string())
+    } else {
+        return Err(format!(
+            "local DoH URL host must be localhost or a loopback IP address, got {host:?}"
+        ));
+    };
+    if port == 0 {
+        return Err("local DoH URL port must be non-zero".into());
+    }
+    if path
+        .bytes()
+        .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err("local DoH URL path contains invalid characters".into());
+    }
+    Ok((ip, port, server_name, path))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn decode_pem_certificates(
+    pem: &str,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, String> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut certs = Vec::new();
+    let mut cursor = pem;
+    while let Some(start) = cursor.find(BEGIN) {
+        let after_begin = &cursor[start + BEGIN.len()..];
+        let end = after_begin
+            .find(END)
+            .ok_or_else(|| "unterminated CERTIFICATE PEM block".to_string())?;
+        let b64 = &after_begin[..end];
+        let der = decode_base64(b64)?;
+        certs.push(rustls::pki_types::CertificateDer::from(der));
+        cursor = &after_begin[end + END.len()..];
+    }
+    Ok(certs)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = [0u8; 4];
+    let mut len = 0usize;
+    let mut padding = 0usize;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if padding > 0 && byte != b'=' {
+            return Err("invalid base64 padding".into());
+        }
+        let val = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => {
+                padding += 1;
+                0
+            }
+            _ => return Err("invalid base64 character".into()),
+        };
+        buf[len] = val;
+        len += 1;
+        if len == 4 {
+            if padding > 2 {
+                return Err("too much base64 padding".into());
+            }
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if padding < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if padding < 1 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            len = 0;
+            padding = 0;
+        }
+    }
+    if len != 0 {
+        return Err("truncated base64 input".into());
+    }
+    Ok(out)
+}
+
 fn try_build_resolver(
     cfg: NameServerConfig,
+    session_scope: Option<Arc<SessionScope>>,
 ) -> Result<(ProviderUpstream, DnsRequestOptions, bool), String> {
     let dnssec = crate::config::current().dnssec;
+    #[cfg(any(test, feature = "test-hooks"))]
+    let tls = match local_doh_override() {
+        Some(ov) => TlsConfig {
+            config: ov.client_config,
+        },
+        None => TlsConfig::new().map_err(|e| e.to_string())?,
+    };
+    #[cfg(not(any(test, feature = "test-hooks")))]
     let tls = TlsConfig::new().map_err(|e| e.to_string())?;
     let options = opts();
     let preserve_intermediates = options.preserve_intermediates;
     let cache_size = options.cache_size;
     let cx = std::sync::Arc::new(PoolContext::new(options, tls));
-    let pool = NameServerPool::from_config([cfg], cx, TokioRuntimeProvider::default());
+    let pool = NameServerPool::from_config(
+        [cfg],
+        cx,
+        SessionRuntimeProvider::for_optional_scope(session_scope),
+    );
     Ok((
         ProviderUpstream::new(pool, cache_size, preserve_intermediates, dnssec),
         request_options(),
@@ -1872,18 +2340,29 @@ fn build_provider(
     tls: &str,
     path: &str,
     family_gates: Arc<FamilyGateSet>,
+    session_scope: Option<Arc<SessionScope>>,
 ) -> Arc<Provider> {
     let mut conns: Vec<Arc<ProviderConn>> = Vec::with_capacity(CONNS_PER_ENDPOINT * 4);
     for ip in v4_endpoints {
         let cfg = ns_cfg(ip, tls, path);
         for _ in 0..CONNS_PER_ENDPOINT {
-            conns.push(ProviderConn::new(cfg.clone(), ip, AddressFamily::V4));
+            conns.push(ProviderConn::new_with_scope(
+                cfg.clone(),
+                ip,
+                AddressFamily::V4,
+                session_scope.clone(),
+            ));
         }
     }
     for ip in v6_endpoints {
         let cfg = ns_cfg(ip, tls, path);
         for _ in 0..CONNS_PER_ENDPOINT {
-            conns.push(ProviderConn::new(cfg.clone(), ip, AddressFamily::V6));
+            conns.push(ProviderConn::new_with_scope(
+                cfg.clone(),
+                ip,
+                AddressFamily::V6,
+                session_scope.clone(),
+            ));
         }
     }
     Arc::new(Provider {
@@ -1894,7 +2373,35 @@ fn build_provider(
     })
 }
 
-fn build_provider_for_id(id: DoHProviderId, family_gates: Arc<FamilyGateSet>) -> Arc<Provider> {
+fn build_provider_for_id(
+    id: DoHProviderId,
+    family_gates: Arc<FamilyGateSet>,
+    session_scope: Option<Arc<SessionScope>>,
+) -> Arc<Provider> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(ov) = local_doh_override() {
+        let mut cfg = ns_cfg(ov.ip, &ov.server_name, &ov.path);
+        cfg.connections[0].port = ov.port;
+        let family = match ov.ip {
+            IpAddr::V4(_) => AddressFamily::V4,
+            IpAddr::V6(_) => AddressFamily::V6,
+        };
+        let mut conns = Vec::with_capacity(CONNS_PER_ENDPOINT);
+        for _ in 0..CONNS_PER_ENDPOINT {
+            conns.push(ProviderConn::new_with_scope(
+                cfg.clone(),
+                ov.ip,
+                family,
+                session_scope.clone(),
+            ));
+        }
+        return Arc::new(Provider {
+            id,
+            name: id.display_name(),
+            conns,
+            family_gates,
+        });
+    }
     let spec = provider_spec_for_id(id);
     build_provider(
         id,
@@ -1903,6 +2410,7 @@ fn build_provider_for_id(id: DoHProviderId, family_gates: Arc<FamilyGateSet>) ->
         spec.tls,
         spec.path,
         family_gates,
+        session_scope,
     )
 }
 
@@ -1912,11 +2420,19 @@ impl ProviderPool {
     /// on whether a parallel test left the global runtime running.
     /// `dns_init` follows it with `spawn_keepalive()`.
     pub fn new() -> Self {
+        Self::new_inner(None)
+    }
+
+    pub fn new_with_scope(scope: Arc<SessionScope>) -> Self {
+        Self::new_inner(Some(scope))
+    }
+
+    fn new_inner(session_scope: Option<Arc<SessionScope>>) -> Self {
         let provider_ids = crate::config::current().selected_providers_in_canonical_order();
         let family_gates = FamilyGateSet::for_provider_ids(provider_ids.clone());
         let providers: Vec<_> = provider_ids
             .into_iter()
-            .map(|id| build_provider_for_id(id, family_gates.clone()))
+            .map(|id| build_provider_for_id(id, family_gates.clone(), session_scope.clone()))
             .collect();
         let total: usize = providers.iter().map(|p| p.conns.len()).sum();
         log::info!(
@@ -1928,6 +2444,7 @@ impl ProviderPool {
         Self {
             providers,
             family_gates,
+            session_scope,
         }
     }
 
@@ -1942,6 +2459,7 @@ impl ProviderPool {
         Self {
             providers,
             family_gates,
+            session_scope: None,
         }
     }
 
@@ -1963,17 +2481,119 @@ impl ProviderPool {
     /// that already completed their handshake, and one maintenance loop per
     /// provider that stops on `cancel`. Called once from `dns_init`.
     pub fn spawn_keepalive(&self, cancel: CancellationToken) {
-        for p in &self.providers {
-            for (idx, c) in p.conns.iter().enumerate() {
-                spawn_warmup(c.clone(), p.id, p.name, idx, self.family_gates.clone());
+        #[cfg(test)]
+        let skip_warmup = SKIP_INIT_WARMUP_FOR_TEST.load(Ordering::Acquire);
+        #[cfg(not(test))]
+        let skip_warmup = false;
+
+        if !skip_warmup {
+            for p in &self.providers {
+                for (idx, c) in p.conns.iter().enumerate() {
+                    spawn_warmup_inner(
+                        c.clone(),
+                        p.id,
+                        p.name,
+                        idx,
+                        self.family_gates.clone(),
+                        true,
+                    );
+                }
             }
         }
         for p in self.providers.iter().cloned() {
             let c = cancel.clone();
-            let _ = crate::runtime::spawn(async move {
-                p.run_maintenance_loop(c).await;
-            });
+            if let Some(scope) = self.session_scope.as_ref() {
+                if session_scope_can_spawn(scope, scope.generation(), true) {
+                    let _ = scope.spawn(async move {
+                        p.run_maintenance_loop(c).await;
+                    });
+                }
+            } else {
+                let _ = crate::runtime::spawn(async move {
+                    p.run_maintenance_loop(c).await;
+                });
+            }
         }
+    }
+
+    /// Rebuilds every conn slot bound strictly to the captured `(generation, scope)`.
+    /// Stops immediately and spawns zero warm-up/watchdog tasks if the session is
+    /// no longer `Serving(generation)` or its `SessionScope` has closed.
+    pub fn rebuild_all_conns_for_session(
+        &self,
+        reason: &str,
+        generation: u64,
+        scope: &Arc<SessionScope>,
+    ) -> usize {
+        if !session_scope_can_spawn(scope, generation, false) {
+            return 0;
+        }
+        let want_dnssec = crate::config::current().dnssec;
+        let mut total = 0usize;
+        let mut rebuilt = 0usize;
+        let mut build_failed = 0usize;
+        let mut warmup_skipped = 0usize;
+        let mut policy_stale = 0usize;
+        for p in &self.providers {
+            for (idx, c) in p.conns.iter().enumerate() {
+                if !session_scope_can_spawn(scope, generation, false) {
+                    return policy_stale;
+                }
+                for _ in 0..2 {
+                    let pre_rebuild_gen = c.generation();
+                    match c.rebuild_if_with_scope(pre_rebuild_gen, Some(Arc::clone(scope))) {
+                        RebuildOutcome::Rebuilt => {
+                            if self.family_gates.is_allowed(c.family()) {
+                                spawn_warmup_on_scope(
+                                    c.clone(),
+                                    p.id,
+                                    p.name,
+                                    idx,
+                                    self.family_gates.clone(),
+                                    generation,
+                                    Arc::clone(scope),
+                                    false,
+                                );
+                            } else {
+                                warmup_skipped += 1;
+                            }
+                            rebuilt += 1;
+                            break;
+                        }
+                        RebuildOutcome::BuildFailed(error) => {
+                            log::warn!(
+                                "{} rebuild failed ({}), keeping previous resolver: {}",
+                                provider_conn_log_prefix(p.name, idx, c.target_ip()),
+                                reason,
+                                error
+                            );
+                            build_failed += 1;
+                            break;
+                        }
+                        RebuildOutcome::StaleGen => {
+                            if c.matches_configured_policy(want_dnssec) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !c.matches_configured_policy(want_dnssec) {
+                    policy_stale += 1;
+                }
+                total += 1;
+            }
+        }
+        log::info!(
+            "provider pool rebuilt {} of {} conns ({} build-failed, {} warmup-skipped, {} policy-stale) across {} providers: {}",
+            rebuilt,
+            total,
+            build_failed,
+            warmup_skipped,
+            policy_stale,
+            self.providers.len(),
+            reason
+        );
+        policy_stale
     }
 
     /// Rebuilds every conn slot, after a change to a setting that
@@ -1993,6 +2613,9 @@ impl ProviderPool {
     /// caller already moved to the new policy is degraded but not gated out.
     /// `build_failed` stays in the summary log.
     pub fn rebuild_all_conns(&self, reason: &str) -> usize {
+        if let Some(scope) = self.session_scope.as_ref() {
+            return self.rebuild_all_conns_for_session(reason, scope.generation(), scope);
+        }
         let want_dnssec = crate::config::current().dnssec;
         let mut total = 0usize;
         let mut rebuilt = 0usize;

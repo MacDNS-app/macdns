@@ -47,6 +47,12 @@ pub struct HttpsClientStream {
     h2: SendRequest<Bytes>,
     is_shutdown: bool,
     request_timeout: Option<Duration>,
+    // The handle the HTTP/2 driver was spawned on. A handle can own its tasks
+    // (`TokioHandle` aborts them when its last clone drops), and `build`
+    // consumes the provider, so the stream and every response future it hands
+    // out keep the handle alive: a query in flight completes even after the
+    // stream is dropped, as it did with a detached driver.
+    driver_spawner: Arc<dyn Send + Sync>,
 }
 
 impl HttpsClientStream {
@@ -131,12 +137,18 @@ impl DnsRequestSender for HttpsClientStream {
         };
 
         let send_fut = send(self.h2.clone(), Bytes::from(bytes), self.context.clone());
+        let driver_spawner = Arc::clone(&self.driver_spawner);
 
         let Some(request_timeout) = self.request_timeout else {
-            return Box::pin(send_fut).into();
+            return Box::pin(async move {
+                let _driver_spawner = driver_spawner;
+                send_fut.await
+            })
+            .into();
         };
 
         Box::pin(async move {
+            let _driver_spawner = driver_spawner;
             timeout(request_timeout, send_fut)
                 .await
                 .map_err(|_| NetError::Timeout)?
@@ -227,13 +239,15 @@ impl<P: RuntimeProvider> HttpsClientStreamBuilder<P> {
         path: Arc<str>,
     ) -> impl Future<Output = Result<HttpsClientStream, NetError>> + Send + 'static {
         let request_timeout = self.request_timeout;
-        let connect_fut = connect(
+        let handle = self.provider.create_handle();
+        let connect_fut = connect_with_handle(
             self.provider.connect_tcp(name_server, self.bind_addr, None),
             self.client_config,
             name_server,
             server_name,
             path,
             self.set_headers,
+            handle,
         );
         async move {
             let mut stream = connect_fut.await?;
@@ -243,14 +257,43 @@ impl<P: RuntimeProvider> HttpsClientStreamBuilder<P> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DefaultTokioSpawn;
+
+impl Spawn for DefaultTokioSpawn {
+    fn spawn_bg(&mut self, future: impl Future<Output = ()> + Send + 'static) {
+        tokio::spawn(future);
+    }
+}
+
 /// Creates a new HttpsStream with existing connection
 pub fn connect(
+    tcp: impl Future<Output = Result<impl DnsTcpStream, io::Error>> + Send + 'static,
+    client_config: Arc<ClientConfig>,
+    name_server: SocketAddr,
+    server_name: Arc<str>,
+    query_path: Arc<str>,
+    set_headers: Option<Arc<dyn SetHeaders>>,
+) -> impl Future<Output = Result<HttpsClientStream, NetError>> + Send + 'static {
+    connect_with_handle(
+        tcp,
+        client_config,
+        name_server,
+        server_name,
+        query_path,
+        set_headers,
+        DefaultTokioSpawn,
+    )
+}
+
+fn connect_with_handle<S: Spawn + Send + Sync + 'static>(
     tcp: impl Future<Output = Result<impl DnsTcpStream, io::Error>> + Send + 'static,
     mut client_config: Arc<ClientConfig>,
     name_server: SocketAddr,
     server_name: Arc<str>,
     query_path: Arc<str>,
     set_headers: Option<Arc<dyn SetHeaders>>,
+    mut handle: S,
 ) -> impl Future<Output = Result<HttpsClientStream, NetError>> + Send + 'static {
     // ensure the ALPN protocol is set correctly
     if client_config.alpn_protocols.is_empty() {
@@ -295,7 +338,7 @@ pub fn connect(
         let (h2, driver) = handshake.handshake(tls).await?;
 
         debug!("h2 connection established to: {name_server}");
-        tokio::spawn(async {
+        handle.spawn_bg(async {
             if let Err(e) = driver.await {
                 warn!("h2 connection failed: {e}");
             }
@@ -306,6 +349,7 @@ pub fn connect(
             context,
             is_shutdown: false,
             request_timeout: None,
+            driver_spawner: Arc::new(handle),
         })
     }
 }
@@ -816,6 +860,7 @@ mod tests {
             context,
             is_shutdown: false,
             request_timeout: Some(Duration::from_millis(50)),
+            driver_spawner: Arc::new(DefaultTokioSpawn),
         };
 
         let mut msg = Message::query();

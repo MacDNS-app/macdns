@@ -1,0 +1,246 @@
+{
+  "comment": [
+    "The revision read back from disk after a failed restore. Swift: StateDocumentWriter.RestorationFailure.persistedRevision.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "extract_persisted_revision",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing file",
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      }
+    },
+    {
+      "name": "syntax error",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "root is an array",
+      "files": {
+        "state.json": {
+          "text": "[7]"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "object without the key",
+      "files": {
+        "state.json": {
+          "text": "{\"isEnabled\":true}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": 0
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "7",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":7}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": 7
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "string 7",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":\"7\"}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "true",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":true}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "1.5",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1.5}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "-1",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":-1}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "2.0000000000000004",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":2.0000000000000004}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": 2
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": null
+      }
+    },
+    {
+      "name": "1e16",
+      "note": "Decision 6",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":1e16}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      },
+      "approved": {
+        "revision": 10000000000000000
+      }
+    },
+    {
+      "name": "Int64.max + 1",
+      "files": {
+        "state.json": {
+          "text": "{\"configRevision\":9223372036854775808}"
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": "unchanged"
+      }
+    },
+    {
+      "name": "state path is a directory",
+      "files": {
+        "state.json": {
+          "directory": true
+        }
+      },
+      "meta": {
+        "op": "extract_persisted_revision",
+        "state_path": "@DIR@/state.json"
+      },
+      "baseline": {
+        "revision": null
+      },
+      "baseline_files_after": {
+        "state.json": {
+          "directory": true
+        }
+      }
+    }
+  ]
+}

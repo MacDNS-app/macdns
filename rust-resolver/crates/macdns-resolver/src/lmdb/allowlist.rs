@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-use super::{DomainName, Result};
+use super::containment::{
+    open_trusted_blocklists_root, stat_at_nofollow, EntryKind, FileId, VerifiedDirChain,
+    VerifiedEnvIdentity,
+};
+use super::{BlocklistError, DomainName, Result};
 use heed::types::{Bytes, Unit};
 use heed::{CommitOrAbort, Database, EnvOpenOptions};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
 /// Allowed domains. The allowlist takes precedence over every blocklist.
 pub struct AllowlistDb {
@@ -13,10 +18,39 @@ pub struct AllowlistDb {
 }
 
 impl AllowlistDb {
-    /// Creates the database if it does not exist.
+    /// [`AllowlistDb::open_verified`] with the parent of `path` as the
+    /// trusted root, created when missing.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        std::fs::create_dir_all(path)?;
+        let (Some(parent), Some(Component::Normal(env_name))) =
+            (path.parent(), path.components().next_back())
+        else {
+            return Err(BlocklistError::Containment(format!(
+                "allowlist path {} must end in a plain name",
+                path.display()
+            )));
+        };
+        let root = open_trusted_blocklists_root(parent, true)?;
+        Self::open_verified(&root, env_name).map(|(db, _)| db)
+    }
+
+    /// Opens or creates the env directory `env_name` inside `root` and returns
+    /// it with the identity it was opened at.
+    ///
+    /// The env directory is made with `mkdirat` and opened with
+    /// `O_NOFOLLOW`, and an existing `data.mdb` or `lock.mdb` must be a
+    /// regular file, so LMDB never opens or creates anything through a
+    /// symlink placed inside the tree. `heed` only opens by path, so the
+    /// identities are read again after the open, before the first write
+    /// transaction: a swap in between is `Containment`.
+    pub(crate) fn open_verified(
+        root: &VerifiedDirChain,
+        env_name: &OsStr,
+    ) -> Result<(Self, VerifiedEnvIdentity)> {
+        let env_dir = root.descend(Path::new(env_name), true)?;
+        let existing_data = existing_regular(&env_dir, "data.mdb")?;
+        let existing_lock = existing_regular(&env_dir, "lock.mdb")?;
+        let path = root.path().join(env_name);
 
         // SAFETY: same contract as BlocklistDb::open. Only this process
         // writes to the allowlist LMDB, and UI reads go through the
@@ -27,8 +61,23 @@ impl AllowlistDb {
                 .map_size(100 * 1024 * 1024)
                 .max_dbs(1)
                 .max_readers(128)
-                .open(path)?
+                .open(&path)?
         };
+
+        let identity = VerifiedEnvIdentity::capture(root, env_name)?;
+        let unchanged = |before: Option<FileId>, after| before.is_none_or(|before| before == after);
+        let lock_matches = identity
+            .lock
+            .is_some_and(|lock| unchanged(existing_lock, lock));
+        if identity.env != env_dir.dir_id()
+            || !unchanged(existing_data, identity.data)
+            || !lock_matches
+        {
+            return Err(BlocklistError::Containment(format!(
+                "allowlist {} was replaced while it was opened",
+                path.display()
+            )));
+        }
 
         let wtxn = env.write_txn()?;
         let db = env
@@ -38,7 +87,7 @@ impl AllowlistDb {
             })?
             .unwrap_commit();
 
-        Ok(Self { env, db })
+        Ok((Self { env, db }, identity))
     }
 
     #[cfg(test)]
@@ -130,6 +179,20 @@ impl AllowlistDb {
     pub fn count(&self) -> Result<u64> {
         let rtxn = self.env.read_txn()?;
         Ok(self.db.len(&rtxn)?)
+    }
+}
+
+/// The identity of `name` inside `dir` when it exists. Anything but a
+/// regular file is `Containment` and is never opened.
+fn existing_regular(dir: &VerifiedDirChain, name: &str) -> Result<Option<FileId>> {
+    match stat_at_nofollow(dir.dir_fd(), OsStr::new(name))? {
+        None => Ok(None),
+        Some(stat) if stat.kind == EntryKind::Regular => Ok(Some(stat.id)),
+        Some(stat) => Err(BlocklistError::Containment(format!(
+            "{} is a {:?}, not a regular file",
+            dir.path().join(name).display(),
+            stat.kind
+        ))),
     }
 }
 

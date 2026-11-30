@@ -38,10 +38,10 @@
       "rust": { "accept": true, "canonical": "xn--mnchen-3ya.de" }
     },
     {
-      "note": "DNS-017: UTS-46 width mapping. Swift refuses instead of encoding a label the resolver folds onto a.example.",
+      "note": "Decision 5(a), DNS-017: UTS-46 width mapping folds the name onto a.example.",
       "input": "Ａ.example",
       "role": "override",
-      "swift": { "accept": false, "canonical": null },
+      "swift": { "accept": true, "canonical": "a.example" },
       "rust": { "accept": true, "canonical": "a.example" }
     },
     {
@@ -52,10 +52,10 @@
       "rust": { "accept": false, "canonical": null }
     },
     {
-      "note": "DNS-017: the input starts with U+212A KELVIN SIGN, not ASCII K; the resolver folds it to plain k.",
+      "note": "Decision 5(a), DNS-017: the input starts with U+212A KELVIN SIGN, not ASCII K; UTS-46 folds it to plain k.",
       "input": "K.example",
       "role": "override",
-      "swift": { "accept": false, "canonical": null },
+      "swift": { "accept": true, "canonical": "k.example" },
       "rust": { "accept": true, "canonical": "k.example" }
     },
     {
@@ -169,10 +169,10 @@
       "rust": { "accept": true, "canonical": "xn--4db.1example" }
     },
     {
-      "note": "Swift refuses an A-label next to Unicode text because it cannot decode and check it. The resolver decodes it to a Hebrew label and accepts the name.",
+      "note": "Decision 5(a): an A-label next to Unicode text is decoded and checked like the rest of the name, here a Hebrew label.",
       "input": "\u00e9.xn--4db",
       "role": "override",
-      "swift": { "accept": false, "canonical": null },
+      "swift": { "accept": true, "canonical": "xn--9ca.xn--4db" },
       "rust": { "accept": true, "canonical": "xn--9ca.xn--4db" }
     },
     {
@@ -276,9 +276,15 @@
       "rust": { "accept": false }
     },
     {
-      "note": "DNS-017 applies to RDATA targets too; the resolver would fold this onto a.example.",
+      "note": "Decision 5(a), DNS-017 applies to RDATA targets too; UTS-46 folds this onto a.example.",
       "input": "Ａ.example",
-      "swift": { "accept": false },
+      "swift": { "accept": true },
+      "rust": { "accept": true }
+    },
+    {
+      "note": "Decision 5(a), DNS-017: U+212A KELVIN SIGN as an RDATA target; UTS-46 folds it onto k.example.",
+      "input": "K.example",
+      "swift": { "accept": true },
       "rust": { "accept": true }
     }
   ],

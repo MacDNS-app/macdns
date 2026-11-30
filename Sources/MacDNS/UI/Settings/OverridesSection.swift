@@ -12,6 +12,8 @@ struct OverridesSection: View {
     @State private var draftValue = ""
     @State private var draftQType = "A"
     @State private var validationError: String?
+    /// Why the last toggle or removal was refused, shown under the list.
+    @State private var listError: String?
     @FocusState private var domainFieldFocused: Bool
 
     private let qtypes = ["A", "AAAA", "CNAME", "MX", "TXT", "PTR", "NS"]
@@ -51,6 +53,13 @@ struct OverridesSection: View {
                         onAdd: beginAdd,
                         onRemove: removeSelected
                     )
+                    if let listError {
+                        Text(listError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 5)
+                    }
                 }
             }
         }
@@ -196,9 +205,10 @@ struct OverridesSection: View {
         Binding(
             get: { viewModel.dnsOverrides.first { $0.id == id }?.enabled ?? false },
             set: { newValue in
-                if let index = viewModel.dnsOverrides.firstIndex(where: { $0.id == id }) {
-                    viewModel.dnsOverrides[index].enabled = newValue
-                }
+                guard let index = viewModel.dnsOverrides.firstIndex(where: { $0.id == id }) else { return }
+                var overrides = viewModel.dnsOverrides
+                overrides[index].enabled = newValue
+                listError = viewModel.applyPolicyEdit(overrides: overrides)
             }
         )
     }
@@ -230,28 +240,34 @@ struct OverridesSection: View {
         validationError = nil
     }
 
+    /// A refused save keeps the editor open with the reason.
     private func save() {
         guard validateDraft() else { return }
+        var overrides = viewModel.dnsOverrides
+        var added: UUID?
         if let id = edit.editingID {
-            if let index = viewModel.dnsOverrides.firstIndex(where: { $0.id == id }) {
-                var override = viewModel.dnsOverrides[index]
-                override.domain = draftDomain
-                override.value = draftValue
-                override.qtype = draftQType
-                viewModel.dnsOverrides[index] = override
+            if let index = overrides.firstIndex(where: { $0.id == id }) {
+                overrides[index].domain = draftDomain
+                overrides[index].value = draftValue
+                overrides[index].qtype = draftQType
             }
         } else if edit.isAddingNew {
             let override = DNSOverride(domain: draftDomain, value: draftValue, qtype: draftQType)
-            viewModel.dnsOverrides.append(override)
-            selection = override.id
+            overrides.append(override)
+            added = override.id
         }
+        if let rejection = viewModel.applyPolicyEdit(overrides: overrides) {
+            validationError = rejection
+            return
+        }
+        if let added { selection = added }
         finishEditing()
     }
 
     private func removeSelected() {
         guard let id = selection else { return }
-        viewModel.dnsOverrides.removeAll { $0.id == id }
-        selection = nil
+        listError = viewModel.applyPolicyEdit(overrides: viewModel.dnsOverrides.filter { $0.id != id })
+        if listError == nil { selection = nil }
     }
 
     /// `excludeId` is the edited entry, or nil while adding.

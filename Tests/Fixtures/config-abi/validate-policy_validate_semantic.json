@@ -1,0 +1,3645 @@
+{
+  "comment": [
+    "Swift: DNSPolicyStructuralPolicy.validateAndNormalize, then DNSPolicySemanticPolicy.rejection, the order every writer applies.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "policy_validate_semantic",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "empty policy",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "structurally invalid document",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": 1,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "*",
+        "stage": "structural"
+      }
+    },
+    {
+      "name": "override A ok",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000065",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override A short form",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000066",
+            "qtype": "A",
+            "value": "120.0.2"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: invalid A value 120.0.2: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override A ipv6",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000067",
+            "qtype": "A",
+            "value": "2001:db8::1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: invalid A value 2001:db8::1: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override A leading space",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000068",
+            "qtype": "A",
+            "value": " 192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: invalid A value  192.0.2.1: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override AAAA ok",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000069",
+            "qtype": "AAAA",
+            "value": "2001:db8::1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override AAAA zone id",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006a",
+            "qtype": "AAAA",
+            "value": "fe80::1%en0"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example AAAA: invalid AAAA value fe80::1%en0: not an IPv6 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override AAAA ipv4",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006b",
+            "qtype": "AAAA",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example AAAA: invalid AAAA value 192.0.2.1: not an IPv6 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override CNAME ok",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006c",
+            "qtype": "CNAME",
+            "value": "target.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override CNAME empty target",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006d",
+            "qtype": "CNAME",
+            "value": ""
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target is empty",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override CNAME empty label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006e",
+            "qtype": "CNAME",
+            "value": "a..example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target has an empty label",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override CNAME leading hyphen",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000006f",
+            "qtype": "CNAME",
+            "value": "-x.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target label -x has characters the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override CNAME underscore target",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000070",
+            "qtype": "CNAME",
+            "value": "_sip._tcp.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override CNAME escaped dot",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000071",
+            "qtype": "CNAME",
+            "value": "a\\.b.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override CNAME escaped decimal",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000072",
+            "qtype": "CNAME",
+            "value": "\\065.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override CNAME label 64",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000073",
+            "qtype": "CNAME",
+            "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target has a label over 63 octets",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override CNAME wire 256",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000074",
+            "qtype": "CNAME",
+            "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target exceeds 255 octets on the wire",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override PTR ok",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000075",
+            "qtype": "PTR",
+            "value": "host.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override NS space",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000076",
+            "qtype": "NS",
+            "value": "ns 1.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example NS: NS target label ns 1 has characters the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX one token",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000077",
+            "qtype": "MX",
+            "value": "mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX two tokens",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000078",
+            "qtype": "MX",
+            "value": "10 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX tab",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000079",
+            "qtype": "MX",
+            "value": "10\tmail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX spaces run",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007a",
+            "qtype": "MX",
+            "value": "10   mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference too big",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007b",
+            "qtype": "MX",
+            "value": "70000 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference 70000",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX negative",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007c",
+            "qtype": "MX",
+            "value": "-1 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference -1",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX preference -0",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000310",
+            "qtype": "MX",
+            "value": "-0 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference -00",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000311",
+            "qtype": "MX",
+            "value": "-00 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference +0",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000312",
+            "qtype": "MX",
+            "value": "+0 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference 00010",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000313",
+            "qtype": "MX",
+            "value": "00010 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference +65535",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000314",
+            "qtype": "MX",
+            "value": "+65535 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override MX preference +-0",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000315",
+            "qtype": "MX",
+            "value": "+-0 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference +-0",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX preference +",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000316",
+            "qtype": "MX",
+            "value": "+ mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference +",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX preference Arabic-Indic digits",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000317",
+            "qtype": "MX",
+            "value": "\u0661\u0660 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference \u0661\u0660",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX preference fullwidth digits",
+      "note": "Swift UInt16(_:) read this preference at 028bb11f",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000318",
+            "qtype": "MX",
+            "value": "\uff11\uff10 mail.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: invalid MX preference \uff11\uff10",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX three tokens",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007d",
+            "qtype": "MX",
+            "value": "a b c"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: MX: [priority] hostname",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX empty",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007e",
+            "qtype": "MX",
+            "value": ""
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: MX: [priority] hostname",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override A leading zero octet",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000007f",
+            "qtype": "A",
+            "value": "01.2.3.4"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example A: invalid A value 01.2.3.4: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override MX bad host",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000080",
+            "qtype": "MX",
+            "value": "10 -bad.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example MX: MX target label -bad has characters the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override TXT 255 bytes",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000081",
+            "qtype": "TXT",
+            "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override TXT 256 bytes",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000082",
+            "qtype": "TXT",
+            "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example TXT: TXT value exceeds 255 UTF-8 bytes",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override TXT 256 bytes multibyte",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000083",
+            "qtype": "TXT",
+            "value": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example TXT: TXT value exceeds 255 UTF-8 bytes",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override TXT empty",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000084",
+            "qtype": "TXT",
+            "value": ""
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override TXT quotes and newline accepted",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000085",
+            "qtype": "TXT",
+            "value": "say \"hi\"\n"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override SRV rejected",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000086",
+            "qtype": "SRV",
+            "value": "10 5 5060 sip.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example SRV: SRV overrides are not supported",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override BOGUS unsupported",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000087",
+            "qtype": "BOGUS",
+            "value": "x"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example BOGUS: unsupported qtype BOGUS",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override a lowercase qtype",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000088",
+            "qtype": "a",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example a: unsupported qtype a",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "nameable generic type ANAME accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000089",
+            "qtype": "ANAME",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type ANY accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008a",
+            "qtype": "ANY",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type AXFR accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008b",
+            "qtype": "AXFR",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type CAA accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008c",
+            "qtype": "CAA",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type CDNSKEY accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008d",
+            "qtype": "CDNSKEY",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type CDS accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008e",
+            "qtype": "CDS",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type CERT accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000008f",
+            "qtype": "CERT",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type CSYNC accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000090",
+            "qtype": "CSYNC",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type DNSKEY accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000091",
+            "qtype": "DNSKEY",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type DS accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000092",
+            "qtype": "DS",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type HINFO accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000093",
+            "qtype": "HINFO",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type HTTPS accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000094",
+            "qtype": "HTTPS",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type KEY accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000095",
+            "qtype": "KEY",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type NAPTR accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000096",
+            "qtype": "NAPTR",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type NSEC accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000097",
+            "qtype": "NSEC",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type NSEC3 accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000098",
+            "qtype": "NSEC3",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type NSEC3PARAM accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000099",
+            "qtype": "NSEC3PARAM",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type NULL accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009a",
+            "qtype": "NULL",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type OPENPGPKEY accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009b",
+            "qtype": "OPENPGPKEY",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type RRSIG accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009c",
+            "qtype": "RRSIG",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type SIG accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009d",
+            "qtype": "SIG",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type SMIMEA accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009e",
+            "qtype": "SMIMEA",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type SOA accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000009f",
+            "qtype": "SOA",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type SSHFP accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a0",
+            "qtype": "SSHFP",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type SVCB accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a1",
+            "qtype": "SVCB",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type TLSA accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a2",
+            "qtype": "TLSA",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type TSIG accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a3",
+            "qtype": "TSIG",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "nameable generic type * accepts any value offline",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a4",
+            "qtype": "*",
+            "value": "not parsed offline"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CAA value is parsed only at apply time",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a5",
+            "qtype": "CAA",
+            "value": "garbage"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner underscore owner",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "_sip.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a6",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override _sip.example A: invalid domain label _sip",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner single letter host",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "x",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a7",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner wildcard owner",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "*.corp.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a8",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner single label host",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "server",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000a9",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner wildcard public single label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "*.server",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000aa",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override *.server A: single-label domain server is only allowed for a reserved TLD",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner numeric tld",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.123",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000ab",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.123 A: top-level domain cannot be purely numeric",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner fullwidth owner",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "Ａ.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000ac",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override Ａ.example A: invalid IDN domain",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner kelvin owner",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "K.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000ad",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override K.example A: invalid IDN domain",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner mixed a-label owner",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "é.xn--4db",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000ae",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override é.xn--4db A: invalid IDN domain",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override owner ideographic full stop",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "a。example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000af",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override a。example A: invalid domain label a。example",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner label 64",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b0",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example A: invalid IDN domain",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner surrounded by spaces is rejected structurally",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": " a.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b1",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "*",
+        "stage": "structural"
+      }
+    },
+    {
+      "name": "CNAME target fullwidth",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b2",
+            "qtype": "CNAME",
+            "value": "Ａ.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target label Ａ cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "fullwidth owner collides with its plain form",
+      "note": "Decision 5(a): the name follows idna::domain_to_ascii_strict. Approved column assumes the Rust port keeps the Swift duplicate-entry text.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "a.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b3",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "Ａ.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b4",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override Ａ.example A: invalid IDN domain",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": "override Ａ.example A: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "canonical duplicate idn",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "münchen.de",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b5",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "xn--mnchen-3ya.de",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b6",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override xn--mnchen-3ya.de A: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "canonical duplicate case and root dot",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "Host.Example.",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b7",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b8",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "same owner different types",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000b9",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000ba",
+            "qtype": "AAAA",
+            "value": "2001:db8::1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME after A names the CNAME",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000bb",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000bc",
+            "qtype": "CNAME",
+            "value": "t.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME cannot coexist with other records at host.example",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "A after CNAME names the A",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000bd",
+            "qtype": "CNAME",
+            "value": "t.example"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000be",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: CNAME cannot coexist with other records at host.example",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "two CNAMEs same owner",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000bf",
+            "qtype": "CNAME",
+            "value": "t.example"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c0",
+            "qtype": "CNAME",
+            "value": "u.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME conflict across canonical forms",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "münchen.de",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c1",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "XN--MNCHEN-3YA.DE.",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c2",
+            "qtype": "CNAME",
+            "value": "t.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override XN--MNCHEN-3YA.DE. CNAME: CNAME cannot coexist with other records at XN--MNCHEN-3YA.DE.",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "disabled entries are ignored",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "dev",
+            "enabled": false,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000c6"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": false,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c3",
+            "qtype": "A",
+            "value": "bad"
+          },
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c4",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "host.example",
+            "enabled": false,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c5",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "first error names the first bad record",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "ok.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c7",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "first.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c8",
+            "qtype": "A",
+            "value": "bad"
+          },
+          {
+            "domain": "second.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000c9",
+            "qtype": "A",
+            "value": "bad"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override first.example A: invalid A value bad: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "overrides are checked before zones",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "dev",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000ca"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000cb",
+            "qtype": "A",
+            "value": "bad"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example A: invalid A value bad: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone ok",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000cc"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "zone single label public",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "dev",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000cd"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone dev: single-label domain dev is only allowed for a reserved TLD",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone single label reserved",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "test",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000ce"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "zone wildcard",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "*.corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000cf"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone *.corp.example: wildcard is not allowed",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone invalid target",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "not-an-ip",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d0"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: invalid forward target not-an-ip",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone unspecified",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "0.0.0.0",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d1"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: forward target 0.0.0.0 is a unspecified address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone broadcast",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "255.255.255.255",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d2"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: forward target 255.255.255.255 is a broadcast address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone multicast",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "224.0.0.251",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d3"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: forward target 224.0.0.251 is a multicast address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone ipv6 unspecified",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "::",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d4"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: forward target :: is a unspecified address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone ipv6 multicast",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "ff02::fb",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d5"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: forward target ff02::fb is a multicast address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone scoped target",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "fe80::1%en0",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d6"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "forward zone corp.example: invalid forward target fe80::1%en0",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone loopback",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "127.0.0.1",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d7"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "zone leading zero target",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "01.2.3.4",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d8"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "forward zone corp.example: invalid forward target 01.2.3.4",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone underscore",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "_tcp.corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000d9"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone _tcp.corp.example: invalid domain label _tcp",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone idn",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "münchen.de",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000da"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "zone canonical duplicate",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "Corp.Example.",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000db"
+          },
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000dc"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone duplicate checked before its target",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000dd"
+          },
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "0.0.0.0",
+            "id": "abcdefab-cdef-abcd-efab-0000000000de"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "forward zone corp.example: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override and zone on the same name do not conflict",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-0000000000e0"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-0000000000df",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "override A leading zero first octet",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000101",
+            "qtype": "A",
+            "value": "010.0.0.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example A: invalid A value 010.0.0.1: not an IPv4 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override AAAA leading zero in an ipv4-mapped tail",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000102",
+            "qtype": "AAAA",
+            "value": "::ffff:01.2.3.4"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example AAAA: invalid AAAA value ::ffff:01.2.3.4: not an IPv6 address",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone empty scope target",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "fe80::1%",
+            "id": "abcdefab-cdef-abcd-efab-000000000103"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "forward zone corp.example: invalid forward target fe80::1%",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone target with nul",
+      "note": "Strict addresses: IPv4 with four strict octets, IPv6 without %scope, no NUL, as Rust IpAddr::from_str. Darwin inet_pton accepted it.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.1\u0000x",
+            "id": "abcdefab-cdef-abcd-efab-000000000104"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "forward zone corp.example: invalid forward target 10.0.0.1\u0000x",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner emoji",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "☃.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000105",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override ☃.test A: invalid domain label ☃",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "deleted code point collides with its plain form",
+      "note": "Owners follow the resolver: UTS-46 deletes U+200B, so the second owner duplicates corp.example.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000106",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          },
+          {
+            "domain": "corp​.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000107",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override corp​.example A: invalid domain label corp​",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": "override corp​.example A: duplicate entry",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "override owner hyphens in positions 3-4 of a non-ascii label",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "ab--é.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000108",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override ab--é.example A: invalid IDN domain",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "zone mixed arabic-indic digits",
+      "note": "Owners follow the resolver: the App accepts exactly what idna::domain_to_ascii_strict accepts, with its canonical form.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "x٣۳.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000109"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "forward zone x٣۳.example: invalid IDN domain",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target ligature",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000010a",
+            "qtype": "CNAME",
+            "value": "ﬁ.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target label ﬁ cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target kelvin sign",
+      "note": "Decision 5(a): U+212A as an RDATA target folds onto k.example (5th approved vector).",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000010b",
+            "qtype": "CNAME",
+            "value": "K.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target label K cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target underscore non-ascii label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000010c",
+            "qtype": "CNAME",
+            "value": "_é.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target label _é cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escaped dot next to a Unicode label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000200",
+            "qtype": "CNAME",
+            "value": "host\\.east.café.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target Unicode label before an escaped dot",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000201",
+            "qtype": "CNAME",
+            "value": "café.host\\.east"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target decimal escape next to a Unicode label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000202",
+            "qtype": "CNAME",
+            "value": "host\\065.café"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped final dot",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000203",
+            "qtype": "CNAME",
+            "value": "ns\\."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped final dot after a label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000204",
+            "qtype": "CNAME",
+            "value": "a.ns\\."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped dot alone",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000205",
+            "qtype": "CNAME",
+            "value": "\\."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target two escaped dots",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000206",
+            "qtype": "CNAME",
+            "value": "\\.\\."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped decimal with root dot",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000207",
+            "qtype": "CNAME",
+            "value": "\\065.example."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped dot in an underscore label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000208",
+            "qtype": "CNAME",
+            "value": "_srv\\.x.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target trailing backslash",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000209",
+            "qtype": "CNAME",
+            "value": "a\\"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target truncated octal escape",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020a",
+            "qtype": "CNAME",
+            "value": "a\\06"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target trailing backslash after a Unicode label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020b",
+            "qtype": "CNAME",
+            "value": "café.a\\"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped dot then root then empty label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020c",
+            "qtype": "CNAME",
+            "value": "ns\\.."
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target has an empty label",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escaped dot before an empty label",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020d",
+            "qtype": "CNAME",
+            "value": "a\\..b"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target has an empty label",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escaped backslash",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020e",
+            "qtype": "CNAME",
+            "value": "a\\\\.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target has escapes the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target octal escape decoding to ampersand",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-00000000020f",
+            "qtype": "CNAME",
+            "value": "a\\046b.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target has escapes the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target non-octal digit escape",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000210",
+            "qtype": "CNAME",
+            "value": "\\097.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target has escapes the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escape decoding to NUL",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000211",
+            "qtype": "CNAME",
+            "value": "a\\000.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target has escapes the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escape inside a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000212",
+            "qtype": "CNAME",
+            "value": "café\\065.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target label café\\065 cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escaped leading hyphen next to a Unicode label",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000213",
+            "qtype": "CNAME",
+            "value": "\\-a.café"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target has escapes the resolver cannot parse",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target ideographic full stop next to an escape",
+      "note": "RDATA targets follow the resolver: a non-ASCII label separator is refused, as for owners.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000214",
+            "qtype": "CNAME",
+            "value": "a。b.\\."
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target label a。b contains a non-ASCII label separator",
+        "stage": "semantic"
+      }
+    },
+    {
+      "name": "CNAME target escape next to a kelvin sign",
+      "note": "RDATA targets follow the resolver: Swift target rules intersected with what hickory Name::from_str accepts, with its UTS-46 flags.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000215",
+            "qtype": "CNAME",
+            "value": "\\065.K"
+          }
+        ]
+      },
+      "baseline": {
+        "error": "override host.example CNAME: CNAME target label K cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      },
+      "approved": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "disabled zone forwardIP with trailing zero width space",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": false,
+            "forwardIP": "192.0.2.1​",
+            "id": "abcdefab-cdef-abcd-efab-000000000300"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "*",
+        "stage": "structural"
+      }
+    },
+    {
+      "name": "zone id with NUL then junk is a valid entry",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000301\u0000junk"
+          }
+        ],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      }
+    },
+    {
+      "name": "CNAME target escaped dot before a Unicode letter in one label",
+      "note": "RDATA targets follow the resolver: an escaped dot does not end a DNS label, so the non-ASCII label holding \\ is the text between unescaped dots.",
+      "meta": {
+        "op": "policy_validate_semantic"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000302",
+            "qtype": "CNAME",
+            "value": "host\\.café.example"
+          }
+        ]
+      },
+      "baseline": {
+        "error": null,
+        "stage": null
+      },
+      "approved": {
+        "error": "override host.example CNAME: CNAME target label host\\.café cannot be encoded as IDNA ASCII",
+        "stage": "semantic"
+      }
+    }
+  ]
+}

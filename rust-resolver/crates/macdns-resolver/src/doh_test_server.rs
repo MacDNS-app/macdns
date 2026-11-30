@@ -5,9 +5,9 @@
 //! test decides the DNS reply, the HTTP headers and how the body is sent.
 use crate::provider_transport::ProviderUpstream;
 use crate::providers::{ns_cfg, opts};
+use crate::runtime::SessionRuntimeProvider;
 use bytes::Bytes;
 use hickory_proto::op::Message;
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::{NameServerPool, PoolContext, TlsConfig};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -104,7 +104,7 @@ impl DohServer {
                 config: self.client.clone(),
             },
         ));
-        let pool = NameServerPool::from_config([cfg], cx, TokioRuntimeProvider::default());
+        let pool = NameServerPool::from_config([cfg], cx, SessionRuntimeProvider::new());
         ProviderUpstream::new(pool, cache_size, intermediates, true)
     }
 }
@@ -140,5 +140,153 @@ async fn answer(
             let mut stream = stream;
             let _ = stream.send_data(Bytes::from(wire), true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DohServer, Reply};
+    use hickory_proto::op::{DnsRequest, DnsRequestOptions, OpCode, Query};
+    use hickory_proto::rr::{rdata::A, Name, RData, Record, RecordType};
+    use hickory_resolver::net::h2::HttpsClientStream;
+    use hickory_resolver::net::runtime::TokioRuntimeProvider;
+    use hickory_resolver::net::xfer::{DnsRequestSender, FirstAnswer};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// The public builder consumes its provider. The stream it returns must
+    /// keep the HTTP/2 driver running even when the provider's handle owns its
+    /// tasks and no other copy of that provider survives the build.
+    #[tokio::test]
+    async fn https_builder_with_owned_tokio_provider_answers_a_query() {
+        let server = DohServer::start(
+            Arc::new(|query| {
+                let mut message = super::Message::response(query.metadata.id, OpCode::Query);
+                message.add_answer(Record::from_rdata(
+                    query.queries[0].name().clone(),
+                    60,
+                    RData::A(A::new(192, 0, 2, 1)),
+                ));
+                message.queries = query.queries;
+                Reply {
+                    headers: Vec::new(),
+                    message,
+                }
+            }),
+            None,
+        )
+        .await;
+
+        let builder = HttpsClientStream::builder(
+            Arc::new(server.client.clone()),
+            TokioRuntimeProvider::new(),
+        );
+        let mut stream = builder
+            .build(
+                server.address,
+                Arc::from("localhost"),
+                Arc::from("/dns-query"),
+            )
+            .await
+            .expect("DoH connect");
+
+        let request = DnsRequest::from_query(
+            Query::query(
+                Name::from_ascii("owned.example.com.").unwrap(),
+                RecordType::A,
+            ),
+            DnsRequestOptions::default(),
+        );
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            stream.send_message(request).first_answer(),
+        )
+        .await
+        .expect("query timed out")
+        .expect("query answered");
+
+        let addresses: Vec<_> = response
+            .answers
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::A(address) => Some(*address),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(addresses, vec![A::new(192, 0, 2, 1)]);
+    }
+
+    /// A query already sent must still complete after the caller drops the
+    /// stream, as it does with a detached driver. The response future keeps
+    /// the driver's handle alive until it resolves.
+    #[tokio::test]
+    async fn https_query_in_flight_survives_dropping_the_stream() {
+        let (received_tx, mut received_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let server = DohServer::start(
+            Arc::new(move |query| {
+                let _ = received_tx.send(());
+                let mut message = super::Message::response(query.metadata.id, OpCode::Query);
+                message.add_answer(Record::from_rdata(
+                    query.queries[0].name().clone(),
+                    60,
+                    RData::A(A::new(192, 0, 2, 2)),
+                ));
+                message.queries = query.queries;
+                Reply {
+                    headers: Vec::new(),
+                    message,
+                }
+            }),
+            Some(Arc::new(|mut stream, wire| {
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let _ = stream.send_data(bytes::Bytes::from(wire), true);
+                })
+            })),
+        )
+        .await;
+
+        let mut stream = HttpsClientStream::builder(
+            Arc::new(server.client.clone()),
+            TokioRuntimeProvider::new(),
+        )
+        .build(
+            server.address,
+            Arc::from("localhost"),
+            Arc::from("/dns-query"),
+        )
+        .await
+        .expect("DoH connect");
+
+        let request = DnsRequest::from_query(
+            Query::query(
+                Name::from_ascii("inflight.example.com.").unwrap(),
+                RecordType::A,
+            ),
+            DnsRequestOptions::default(),
+        );
+        let answer = stream.send_message(request).first_answer();
+        let drop_after_receipt = async move {
+            received_rx
+                .recv()
+                .await
+                .expect("the peer received the query");
+            drop(stream);
+        };
+        let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(answer, drop_after_receipt)
+        })
+        .await
+        .expect("query timed out");
+        let response = response.expect("the query in flight must complete after the stream drops");
+        let addresses: Vec<_> = response
+            .answers
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::A(address) => Some(*address),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(addresses, vec![A::new(192, 0, 2, 2)]);
     }
 }

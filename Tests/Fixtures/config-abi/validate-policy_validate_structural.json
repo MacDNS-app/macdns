@@ -1,0 +1,2089 @@
+{
+  "comment": [
+    "Swift: DNSPolicyStructuralPolicy.validateAndNormalize. `document` is document_b64 decoded.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "policy_validate_structural",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "missing collections become empty arrays",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "isEnabled": true
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [],
+          "isEnabled": true
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "valid entries, lowercase ids emitted uppercase, unknown keys kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "nested": {
+              "a": [
+                1,
+                2
+              ]
+            },
+            "note": "kept"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "extra": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000002",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ],
+        "topLevel": "kept"
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "nested": {
+                "a": [
+                  1,
+                  2
+                ]
+              },
+              "note": "kept"
+            }
+          ],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "extra": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000002",
+              "qtype": "A",
+              "value": "192.0.2.1"
+            }
+          ],
+          "topLevel": "kept"
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "empty collections",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [],
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone missing id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone missing domain",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone missing forwardIP",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone missing enabled",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override missing id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override missing domain",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override missing value",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override missing qtype",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override missing enabled",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled 1 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": 1,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override enabled 1 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": 1,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled 0 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": 0,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override enabled 0 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": 0,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled string rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": "true",
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override enabled string rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": "true",
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled null rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": null,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override enabled null rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": null,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled 1e0 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": 1,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override enabled 1e0 rejected",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": 1,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone enabled false accepted",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": false,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": false,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone uppercase id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone braced id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "{abcdefab-cdef-abcd-efab-000000000001}"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id without hyphens",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefabcdefabcdefab000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id with leading space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": " abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id with trailing newline",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\n"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone short id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-00000000000"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id with trailing garbage",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001x"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone nil uuid",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "00000000-0000-0000-0000-000000000000"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone numeric id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": 7
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone non hex id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "gbcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone mixed case id",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "aBcDeF00-0000-0000-0000-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEF00-0000-0000-0000-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "duplicate id within zones",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          },
+          {
+            "domain": "other.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "duplicate id across zones and overrides, case-insensitive",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain empty",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain empty",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain leading space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": " a.test",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain leading space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": " a.test",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain trailing newline",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "a.test\n",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain trailing newline",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test\n",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain trailing nbsp",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "a.test ",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain trailing nbsp",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "a.test ",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain only spaces",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "   ",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain only spaces",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "   ",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain semantically invalid kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "not valid!!",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "not valid!!",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override domain semantically invalid kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "not valid!!",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "not valid!!",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "qtype": "A",
+              "value": "192.0.2.1"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone domain number",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": 5,
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override domain number",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": 5,
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone forwardIP empty",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone forwardIP trailing space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.1 ",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone forwardIP not an ip kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "not-an-ip",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "not-an-ip",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override value empty",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": ""
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "qtype": "TXT",
+              "value": ""
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override value surrounding spaces kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "  spaced  "
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "qtype": "TXT",
+              "value": "  spaced  "
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override value newline kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": "\n"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "qtype": "TXT",
+              "value": "\n"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override value number",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "TXT",
+            "value": 5
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override qtype empty",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override qtype leading space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": " A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override qtype lowercase kept",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "a",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "qtype": "a",
+              "value": "192.0.2.1"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "customZones null",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": null
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "customZones object",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": {
+          "a": 1
+        }
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "dnsOverrides string",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": "x"
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "entry not an object",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          "corp.example"
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "entry is null",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          null
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "second entry invalid rejects the whole document",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          },
+          {
+            "domain": "",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000002"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "decision 6 number 1e16 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 1e16}], \"dnsOverrides\": [], \"unknownTop\": 1e16}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 10000000000000000
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 10000000000000000
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 10000000000000000
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 10000000000000000
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "10000000000000000",
+          "approved_decimal": "10000000000000000"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "10000000000000000",
+          "approved_decimal": "10000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "decision 6 number 92233720368547758e2 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 92233720368547758e2}], \"dnsOverrides\": [], \"unknownTop\": 92233720368547758e2}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 9.223372036854776e+18
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 9.223372036854776e+18
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 9223372036854775800
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 9223372036854775800
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "9.2233720368547758e+18",
+          "approved_decimal": "9223372036854775800"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "9.2233720368547758e+18",
+          "approved_decimal": "9223372036854775800"
+        }
+      ]
+    },
+    {
+      "name": "decision 6 number 0.092233720368547758e20 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 0.092233720368547758e20}], \"dnsOverrides\": [], \"unknownTop\": 0.092233720368547758e20}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 9223372036854775800
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 9223372036854775800
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 9223372036854775800
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 9223372036854775800
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "9223372036854775800",
+          "approved_decimal": "9223372036854775800"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "9223372036854775800",
+          "approved_decimal": "9223372036854775800"
+        }
+      ]
+    },
+    {
+      "name": "decision 6 number 7.1 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 7.1}], \"dnsOverrides\": [], \"unknownTop\": 7.1}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 7.1
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 7.1
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 7.1
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 7.1
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "7.0999999999999996",
+          "approved_decimal": "7.1"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "7.0999999999999996",
+          "approved_decimal": "7.1"
+        }
+      ]
+    },
+    {
+      "name": "decision 6 number 7.10000000000000000 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 7.10000000000000000}], \"dnsOverrides\": [], \"unknownTop\": 7.10000000000000000}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 7.1
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 7.1
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 7.1
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 7.1
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "7.1",
+          "approved_decimal": "7.1"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "7.1",
+          "approved_decimal": "7.1"
+        }
+      ]
+    },
+    {
+      "name": "decision 6 number 2.0000000000000004 in unknown keys",
+      "note": "Decision 6: Unknown keys keep their numbers. Baseline: Foundation double. Approved: RFC 8259 exact decimal.",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1_text": "{\"customZones\": [{\"id\": \"abcdefab-cdef-abcd-efab-000000000001\", \"domain\": \"corp.example\", \"forwardIP\": \"10.0.0.53\", \"enabled\": true, \"weight\": 2.0000000000000004}], \"dnsOverrides\": [], \"unknownTop\": 2.0000000000000004}",
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 2.0000000000000004
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 2.0000000000000004
+        },
+        "error": null
+      },
+      "approved": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "weight": 2.0000000000000004
+            }
+          ],
+          "dnsOverrides": [],
+          "unknownTop": 2.0000000000000004
+        },
+        "error": null
+      },
+      "number_checks": [
+        {
+          "path": [
+            "document",
+            "customZones",
+            0,
+            "weight"
+          ],
+          "baseline_text": "2.0000000000000004",
+          "approved_decimal": "2.0000000000000004"
+        },
+        {
+          "path": [
+            "document",
+            "unknownTop"
+          ],
+          "baseline_text": "2.0000000000000004",
+          "approved_decimal": "2.0000000000000004"
+        }
+      ]
+    },
+    {
+      "name": "zone id with NUL then junk accepted as Foundation parses it",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000junk"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [
+            {
+              "domain": "corp.example",
+              "enabled": true,
+              "forwardIP": "10.0.0.53",
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001"
+            }
+          ],
+          "dnsOverrides": []
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "override id with NUL then non-ASCII junk accepted",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000002\u0000é😀",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": {
+          "customZones": [],
+          "dnsOverrides": [
+            {
+              "domain": "host.example",
+              "enabled": true,
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000002",
+              "qtype": "A",
+              "value": "192.0.2.1"
+            }
+          ]
+        },
+        "error": null
+      }
+    },
+    {
+      "name": "zone id with NUL then junk ending in whitespace",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000junk "
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id with NUL then zero width space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000​"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone id with NUL inside the 36 characters",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-00000000000\u00001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "duplicate id across a NUL tail and its canonical form",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000a"
+          }
+        ],
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+            "qtype": "A",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "duplicate id with two different NUL tails",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000a"
+          },
+          {
+            "domain": "other.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001\u0000b"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "disabled zone forwardIP with trailing zero width space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "corp.example",
+            "enabled": false,
+            "forwardIP": "192.0.2.1​",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "zone domain with leading zero width space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "customZones": [
+          {
+            "domain": "​corp.example",
+            "enabled": true,
+            "forwardIP": "10.0.0.53",
+            "id": "abcdefab-cdef-abcd-efab-000000000001"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    },
+    {
+      "name": "override qtype with trailing zero width space",
+      "meta": {
+        "op": "policy_validate_structural"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "domain": "host.example",
+            "enabled": true,
+            "id": "abcdefab-cdef-abcd-efab-000000000001",
+            "qtype": "A​",
+            "value": "192.0.2.1"
+          }
+        ]
+      },
+      "baseline": {
+        "document": null,
+        "error": "*"
+      }
+    }
+  ]
+}

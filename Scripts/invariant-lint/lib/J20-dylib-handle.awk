@@ -197,7 +197,7 @@ function check_handle(   i, k, oi, d, s, handle, localv, target, hd, guarded, un
     NOPEN = 0
     for (i = 1; i <= N; i++) {
         if (BLANK[i] ~ CLOSE_RE) {
-            violate(i, "`dlclose` in the agent target; the handle must live for the whole agent lifetime — every symbol pointer resolved from it stays live after teardown, and `stop()` releases tasks and the Tokio runtime, never the library")
+            violate(i, "`dlclose` is forbidden across Shared, MacDNSAgent and MacDNS; the handle must live for the whole process lifetime — every symbol pointer resolved from it stays live after teardown, and `stop()` releases tasks and the Tokio runtime, never the library")
         }
         if (BLANK[i] ~ OPEN_RE) {
             NOPEN++
@@ -206,17 +206,20 @@ function check_handle(   i, k, oi, d, s, handle, localv, target, hd, guarded, un
     }
 
     if (NOPEN == 0) {
-        scope_violate("no `dlopen` call in the agent target; the resolver dylib is not loaded here any more and J20's subject moved")
+        scope_violate("no `dlopen` call across Shared, MacDNSAgent and MacDNS; the resolver dylib is not loaded here any more and J20's subject moved")
         return
     }
     if (NOPEN > 1) {
         for (k = 1; k <= NOPEN; k++) {
-            violate(OPENAT[k], sprintf("`dlopen` call site %d of %d; the resolver dylib is opened once per agent lifetime and every later `start()` reuses the cached handle", k, NOPEN))
+            violate(OPENAT[k], sprintf("`dlopen` call site %d of %d; the resolver dylib is opened once in Sources/Shared/CoreDylib.swift and every later `start()` reuses the cached handle", k, NOPEN))
         }
         return
     }
 
     oi = OPENAT[1]
+    if (owner_file != "" && FILE[oi] != owner_file) {
+        violate(oi, "`dlopen` must live only in Sources/Shared/CoreDylib.swift; delegate dylib loading to CoreDylib instead of calling `dlopen` directly")
+    }
     d = enclosing_def(oi)
     if (d == 0) {
         violate(oi, "`dlopen` is not inside a function body; J20 cannot tell what guards it")

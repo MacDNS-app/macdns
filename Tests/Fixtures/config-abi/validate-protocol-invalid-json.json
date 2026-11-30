@@ -1,0 +1,109 @@
+{
+  "description": "dns_config_validate_json protocol errors: invalid_json. Each part is null for (NULL, 0), {\"null_with_length\": n} for (NULL, n), {\"text\": s} for the UTF-8 bytes of s, {\"hex\": h} for raw bytes, or {\"padded\": {prefix, fill, suffix, total_bytes}} for prefix + fill repeated + suffix of exactly total_bytes bytes. Depth counts open objects and arrays. Messages are free text and not compared.",
+  "cases": [
+    {
+      "name": "non-NULL empty meta",
+      "meta": {
+        "text": ""
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "trailing comma",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "byte order mark",
+      "meta": {
+        "hex": "efbbbf7b226f70223a226e6f5f737563685f6f70227d"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "comment",
+      "meta": {
+        "text": "/* c */{\"op\":\"no_such_op\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "two values",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\"}{}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "leading zero",
+      "meta": {
+        "text": "{\"op\":\"no_such_op\",\"n\":01}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "lone surrogate escape",
+      "meta": {
+        "text": "{\"op\":\"\\ud800\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    },
+    {
+      "name": "unescaped control character",
+      "meta": {
+        "text": "{\"op\":\"a\tb\"}"
+      },
+      "doc1": null,
+      "doc2": null,
+      "expect": {
+        "ok": false,
+        "code": "invalid_json",
+        "part": "meta"
+      }
+    }
+  ]
+}

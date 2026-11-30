@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+#[cfg(unix)]
+use super::containment::{
+    revalidate_named_ancestry, stat_at_nofollow, EntryKind, FileId, VerifiedDirChain,
+    VerifiedEnvIdentity,
+};
 use super::{BlockMatch, BlocklistEntry, BlocklistError, DomainName, Result};
 use heed::types::{Bytes, Unit};
 use heed::{CommitOrAbort, Database, EnvOpenOptions};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -41,8 +47,54 @@ impl BlocklistDb {
     pub fn open_for_write(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         std::fs::create_dir_all(path)?;
+        Self::create_at(path)
+    }
 
-        let env = Self::open_env(path)?;
+    /// Creates or opens the env `name` inside `dir` for writing. `dir` is
+    /// revalidated before the env directory is made with `mkdirat` and opened
+    /// with `O_NOFOLLOW`, and an existing `data.mdb` or `lock.mdb` must be a
+    /// regular file, so LMDB never opens a symlink or FIFO placed there. LMDB
+    /// itself only takes a path, so the chain, the env directory and both
+    /// files are revalidated by name after the open and before the first
+    /// write transaction. Any swap in between is `Containment`, the env is
+    /// closed again and nothing was written through it. Returns the env
+    /// directory's chain for the caller's fsync.
+    #[cfg(unix)]
+    pub(crate) fn open_for_write_in(
+        dir: &VerifiedDirChain,
+        name: &OsStr,
+    ) -> Result<(Self, VerifiedDirChain)> {
+        revalidate_named_ancestry(dir, None, None)?;
+        let env_dir = dir.descend(Path::new(name), true)?;
+        let existing_data = existing_regular(&env_dir, "data.mdb")?;
+        let existing_lock = existing_regular(&env_dir, "lock.mdb")?;
+        #[cfg(test)]
+        super::containment::test_hooks::fire("open_for_write_in:before_heed_open");
+        let env = Self::open_env(env_dir.path())?;
+
+        let identity = VerifiedEnvIdentity::capture(dir, name)?;
+        let unchanged = |before: Option<FileId>, after| before.is_none_or(|before| before == after);
+        let lock_matches = identity
+            .lock
+            .is_some_and(|lock| unchanged(existing_lock, lock));
+        if identity.env != env_dir.dir_id()
+            || !unchanged(existing_data, identity.data)
+            || !lock_matches
+        {
+            return Err(BlocklistError::Containment(format!(
+                "blocklist env {} was replaced while LMDB opened it",
+                env_dir.path().display()
+            )));
+        }
+        revalidate_named_ancestry(&env_dir, None, identity.env_files())?;
+        Ok((Self::create_database(env)?, env_dir))
+    }
+
+    fn create_at(path: &Path) -> Result<Self> {
+        Self::create_database(Self::open_env(path)?)
+    }
+
+    fn create_database(env: heed::Env) -> Result<Self> {
         let wtxn = env.write_txn()?;
         let db = env
             .create_databases_and_commit(wtxn, |opener, wtxn| -> Result<_> {
@@ -54,14 +106,6 @@ impl BlocklistDb {
         Ok(Self { env, db })
     }
 
-    pub(crate) fn existing_env_path(path: impl AsRef<Path>) -> bool {
-        path.as_ref().join("data.mdb").is_file()
-    }
-
-    pub(crate) fn validate_existing(path: impl AsRef<Path>) -> Result<()> {
-        Self::open(path).map(|_| ())
-    }
-
     fn require_existing_env(path: &Path) -> Result<()> {
         if !path.is_dir() {
             return Err(BlocklistError::Validation(format!(
@@ -70,7 +114,7 @@ impl BlocklistDb {
             )));
         }
 
-        if !Self::existing_env_path(path) {
+        if !path.join("data.mdb").is_file() {
             return Err(BlocklistError::Validation(format!(
                 "Blocklist DB is missing LMDB data file: {}",
                 path.display()
@@ -172,6 +216,21 @@ impl BlocklistDb {
     #[cfg(test)]
     pub(crate) fn hold_reader(&self) -> Result<heed::RoTxn<'_, heed::WithTls>> {
         Ok(self.env.read_txn()?)
+    }
+}
+
+/// The identity of `name` inside `dir` when it exists. Anything but a
+/// regular file is `Containment` and is never opened.
+#[cfg(unix)]
+fn existing_regular(dir: &VerifiedDirChain, name: &str) -> Result<Option<FileId>> {
+    match stat_at_nofollow(dir.dir_fd(), OsStr::new(name))? {
+        None => Ok(None),
+        Some(stat) if stat.kind == EntryKind::Regular => Ok(Some(stat.id)),
+        Some(stat) => Err(BlocklistError::Containment(format!(
+            "{} is a {:?}, not a regular file",
+            dir.path().join(name).display(),
+            stat.kind
+        ))),
     }
 }
 
@@ -455,5 +514,174 @@ mod tests {
 
         let result = db.check_with_parents(&subdomain).unwrap();
         assert_eq!(result, Some("example.com".to_string()));
+    }
+
+    use crate::lmdb::containment::test_support::is_containment;
+    use crate::lmdb::containment::{open_trusted_blocklists_root, test_hooks};
+    use std::ffi::OsStr;
+
+    #[test]
+    fn open_for_write_in_creates_the_env_inside_the_chain() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = open_trusted_blocklists_root(&dir, true).unwrap();
+
+        let (db, env) = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp")).unwrap();
+        db.insert(&DomainName::new("example.com").unwrap()).unwrap();
+
+        assert_eq!(env.path(), dir.join("build.tmp"));
+        assert!(dir.join("build.tmp/data.mdb").is_file());
+    }
+
+    #[test]
+    fn open_for_write_in_refuses_a_symlinked_env_name() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = open_trusted_blocklists_root(&dir, true).unwrap();
+        let external = temp.path().join("external");
+        std::fs::create_dir(&external).unwrap();
+        std::os::unix::fs::symlink(&external, dir.join("build.tmp")).unwrap();
+
+        assert!(is_containment(&BlocklistDb::open_for_write_in(
+            &root,
+            OsStr::new("build.tmp")
+        )));
+        assert_eq!(std::fs::read_dir(&external).unwrap().count(), 0);
+    }
+
+    /// LMDB opens by path. A root swapped after the env directory was made
+    /// and before LMDB opened it sends the open to the replacement, and the
+    /// revalidation after the open must catch that.
+    #[test]
+    fn open_for_write_in_detects_an_ancestor_swapped_around_the_lmdb_open() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = open_trusted_blocklists_root(&dir, true).unwrap();
+        let moved = temp.path().join("moved");
+        let (swap_dir, swap_moved) = (dir.clone(), moved.clone());
+        test_hooks::arm("open_for_write_in:before_heed_open", move || {
+            std::fs::rename(&swap_dir, &swap_moved).unwrap();
+            std::fs::create_dir_all(swap_dir.join("build.tmp")).unwrap();
+        });
+
+        let result = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp"));
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        assert!(moved.join("build.tmp").is_dir());
+        assert!(!moved.join("build.tmp/data.mdb").exists());
+    }
+
+    /// An env outside the trusted tree, holding one key in a database that is
+    /// not `blocklist`.
+    fn foreign_env(path: &Path) {
+        std::fs::create_dir_all(path).unwrap();
+        // SAFETY: the test owns this env and nothing else opens it.
+        let env = unsafe {
+            EnvOpenOptions::new()
+                .max_dbs(2)
+                .map_size(1024 * 1024)
+                .open(path)
+                .unwrap()
+        };
+        let wtxn = env.write_txn().unwrap();
+        let other: Database<Bytes, Unit> = env
+            .create_databases_and_commit(wtxn, |opener, wtxn| -> heed::Result<_> {
+                Ok(CommitOrAbort::<_, ()>::Commit(
+                    opener.create_database(wtxn, Some("other"))?,
+                ))
+            })
+            .unwrap()
+            .unwrap_commit();
+        let mut wtxn = env.write_txn().unwrap();
+        other.put(&mut wtxn, b"key", &()).unwrap();
+        wtxn.commit().unwrap();
+        env.prepare_for_closing().wait();
+    }
+
+    /// The swap lands LMDB on a foreign env. The revalidation after the open
+    /// must come before the first write transaction, so the foreign env never
+    /// gains a `blocklist` database.
+    #[test]
+    fn open_for_write_in_writes_nothing_into_a_swapped_in_foreign_env() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = open_trusted_blocklists_root(&dir, true).unwrap();
+        let foreign = temp.path().join("foreign");
+        foreign_env(&foreign.join("build.tmp"));
+        let before = std::fs::read(foreign.join("build.tmp/data.mdb")).unwrap();
+        let moved = temp.path().join("moved");
+        let (swap_dir, swap_moved, swap_foreign) = (dir.clone(), moved.clone(), foreign.clone());
+        test_hooks::arm("open_for_write_in:before_heed_open", move || {
+            std::fs::rename(&swap_dir, &swap_moved).unwrap();
+            std::fs::rename(&swap_foreign, &swap_dir).unwrap();
+        });
+
+        let result = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp"));
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        assert_eq!(
+            std::fs::read(dir.join("build.tmp/data.mdb")).unwrap(),
+            before
+        );
+        assert!(matches!(
+            BlocklistDb::open(dir.join("build.tmp")),
+            Err(BlocklistError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn open_for_write_in_refuses_symlinked_env_files_without_following_them() {
+        for file in ["data.mdb", "lock.mdb"] {
+            let temp = TempDir::new().unwrap();
+            let dir = temp.path().join("blocklists");
+            let root = open_trusted_blocklists_root(&dir, true).unwrap();
+            let target = temp.path().join("target");
+            std::fs::write(&target, b"outside").unwrap();
+            std::fs::create_dir(dir.join("build.tmp")).unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("build.tmp").join(file)).unwrap();
+
+            let result = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp"));
+
+            assert!(is_containment(&result), "{file}: {:?}", result.err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"outside", "{file}");
+        }
+    }
+
+    #[test]
+    fn open_for_write_in_refuses_fifo_env_files_without_blocking() {
+        use crate::lmdb::containment::test_support::{mkfifo, within_two_seconds};
+
+        for file in ["data.mdb", "lock.mdb"] {
+            let temp = TempDir::new().unwrap();
+            let dir = temp.path().join("blocklists");
+            let root = open_trusted_blocklists_root(&dir, true).unwrap();
+            std::fs::create_dir(dir.join("build.tmp")).unwrap();
+            mkfifo(&dir.join("build.tmp").join(file));
+
+            let refused = within_two_seconds(move || {
+                is_containment(&BlocklistDb::open_for_write_in(
+                    &root,
+                    OsStr::new("build.tmp"),
+                ))
+            });
+
+            assert!(refused, "{file}");
+        }
+    }
+
+    /// The chain must be revalidated before `mkdirat` runs through the held
+    /// descriptor, or a moved root gains the env directory.
+    #[test]
+    fn open_for_write_in_creates_nothing_in_a_root_moved_before_the_call() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("blocklists");
+        let root = open_trusted_blocklists_root(&dir, true).unwrap();
+        let moved = temp.path().join("moved");
+        std::fs::rename(&dir, &moved).unwrap();
+
+        let result = BlocklistDb::open_for_write_in(&root, OsStr::new("build.tmp"));
+
+        assert!(is_containment(&result), "{:?}", result.err());
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
     }
 }

@@ -82,6 +82,24 @@ public enum FullConfigPayloadPolicy {
         JSONSerialization.isValidJSONObject(config)
     }
 
+    /// The first integer lookup-history key whose value is a floating-point
+    /// number, such as `30.0`. `JSONSerialization` writes `30.0` as `30`, so
+    /// once a payload is encoded the configuration core can no longer see that
+    /// it was the wrong type. The XPC boundary checks it before encoding.
+    public static func historyIntegerWrittenAsFloat(in config: [String: Any]) -> String? {
+        [
+            QueryHistorySettings.retentionDaysKey,
+            QueryHistorySettings.popularCountKey,
+            QueryHistorySettings.popularDaysKey,
+        ].first { key in config[key].map(isFloat) ?? false }
+    }
+
+    /// Whether `value` is an `NSNumber` holding a floating-point value.
+    public static func isFloat(_ value: Any) -> Bool {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID() else { return false }
+        return CFNumberIsFloatType(number)
+    }
+
     /// Applies `allowedClasses` to the Agent's exported interface and the App's
     /// remote interface alike.
     public static func restrictPayloadClasses(on interface: NSXPCInterface) {
