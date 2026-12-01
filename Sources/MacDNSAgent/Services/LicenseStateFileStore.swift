@@ -66,14 +66,11 @@ struct LicenseTrustedTimeMark: Codable, Equatable, Sendable {
     let serverTime: Date
 }
 
-/// Reads and writes the persisted license state and its fail-closed sidecar.
-///
-/// Every file this store creates holds either the plaintext license key or a
-/// durable admission decision, so all writes go through `writeAtomically`, which
-/// creates both the temporary and the final file `0600` instead of inheriting the
-/// launchd umask.
+/// Reads and writes the persisted license state and its fail-closed sidecars
+/// through the Rust license core, which owns locking and atomic `0600` writes.
 struct LicenseStateFileStore {
     let path: URL
+    let dylib: CoreDylib
 
     var failClosedPath: URL {
         path.appendingPathExtension("fail-closed")
@@ -87,224 +84,166 @@ struct LicenseStateFileStore {
         path.appendingPathExtension("trusted-time")
     }
 
-    init(path: URL) {
+    init(path: URL, dylib: CoreDylib = .shared) {
         self.path = path
+        self.dylib = dylib
     }
 
     func load() -> LicenseStateFileLoadResult {
-        do {
-            return try StateFileLock.withExclusiveLock(stateFile: path) {
-                switch loadData(at: path, label: "License path") {
-                case .missing:
-                    return .missing
-                case .loaded(let data):
-                    do {
-                        return .loaded(
-                            try JSONCoding.decoder.decode(
-                                LicenseState.self,
-                                from: data
-                            )
-                        )
-                    } catch {
-                        return .invalid(error.localizedDescription)
-                    }
-                case .ioFailure(let reason):
-                    return .ioFailure(reason)
-                }
-            }
-        } catch {
-            return .ioFailure(error.localizedDescription)
+        switch loadJSON(op: "store_load_license", as: LicenseState.self) {
+        case .missing:
+            return .missing
+        case .loaded(let state):
+            return .loaded(state)
+        case .invalid(let reason):
+            return .invalid(reason)
+        case .ioFailure(let reason):
+            return .ioFailure(reason)
         }
     }
 
     func save(_ state: LicenseState) -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                let data = try JSONCoding.encoder.encode(state)
-                try writeAtomically(data, to: path)
-            }
-            return true
-        } catch {
-            AgentLogger.shared.error(
-                "Failed to save license state: \(error.localizedDescription)"
-            )
-            return false
-        }
+        saveJSON(op: "store_save_license", value: state, label: "license state")
     }
 
     func loadAdmissionJournal() -> LicenseAdmissionJournalFileLoadResult {
-        do {
-            return try StateFileLock.withExclusiveLock(stateFile: path) {
-                switch loadData(
-                    at: admissionJournalPath,
-                    label: "License admission journal path"
-                ) {
-                case .missing:
-                    return .missing
-                case .loaded(let data):
-                    do {
-                        return .loaded(
-                            try JSONCoding.decoder.decode(
-                                LicenseAdmissionJournalEntry.self,
-                                from: data
-                            )
-                        )
-                    } catch {
-                        return .invalid(error.localizedDescription)
-                    }
-                case .ioFailure(let reason):
-                    return .ioFailure(reason)
-                }
-            }
-        } catch {
-            return .ioFailure(error.localizedDescription)
+        switch loadJSON(
+            op: "store_load_admission_journal",
+            as: LicenseAdmissionJournalEntry.self
+        ) {
+        case .missing:
+            return .missing
+        case .loaded(let entry):
+            return .loaded(entry)
+        case .invalid(let reason):
+            return .invalid(reason)
+        case .ioFailure(let reason):
+            return .ioFailure(reason)
         }
     }
 
     func saveAdmissionJournal(_ entry: LicenseAdmissionJournalEntry) -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                let data = try JSONCoding.encoder.encode(entry)
-                try writeAtomically(data, to: admissionJournalPath)
-            }
-            return true
-        } catch {
-            AgentLogger.shared.error(
-                "Failed to save license admission journal: \(error.localizedDescription)"
-            )
-            return false
-        }
+        saveJSON(
+            op: "store_save_admission_journal",
+            value: entry,
+            label: "license admission journal"
+        )
     }
 
     func clearAdmissionJournal() -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                try removeFileIfPresent(
-                    at: admissionJournalPath,
-                    directoryError: "License admission journal path is a directory"
-                )
-            }
-            return true
-        } catch {
-            AgentLogger.shared.error(
-                "Failed to clear license admission journal: \(error.localizedDescription)"
-            )
-            return false
-        }
+        clearFile(
+            op: "store_clear_admission_journal",
+            label: "license admission journal"
+        )
     }
 
     func loadFailClosedState() -> LicenseFailClosedStateFileLoadResult {
-        do {
-            return try StateFileLock.withExclusiveLock(stateFile: path) {
-                switch loadData(
-                    at: failClosedPath,
-                    label: "License fail-closed path"
-                ) {
-                case .missing:
-                    return .missing
-                case .loaded(let data):
-                    do {
-                        return .loaded(
-                            try JSONCoding.decoder.decode(
-                                LicenseFailClosedState.self,
-                                from: data
-                            )
-                        )
-                    } catch {
-                        return .invalid(error.localizedDescription)
-                    }
-                case .ioFailure(let reason):
-                    return .ioFailure(reason)
-                }
-            }
-        } catch {
-            return .ioFailure(error.localizedDescription)
+        switch loadJSON(
+            op: "store_load_fail_closed",
+            as: LicenseFailClosedState.self
+        ) {
+        case .missing:
+            return .missing
+        case .loaded(let state):
+            return .loaded(state)
+        case .invalid(let reason):
+            return .invalid(reason)
+        case .ioFailure(let reason):
+            return .ioFailure(reason)
         }
     }
 
     func saveFailClosedState(_ state: LicenseFailClosedState) -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                let data = try JSONCoding.encoder.encode(state)
-                try writeAtomically(data, to: failClosedPath)
-            }
-            return true
-        } catch {
-            AgentLogger.shared.error(
-                "Failed to save license fail-closed state: \(error.localizedDescription)"
-            )
-            return false
-        }
+        saveJSON(
+            op: "store_save_fail_closed",
+            value: state,
+            label: "license fail-closed state"
+        )
     }
 
     func clearFailClosedState() -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                try removeFileIfPresent(
-                    at: failClosedPath,
-                    directoryError: "License fail-closed path is a directory"
-                )
-            }
-            return true
-        } catch {
-            AgentLogger.shared.error(
-                "Failed to clear license fail-closed state: \(error.localizedDescription)"
-            )
-            return false
-        }
+        clearFile(
+            op: "store_clear_fail_closed",
+            label: "license fail-closed state"
+        )
     }
 
     func loadTrustedTimeMark() -> LicenseTrustedTimeMarkLoadResult {
-        do {
-            return try StateFileLock.withExclusiveLock(stateFile: path) {
-                switch loadData(
-                    at: trustedTimePath,
-                    label: "License trusted time path"
-                ) {
-                case .missing:
-                    guard
-                        case .loaded(let data) = loadData(
-                            at: path,
-                            label: "License path"
-                        )
-                    else {
-                        return .missing
-                    }
-                    let state = try? JSONCoding.decoder.decode(
-                        LicenseState.self,
-                        from: data
-                    )
-                    return .missingWithPersistedLicense(
-                        lastValidatedAt: state?.lastValidatedAt
-                    )
-                case .loaded(let data):
-                    do {
-                        return .loaded(
-                            try JSONCoding.decoder.decode(
-                                LicenseTrustedTimeMark.self,
-                                from: data
-                            )
-                        )
-                    } catch {
-                        return .invalid(error.localizedDescription)
-                    }
-                case .ioFailure(let reason):
-                    return .ioFailure(reason)
-                }
-            }
-        } catch {
+        let op = "store_load_trusted_time_mark"
+        let meta: [String: Any] = [
+            "op": op,
+            "path": path.path,
+        ]
+        switch LicenseOp.run(meta, dylib: dylib) {
+        case .failure(let error):
             return .lockFailure(error.localizedDescription)
+        case .success(let data):
+            guard
+                case .success(let outcome) = LicenseOp.string(data, "outcome", op: op),
+                case .success(let markSecs) = LicenseOp.nullableDouble(
+                    data,
+                    "mark_epoch_secs",
+                    op: op
+                ),
+                case .success(let lastValidatedSecs) = LicenseOp.nullableDouble(
+                    data,
+                    "last_validated_epoch_secs",
+                    op: op
+                ),
+                case .success(let reason) = LicenseOp.nullableString(
+                    data,
+                    "reason",
+                    op: op
+                )
+            else {
+                return .lockFailure("Malformed trusted time mark response from core")
+            }
+
+            switch outcome {
+            case "missing":
+                return .missing
+            case "missing_with_persisted_license":
+                return .missingWithPersistedLicense(
+                    lastValidatedAt: lastValidatedSecs.map {
+                        Date(timeIntervalSince1970: $0)
+                    }
+                )
+            case "loaded":
+                guard let markSecs else {
+                    return .invalid("Missing trusted time mark timestamp")
+                }
+                return .loaded(
+                    LicenseTrustedTimeMark(
+                        serverTime: Date(timeIntervalSince1970: markSecs)
+                    )
+                )
+            case "invalid":
+                return .invalid(reason ?? "Invalid trusted time mark")
+            case "io_failure":
+                return .ioFailure(reason ?? "I/O failure reading trusted time mark")
+            case "lock_failure":
+                return .lockFailure(reason ?? "Lock failure reading trusted time mark")
+            default:
+                return .lockFailure("Unexpected trusted time mark outcome: \(outcome)")
+            }
         }
     }
 
     func saveTrustedTimeMark(_ mark: LicenseTrustedTimeMark) -> Bool {
-        do {
-            try StateFileLock.withExclusiveLock(stateFile: path) {
-                let data = try JSONCoding.encoder.encode(mark)
-                try writeAtomically(data, to: trustedTimePath)
+        let op = "store_save_trusted_time_mark"
+        let meta: [String: Any] = [
+            "op": op,
+            "path": path.path,
+            "server_time_epoch_secs": mark.serverTime.timeIntervalSince1970,
+        ]
+        switch LicenseOp.run(meta, dylib: dylib) {
+        case .success(let data):
+            if case .success(true) = LicenseOp.boolean(data, "saved", op: op) {
+                return true
             }
-            return true
-        } catch {
+            AgentLogger.shared.error("Failed to save trusted license time")
+            return false
+        case .failure(let error):
             AgentLogger.shared.error(
                 "Failed to save trusted license time: \(error.localizedDescription)"
             )
@@ -312,100 +251,115 @@ struct LicenseStateFileStore {
         }
     }
 
-    private enum DataLoadResult {
+    private enum DecodedLoadResult<T> {
         case missing
-        case loaded(Data)
+        case loaded(T)
+        case invalid(String)
         case ioFailure(String)
     }
 
-    /// Writes `data` so neither the temporary nor the final file is ever readable
-    /// by another user, regardless of the launchd umask.
-    private func writeAtomically(_ data: Data, to file: URL) throws {
-        let permissions: [FileAttributeKey: Any] = [
-            .posixPermissions: NSNumber(value: Int16(0o600))
+    private func loadJSON<T: Decodable>(
+        op: String,
+        as type: T.Type
+    ) -> DecodedLoadResult<T> {
+        let meta: [String: Any] = [
+            "op": op,
+            "path": path.path,
         ]
-        let temporary = file.deletingLastPathComponent()
-            .appendingPathComponent(
-                ".\(file.lastPathComponent).\(UUID().uuidString).tmp"
-            )
-
-        guard
-            FileManager.default.createFile(
-                atPath: temporary.path,
-                contents: data,
-                attributes: permissions
-            )
-        else {
-            throw NSError(
-                domain: "LicenseStateFileStore",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Failed to create temporary license file at \(temporary.path)"
-                ]
-            )
-        }
-
-        guard rename(temporary.path, file.path) == 0 else {
-            let code = errno
-            try? FileManager.default.removeItem(at: temporary)
-            throw NSError(
-                domain: NSPOSIXErrorDomain,
-                code: Int(code),
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Failed to replace \(file.lastPathComponent): \(String(cString: strerror(code)))"
-                ]
-            )
-        }
-
-        try FileManager.default.setAttributes(
-            permissions,
-            ofItemAtPath: file.path
-        )
-    }
-
-    private func removeFileIfPresent(
-        at file: URL,
-        directoryError: String
-    ) throws {
-        var isDirectory: ObjCBool = false
-        guard
-            FileManager.default.fileExists(
-                atPath: file.path,
-                isDirectory: &isDirectory
-            )
-        else {
-            return
-        }
-        guard !isDirectory.boolValue else {
-            throw NSError(
-                domain: "LicenseStateFileStore",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: directoryError]
-            )
-        }
-        try FileManager.default.removeItem(at: file)
-    }
-
-    private func loadData(at file: URL, label: String) -> DataLoadResult {
-        var isDirectory: ObjCBool = false
-        guard
-            FileManager.default.fileExists(
-                atPath: file.path,
-                isDirectory: &isDirectory
-            )
-        else {
-            return .missing
-        }
-        guard !isDirectory.boolValue else {
-            return .ioFailure("\(label) is a directory")
-        }
-
-        do {
-            return .loaded(try Data(contentsOf: file))
-        } catch {
+        switch LicenseOp.run(meta, dylib: dylib) {
+        case .failure(let error):
             return .ioFailure(error.localizedDescription)
+        case .success(let data):
+            guard
+                case .success(let outcome) = LicenseOp.string(data, "outcome", op: op),
+                case .success(let jsonB64) = LicenseOp.nullableString(
+                    data,
+                    "json_b64",
+                    op: op
+                ),
+                case .success(let reason) = LicenseOp.nullableString(
+                    data,
+                    "reason",
+                    op: op
+                )
+            else {
+                return .ioFailure("Malformed store response from core")
+            }
+
+            switch outcome {
+            case "missing":
+                return .missing
+            case "loaded":
+                guard let jsonB64, let raw = Data(base64Encoded: jsonB64) else {
+                    return .ioFailure("Malformed base64 payload from core")
+                }
+                do {
+                    return .loaded(try JSONCoding.decoder.decode(type, from: raw))
+                } catch {
+                    return .invalid(error.localizedDescription)
+                }
+            case "invalid":
+                return .invalid(reason ?? "Invalid JSON payload")
+            case "io_failure":
+                return .ioFailure(reason ?? "I/O failure")
+            default:
+                return .ioFailure("Unexpected store outcome: \(outcome)")
+            }
+        }
+    }
+
+    private func saveJSON<T: Encodable>(
+        op: String,
+        value: T,
+        label: String
+    ) -> Bool {
+        let encoded: Data
+        do {
+            encoded = try JSONCoding.encoder.encode(value)
+        } catch {
+            AgentLogger.shared.error(
+                "Failed to encode \(label): \(error.localizedDescription)"
+            )
+            return false
+        }
+
+        let meta: [String: Any] = [
+            "op": op,
+            "path": path.path,
+            "json_b64": encoded.base64EncodedString(),
+        ]
+        switch LicenseOp.run(meta, dylib: dylib) {
+        case .success(let data):
+            if case .success(true) = LicenseOp.boolean(data, "saved", op: op) {
+                return true
+            }
+            AgentLogger.shared.error("Failed to save \(label)")
+            return false
+        case .failure(let error):
+            AgentLogger.shared.error(
+                "Failed to save \(label): \(error.localizedDescription)"
+            )
+            return false
+        }
+    }
+
+    private func clearFile(op: String, label: String) -> Bool {
+        let meta: [String: Any] = [
+            "op": op,
+            "path": path.path,
+        ]
+        switch LicenseOp.run(meta, dylib: dylib) {
+        case .success(let data):
+            if case .success(true) = LicenseOp.boolean(data, "cleared", op: op) {
+                return true
+            }
+            AgentLogger.shared.error("Failed to clear \(label)")
+            return false
+        case .failure(let error):
+            AgentLogger.shared.error(
+                "Failed to clear \(label): \(error.localizedDescription)"
+            )
+            return false
         }
     }
 }

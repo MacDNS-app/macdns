@@ -16,16 +16,39 @@ public enum CaptivePortalCompatibilityMode: String, Codable, Equatable, Sendable
     /// network.
     case approvedFullBypass
 
+    fileprivate init?(abiMode: String) {
+        switch abiMode {
+        case "none":
+            self = .none
+        case "scoped_forwarding":
+            self = .scopedForwarding
+        case "approved_full_bypass":
+            self = .approvedFullBypass
+        default:
+            return nil
+        }
+    }
+
     /// Derives the mode from the agent's authoritative runtime flags, the only
     /// channel that carries interception state to the App.
     public static func from(
         fullBypassActive: Bool,
-        forwarding: Bool
+        forwarding: Bool,
+        dylib: CoreDylib = .shared
     ) -> CaptivePortalCompatibilityMode {
-        if fullBypassActive {
-            return .approvedFullBypass
+        let op = "compatibility_mode_from_flags"
+        let meta: [String: Any] = [
+            "op": op,
+            "full_bypass_active": fullBypassActive,
+            "forwarding": forwarding,
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let rawMode) = CaptiveOp.string(data, "mode", op: op),
+            let mode = CaptivePortalCompatibilityMode(abiMode: rawMode)
+        {
+            return mode
         }
-        return forwarding ? .scopedForwarding : .none
+        return fullBypassActive ? .approvedFullBypass : (forwarding ? .scopedForwarding : .none)
     }
 }
 
@@ -51,19 +74,48 @@ public struct CaptivePortalFullBypassApproval: Equatable, Sendable {
 
     public static func grant(
         networkIdentity: String,
-        at now: Date
+        at now: Date,
+        dylib: CoreDylib = .shared
     ) -> CaptivePortalFullBypassApproval {
-        CaptivePortalFullBypassApproval(
-            networkIdentity: networkIdentity,
-            expiresAt: now.addingTimeInterval(window)
-        )
+        let op = "approval_grant"
+        let meta: [String: Any] = [
+            "op": op,
+            "network_identity": networkIdentity,
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let grantedIdentity) = CaptiveOp.string(data, "network_identity", op: op),
+            case .success(let expiresAtEpochSecs) = CaptiveOp.double(data, "expires_at_epoch_secs", op: op),
+            expiresAtEpochSecs.isFinite
+        {
+            return CaptivePortalFullBypassApproval(
+                networkIdentity: grantedIdentity,
+                expiresAt: Date(timeIntervalSince1970: expiresAtEpochSecs)
+            )
+        }
+        // Fail closed: an immediately expired approval never authorizes bypass.
+        return CaptivePortalFullBypassApproval(networkIdentity: networkIdentity, expiresAt: now)
     }
 
-    public func authorizes(networkIdentity: String?, at now: Date) -> Bool {
-        guard let networkIdentity, networkIdentity == self.networkIdentity else {
-            return false
+    public func authorizes(
+        networkIdentity: String?,
+        at now: Date,
+        dylib: CoreDylib = .shared
+    ) -> Bool {
+        let op = "approval_authorizes"
+        let meta: [String: Any] = [
+            "op": op,
+            "approval_network_identity": self.networkIdentity,
+            "approval_expires_at_epoch_secs": expiresAt.timeIntervalSince1970,
+            "network_identity": networkIdentity.map { $0 as Any } ?? NSNull(),
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let authorized) = CaptiveOp.boolean(data, "authorized", op: op)
+        {
+            return authorized
         }
-        return now < expiresAt
+        return false
     }
 }
 
@@ -83,6 +135,21 @@ public enum CaptiveFullBypassContinuation: Equatable, Sendable {
     /// authorize a later transition.
     case dropApproval
     case none
+
+    fileprivate init?(abiValue: String) {
+        switch abiValue {
+        case "keep_bypass":
+            self = .keepBypass
+        case "revoke_bypass":
+            self = .revokeBypass
+        case "drop_approval":
+            self = .dropApproval
+        case "none":
+            self = .none
+        default:
+            return nil
+        }
+    }
 }
 
 /// Decides what a captive-portal probe result is allowed to change.
@@ -112,14 +179,27 @@ public struct CaptivePortalDecisionPolicy: Equatable {
     }
 
     public var mode: CaptivePortalCompatibilityMode {
-        guard portalSuspected else { return .none }
-        guard
-            approval?.authorizes(networkIdentity: networkIdentity, at: now)
-                == true
-        else {
-            return .scopedForwarding
+        mode(dylib: .shared)
+    }
+
+    public func mode(dylib: CoreDylib) -> CaptivePortalCompatibilityMode {
+        let op = "decision_policy_mode"
+        let meta: [String: Any] = [
+            "op": op,
+            "portal_suspected": portalSuspected,
+            "network_identity": networkIdentity.map { $0 as Any } ?? NSNull(),
+            "approval_network_identity": approval.map { $0.networkIdentity as Any } ?? NSNull(),
+            "approval_expires_at_epoch_secs": approval.map { $0.expiresAt.timeIntervalSince1970 as Any } ?? NSNull(),
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let rawMode) = CaptiveOp.string(data, "mode", op: op),
+            let resolved = CaptivePortalCompatibilityMode(abiMode: rawMode)
+        {
+            return resolved
         }
-        return .approvedFullBypass
+        // Fail closed: never authorize full bypass when the core is unavailable.
+        return portalSuspected ? .scopedForwarding : .none
     }
 
     /// Re-evaluates an authorization against the live bypass state.
@@ -130,15 +210,28 @@ public struct CaptivePortalDecisionPolicy: Equatable {
         fullBypassActive: Bool,
         networkIdentity: String?,
         approval: CaptivePortalFullBypassApproval?,
-        now: Date
+        now: Date,
+        dylib: CoreDylib = .shared
     ) -> CaptiveFullBypassContinuation {
-        let authorized =
-            approval?.authorizes(networkIdentity: networkIdentity, at: now)
-            == true
-        if fullBypassActive {
-            return authorized ? .keepBypass : .revokeBypass
+        let op = "decision_policy_continuation"
+        let meta: [String: Any] = [
+            "op": op,
+            "full_bypass_active": fullBypassActive,
+            "network_identity": networkIdentity.map { $0 as Any } ?? NSNull(),
+            "approval_network_identity": approval.map { $0.networkIdentity as Any } ?? NSNull(),
+            "approval_expires_at_epoch_secs": approval.map { $0.expiresAt.timeIntervalSince1970 as Any } ?? NSNull(),
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let rawContinuation) = CaptiveOp.string(data, "continuation", op: op),
+            let resolved = CaptiveFullBypassContinuation(abiValue: rawContinuation)
+        {
+            return resolved
         }
-        guard approval != nil, !authorized else { return .none }
-        return .dropApproval
+        // Fail closed: revoke an active bypass or drop any lingering approval.
+        if fullBypassActive {
+            return .revokeBypass
+        }
+        return approval != nil ? .dropApproval : .none
     }
 }

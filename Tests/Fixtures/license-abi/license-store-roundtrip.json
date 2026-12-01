@@ -1,0 +1,300 @@
+{
+  "comment": [
+    "Swift: JSONCoding + LicenseState, LicenseFailClosedState, LicenseAdmissionJournalEntry, LicenseTrustedTimeMark, and LicenseInfoFileFallback.",
+    "Foundation JSONEncoder encodes Date as seconds since Apple reference date 2001-01-01T00:00:00Z (unix_epoch - 978307200.0) and Data as standard base64.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "roundtrip LicenseState minimal unknown",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "license_state",
+        "json_text": "{\"deactivationPending\":false,\"machineReactivationPending\":false,\"status\":\"unknown\"}"
+      },
+      "baseline": {
+        "status": "unknown",
+        "license_key": null,
+        "license_id": null,
+        "machine_id": null,
+        "expires_at_ref_secs": null,
+        "last_validated_at_ref_secs": null,
+        "deactivation_pending": false,
+        "machine_reactivation_pending": false,
+        "receipt_body_b64": null,
+        "receipt_date": null,
+        "receipt_signature": null
+      }
+    },
+    {
+      "name": "roundtrip LicenseState full valid with receipt",
+      "note": "expiresAt = unix 1800000000 (ref 821692800), lastValidatedAt = unix 1700000000 (ref 721692800).",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "license_state",
+        "json_text": "{\"deactivationPending\":false,\"expiresAt\":821692800,\"lastValidatedAt\":721692800,\"licenseId\":\"lic-uuid-1\",\"licenseKey\":\"KEY-1234-ABCD\",\"machineId\":\"mach-uuid-1\",\"machineReactivationPending\":false,\"status\":\"valid\",\"validationReceipt\":{\"body\":\"eyJtZXRhIjp7InZhbGlkIjp0cnVlLCJub25jZSI6N30sImRhdGEiOnsiaWQiOiJsaWNlbnNlLTEifX0=\",\"date\":\"Tue, 14 Nov 2023 22:13:20 GMT\",\"signature\":\"keyid=\\\"account-1\\\", algorithm=\\\"ed25519\\\", signature=\\\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\\\", headers=\\\"(request-target) host date digest\\\"\"}}"
+      },
+      "baseline": {
+        "status": "valid",
+        "license_key": "KEY-1234-ABCD",
+        "license_id": "lic-uuid-1",
+        "machine_id": "mach-uuid-1",
+        "expires_at_ref_secs": 821692800.0,
+        "last_validated_at_ref_secs": 721692800.0,
+        "deactivation_pending": false,
+        "machine_reactivation_pending": false,
+        "receipt_body_b64": "eyJtZXRhIjp7InZhbGlkIjp0cnVlLCJub25jZSI6N30sImRhdGEiOnsiaWQiOiJsaWNlbnNlLTEifX0=",
+        "receipt_date": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\", headers=\"(request-target) host date digest\""
+      }
+    },
+    {
+      "name": "roundtrip LicenseState trial with reactivation pending",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "license_state",
+        "json_text": "{\"expiresAt\":821692800,\"machineReactivationPending\":true,\"status\":\"trial\"}"
+      },
+      "baseline": {
+        "status": "trial",
+        "license_key": null,
+        "license_id": null,
+        "machine_id": null,
+        "expires_at_ref_secs": 821692800.0,
+        "last_validated_at_ref_secs": null,
+        "deactivation_pending": null,
+        "machine_reactivation_pending": true,
+        "receipt_body_b64": null,
+        "receipt_date": null,
+        "receipt_signature": null
+      }
+    },
+    {
+      "name": "roundtrip LicenseFailClosedState with engagedAt",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "fail_closed_state",
+        "json_text": "{\"engagedAt\":721692800,\"reason\":\"stateLoadFailed\"}"
+      },
+      "baseline": {
+        "reason": "stateLoadFailed",
+        "engaged_at_ref_secs": 721692800.0
+      }
+    },
+    {
+      "name": "roundtrip LicenseFailClosedState without engagedAt",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "fail_closed_state",
+        "json_text": "{\"reason\":\"networkGraceExpired\"}"
+      },
+      "baseline": {
+        "reason": "networkGraceExpired",
+        "engaged_at_ref_secs": null
+      }
+    },
+    {
+      "name": "roundtrip LicenseAdmissionJournalEntry",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "admission_journal_entry",
+        "json_text": "{\"armedAt\":721692800}"
+      },
+      "baseline": {
+        "armed_at_ref_secs": 721692800.0
+      }
+    },
+    {
+      "name": "roundtrip LicenseTrustedTimeMark",
+      "meta": {
+        "op": "store_json_roundtrip",
+        "model": "trusted_time_mark",
+        "json_text": "{\"serverTime\":721692800}"
+      },
+      "baseline": {
+        "server_time_ref_secs": 721692800.0
+      }
+    },
+    {
+      "name": "fallback missing support dir is fresh install",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": false,
+        "license_json": null,
+        "fail_closed_json": null,
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": false,
+        "status": null,
+        "is_service_allowed": null,
+        "failure_description": null,
+        "failure_description_prefix": null,
+        "failure_description_present": false
+      }
+    },
+    {
+      "name": "fallback missing license.json and no sidecars",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": null,
+        "fail_closed_json": null,
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": false,
+        "status": null,
+        "is_service_allowed": null,
+        "failure_description": null,
+        "failure_description_prefix": null,
+        "failure_description_present": false
+      }
+    },
+    {
+      "name": "fallback missing license.json with fail-closed sidecar blocks",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": null,
+        "fail_closed_json": "{\"reason\":\"stateLoadFailed\",\"engagedAt\":721692800}",
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "unknown",
+        "is_service_allowed": false,
+        "failure_description": "License fail-closed marker is present",
+        "failure_description_prefix": null,
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback missing license.json with admission-journal sidecar blocks",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": null,
+        "fail_closed_json": null,
+        "admission_journal_json": "{\"armedAt\":721692800}"
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "unknown",
+        "is_service_allowed": false,
+        "failure_description": "License admission journal is present",
+        "failure_description_prefix": null,
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback active license.json and no sidecars allows service",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{\"status\":\"valid\",\"expiresAt\":3124137600,\"machineReactivationPending\":false}",
+        "fail_closed_json": null,
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "valid",
+        "is_service_allowed": true,
+        "failure_description": null,
+        "failure_description_prefix": null,
+        "failure_description_present": false
+      }
+    },
+    {
+      "name": "fallback active license.json with fail-closed sidecar denies service",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{\"status\":\"valid\",\"expiresAt\":3124137600,\"machineReactivationPending\":false}",
+        "fail_closed_json": "{\"reason\":\"networkGraceExpired\",\"engagedAt\":721692800}",
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "valid",
+        "is_service_allowed": false,
+        "failure_description": "License fail-closed marker is present",
+        "failure_description_prefix": null,
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback active license.json with admission-journal sidecar denies service",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{\"status\":\"valid\",\"expiresAt\":3124137600,\"machineReactivationPending\":false}",
+        "fail_closed_json": null,
+        "admission_journal_json": "{\"armedAt\":721692800}"
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "valid",
+        "is_service_allowed": false,
+        "failure_description": "License admission journal is present",
+        "failure_description_prefix": null,
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback active license.json with corrupt fail-closed sidecar denies service",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{\"status\":\"valid\",\"expiresAt\":3124137600,\"machineReactivationPending\":false}",
+        "fail_closed_json": "{corrupt",
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "valid",
+        "is_service_allowed": false,
+        "failure_description": null,
+        "failure_description_prefix": "License fail-closed marker is invalid: ",
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback corrupt license.json returns fail-closed unknown",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{not-json",
+        "fail_closed_json": null,
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "unknown",
+        "is_service_allowed": false,
+        "failure_description": null,
+        "failure_description_prefix": null,
+        "failure_description_present": true
+      }
+    },
+    {
+      "name": "fallback expired license.json and no sidecars denies service without failure description",
+      "meta": {
+        "op": "info_file_fallback",
+        "support_dir_exists": true,
+        "license_json": "{\"status\":\"expired\",\"expiresAt\":621692800,\"machineReactivationPending\":false}",
+        "fail_closed_json": null,
+        "admission_journal_json": null
+      },
+      "baseline": {
+        "has_info": true,
+        "status": "expired",
+        "is_service_allowed": false,
+        "failure_description": null,
+        "failure_description_prefix": null,
+        "failure_description_present": false
+      }
+    }
+  ]
+}

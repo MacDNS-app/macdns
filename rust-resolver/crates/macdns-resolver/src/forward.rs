@@ -106,10 +106,10 @@ impl ForwardTargets {
 /// that never settles.
 const NETWORK_DNS_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 static TEST_PROBE_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn set_test_probe_port(port: u16) {
     TEST_PROBE_PORT.store(port, std::sync::atomic::Ordering::Release);
 }
@@ -136,7 +136,7 @@ async fn probe_network_dns_inner(
     servers: &[String],
     scope: Option<Arc<SessionScope>>,
 ) -> Result<(), String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     let port = {
         let p = TEST_PROBE_PORT.load(std::sync::atomic::Ordering::Acquire);
         if p == 0 {
@@ -145,7 +145,7 @@ async fn probe_network_dns_inner(
             p
         }
     };
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-hooks")))]
     let port = 53;
     probe_network_dns_at_with_scope(servers, port, NETWORK_DNS_PROBE_TIMEOUT, scope).await
 }

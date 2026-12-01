@@ -19,33 +19,27 @@ enum LicenseBlockReason {
         licenseFileExists: Bool = true,
         operationInterrupted: Bool = false,
         machineIdentityUnavailable: Bool = false,
-        checkUnanswered: Bool = false
+        checkUnanswered: Bool = false,
+        dylib: CoreDylib = .shared
     ) -> String? {
-        switch latch {
-        case nil where machineIdentityUnavailable,
-            .networkGraceExpired where machineIdentityUnavailable:
-            return
-                "MacDNS can't read this Mac's hardware ID, which your license is tied to. Press Refresh to try again."
-        case .stateLoadFailed where !licenseFileExists:
-            return "Turn MacDNS on again to restore your license. If you bought a license, enter your key again."
-        case .statePersistenceFailed where operationInterrupted:
-            return "A license check was interrupted. Turn MacDNS on again to finish it."
-        case .stateLoadFailed:
-            let folder = (PathResolver.applicationSupportDir.path as NSString)
-                .abbreviatingWithTildeInPath
-            return
-                "MacDNS can't read license.json. Delete it from \(folder) and turn MacDNS on again. If you bought a license, enter your key again."
-        case .statePersistenceFailed:
-            return "MacDNS can't save license.json. Free up disk space and turn MacDNS on again."
-        case .networkGraceExpired:
-            return "MacDNS needs to check your license online. Connect to the internet and it checks again."
-        case nil where !clockTrusted:
-            return
-                "Your Mac's clock is behind. Turn on \"Set time and date automatically\" in System Settings."
-        case nil:
-            return checkUnanswered
-                ? "MacDNS couldn't check your license. Connect to the internet and it tries again."
-                : nil
+        let op = "block_reason_message"
+        let meta: [String: Any] = [
+            "op": op,
+            "latch": latch?.rawValue ?? NSNull(),
+            "clock_trusted": clockTrusted,
+            "license_file_exists": licenseFileExists,
+            "operation_interrupted": operationInterrupted,
+            "machine_identity_unavailable": machineIdentityUnavailable,
+            "check_unanswered": checkUnanswered,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let message) = LicenseOp.nullableString(data, "message", op: op)
+        {
+            return message
         }
+        if latch != nil || !clockTrusted || machineIdentityUnavailable || checkUnanswered {
+            return "MacDNS couldn't check your license. Turn MacDNS on again."
+        }
+        return nil
     }
 }

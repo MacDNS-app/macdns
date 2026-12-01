@@ -125,13 +125,23 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let manager: LicenseManager
     }
 
+    private var bridgeServer: LoopbackHTTPTestServer!
+
     override func setUp() {
         super.setUp()
         Self.testSemaphore.wait()
+        bridgeServer = try! LoopbackHTTPTestServer.makeURLProtocolBridge { request in
+            guard let handler = LicenseURLProtocolStub.handler else {
+                throw URLError(.badServerResponse)
+            }
+            return try handler(request)
+        }
     }
 
     override func tearDown() {
         LicenseURLProtocolStub.handler = nil
+        bridgeServer?.stop()
+        bridgeServer = nil
         Self.testSemaphore.signal()
         super.tearDown()
     }
@@ -3592,10 +3602,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
         },
         trialToken: String? = LicenseMachineReactivationTests.testTrialToken
     ) -> LicenseManager {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [LicenseURLProtocolStub.self]
         return LicenseManager(
-            session: URLSession(configuration: configuration),
+            session: bridgeServer.makeRedirectingURLSession(
+                timeout: LicenseRequestBudget.perRequest
+            ),
             licensePath: licensePath,
             validationWaitTimeout: validationWaitTimeout,
             fingerprintProvider: fingerprintProvider,

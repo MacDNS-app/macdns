@@ -1,0 +1,345 @@
+{
+  "comment": [
+    "Swift: CaptivePortalDetector.probeHTTP classification rules.",
+    "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "200 apple standard success html",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "PEhUTUw+PEhFQUQ+PFRJVExFPlN1Y2Nlc3M8L1RJVExFPjwvSEVBRD48Qk9EWT5TdWNjZXNzPC9CT0RZPjwvSFRNTD4="
+      },
+      "baseline": {
+        "evidence": "normal"
+      }
+    },
+    {
+      "name": "200 exact success marker",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "PFRJVExFPlN1Y2Nlc3M8L1RJVExFPg=="
+      },
+      "baseline": {
+        "evidence": "normal"
+      }
+    },
+    {
+      "name": "200 success marker with extra surrounding text",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "cHJlZml4IDxUSVRMRT5TdWNjZXNzPC9USVRMRT4gc3VmZml4Cg=="
+      },
+      "baseline": {
+        "evidence": "normal"
+      }
+    },
+    {
+      "name": "200 success marker with utf8 bom",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "77u/PFRJVExFPlN1Y2Nlc3M8L1RJVExFPg=="
+      },
+      "baseline": {
+        "evidence": "normal"
+      }
+    },
+    {
+      "name": "200 portal login html",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "PGh0bWw+PGJvZHk+PGgxPkhvdGVsIFdpLUZpIExvZ2luPC9oMT48L2JvZHk+PC9odG1sPg=="
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "200 lowercase title tag is case sensitive captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "PHRpdGxlPlN1Y2Nlc3M8L3RpdGxlPg=="
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "200 empty body data is empty string so captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "200 whitespace only body is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "ICAgDQo="
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "200 nil body data is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": null
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "200 invalid utf8 bytes 0xff 0xfe is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "//4="
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "200 truncated utf8 sequence is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 200,
+        "body_b64": "wyg="
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "300 multiple choices is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 300,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "301 moved permanently is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 301,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "302 found redirect is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 302,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "307 temporary redirect is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 307,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "308 permanent redirect is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 308,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "399 upper 3xx boundary is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 399,
+        "body_b64": null
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "302 with success body still captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 302,
+        "body_b64": "PFRJVExFPlN1Y2Nlc3M8L1RJVExFPg=="
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "204 no content is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 204,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "299 below 3xx is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 299,
+        "body_b64": "PFRJVExFPlN1Y2Nlc3M8L1RJVExFPg=="
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "400 bad request is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 400,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "403 forbidden is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 403,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "404 not found is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 404,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "500 internal server error is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 500,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "503 service unavailable is inconclusive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": 503,
+        "body_b64": ""
+      },
+      "baseline": {
+        "evidence": "inconclusive"
+      }
+    },
+    {
+      "name": "too many redirects error is captive",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "too_many_redirects",
+        "status_code": null,
+        "body_b64": null
+      },
+      "baseline": {
+        "evidence": "captive"
+      }
+    },
+    {
+      "name": "other transport error is error",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "other",
+        "status_code": null,
+        "body_b64": null
+      },
+      "baseline": {
+        "evidence": "error"
+      }
+    },
+    {
+      "name": "no http response without error is error",
+      "meta": {
+        "op": "http_probe_classify",
+        "transport_error_kind": "none",
+        "status_code": null,
+        "body_b64": null
+      },
+      "baseline": {
+        "evidence": "error"
+      }
+    }
+  ]
+}

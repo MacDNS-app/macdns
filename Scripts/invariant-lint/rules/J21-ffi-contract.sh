@@ -27,6 +27,8 @@ rule_begin "J21 ffi contract" "must catch panics and return a sentinel"
 
 RUST_SRC="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src"
 CONFIG_SRC="$REPO_ROOT/rust-resolver/crates/macdns-config/src"
+CAPTIVE_SRC="$REPO_ROOT/rust-resolver/crates/macdns-captive/src"
+LICENSE_SRC="$REPO_ROOT/rust-resolver/crates/macdns-license/src"
 PAIRS="$LINT_TMP.pairs"
 INV="$LINT_TMP.inventory"
 BINDINGS="$LINT_TMP.bindings"
@@ -49,15 +51,17 @@ lint_awk -v srcdir="$RUST_SRC" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-rust.awk" $RUST
 report_stream "FFI contract"
 
-# 2b. `macdns-config` is a pure-Rust rlib with zero FFI surface.
-if [ -d "$CONFIG_SRC" ]; then
-    CONFIG_RUST=$(rust_files "$CONFIG_SRC")
-    assert_plain_paths "$CONFIG_RUST"
-    if [ -n "$CONFIG_RUST" ]; then
-        lint_awk -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-config.awk" $CONFIG_RUST
-        report_stream "FFI contract"
+# 2b. `macdns-config`, `macdns-captive`, and `macdns-license` are pure-Rust rlibs with zero FFI surface.
+for PURE_SRC in "$CONFIG_SRC" "$CAPTIVE_SRC" "$LICENSE_SRC"; do
+    if [ -d "$PURE_SRC" ]; then
+        PURE_RUST=$(rust_files "$PURE_SRC")
+        assert_plain_paths "$PURE_RUST"
+        if [ -n "$PURE_RUST" ]; then
+            lint_awk -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-config.awk" $PURE_RUST
+            report_stream "FFI contract"
+        fi
     fi
-fi
+done
 
 # The discovered export table, on request. Written to a file rather than stderr
 # because lint_awk reserves a scanner's stderr for crash diagnostics.

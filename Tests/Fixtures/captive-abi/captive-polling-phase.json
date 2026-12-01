@@ -1,0 +1,1129 @@
+{
+  "comment": [
+    "Swift: CaptivePollingPhase in Sources/MacDNSAgent/Services/CaptivePortalDetector.swift.",
+    "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "enter and exhaust budget max 3",
+      "note": "Records 3 allowed attempts, 4th exhausts budget, 5th stays exhausted.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 3
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 3,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 4,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 5,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "reconfirm while polling preserves attempt budget",
+      "note": "confirmCaptive(statusChanged: false, isPolling: true) returns continueIntensivePolling without resetting attempts.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 3
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 3,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 4,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "status change while polling resets attempt budget",
+      "note": "confirmCaptive(statusChanged: true, isPolling: true) re-enters intensive polling and resets attempts to 0.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 3
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 3,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 4,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "exhausted reconfirm without status change remains in health check",
+      "note": "Once exhausted, confirmCaptive(statusChanged: false, isPolling: false) stays in health check.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 3,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "remain_in_health_check",
+            "attempts": 3,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "remain_in_health_check",
+            "attempts": 3,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "exhausted reconfirm with status change reenters intensive polling",
+      "note": "Once exhausted, confirmCaptive(statusChanged: true, isPolling: false) clears exhaustion and resets attempts.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 3,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "reset clears exhaustion and allows reentry without status change",
+      "note": "Explicit reset clears attempts and isExhausted so confirmCaptive(false, false) enters intensive polling.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 3,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_reset"
+          },
+          "baseline": {
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "reset mid polling clears attempts",
+      "note": "Resetting before exhaustion restores the full attempt budget.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 3
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_reset"
+          },
+          "baseline": {
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 3,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 4,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "zero max attempts exhausts on first attempt",
+      "note": "With maxAttempts=0, the very first recordAttempt exhausts the phase.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 0
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 1,
+            "is_exhausted": true
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "remain_in_health_check",
+            "attempts": 1,
+            "is_exhausted": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "production budget 30 with interleaved reconfirmations",
+      "note": "Mirrors CaptivePortalPollingPolicyTests.testPersistentCaptiveReachesPollingTimeout.",
+      "meta": {
+        "op": "polling_phase_sequence",
+        "max_attempts": 30
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": true,
+            "is_polling": false
+          },
+          "baseline": {
+            "decision": "enter_intensive_polling",
+            "attempts": 0,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 1,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 2,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 3,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 4,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 4,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 5,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 6,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 6,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 7,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 8,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 8,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 9,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 10,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 10,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 11,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 12,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 12,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 13,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 14,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 14,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 15,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 16,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 16,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 17,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 18,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 18,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 19,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 20,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 20,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 21,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 22,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 22,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 23,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 24,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 24,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 25,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 26,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 26,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 27,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 28,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 28,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 29,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": true,
+            "attempts": 30,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_confirm_captive",
+            "status_changed": false,
+            "is_polling": true
+          },
+          "baseline": {
+            "decision": "continue_intensive_polling",
+            "attempts": 30,
+            "is_exhausted": false
+          }
+        },
+        {
+          "meta": {
+            "op": "polling_record_attempt"
+          },
+          "baseline": {
+            "allowed": false,
+            "attempts": 31,
+            "is_exhausted": true
+          }
+        }
+      ]
+    }
+  ]
+}

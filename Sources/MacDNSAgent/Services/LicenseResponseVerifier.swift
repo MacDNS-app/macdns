@@ -153,21 +153,26 @@ struct LicenseResponseVerifier: Sendable {
     static let expectedHost = "api.keygen.sh"
 
     private let publicKey: Curve25519.Signing.PublicKey?
-    private let accountId: String
-    private let host: String
+    let publicKeyHex: String
+    let accountId: String
+    let host: String
     private let freshnessTolerance: TimeInterval
+    private let dylib: CoreDylib
 
     init(
         accountId: String,
         publicKeyHex: String = KeygenVerifyKey.accountPublicKeyHex,
         host: String = LicenseResponseVerifier.expectedHost,
         freshnessTolerance: TimeInterval = LicenseResponseVerifier
-            .defaultFreshnessTolerance
+            .defaultFreshnessTolerance,
+        dylib: CoreDylib = .shared
     ) {
         self.publicKey = KeygenVerifyKey.publicKey(hex: publicKeyHex)
+        self.publicKeyHex = publicKeyHex
         self.accountId = accountId
         self.host = host
         self.freshnessTolerance = freshnessTolerance
+        self.dylib = dylib
     }
 
     var isConfigured: Bool { publicKey != nil }
@@ -198,23 +203,38 @@ struct LicenseResponseVerifier: Sendable {
         expectedNonce: Int?,
         now: Date?
     ) -> Result<AuthoritativeEvidence, LicenseResponseVerificationFailure> {
-        guard let publicKey else { return .failure(.verifyKeyNotConfigured) }
-
+        let signatureHeader = response.value(forHTTPHeaderField: "Keygen-Signature")
+        let digestHeader = response.value(forHTTPHeaderField: "Digest")
+        let dateHeader = response.value(forHTTPHeaderField: "Date")
+        let op = "verify_response"
         // Bound to the request we made, never to `response.url`. A redirected
         // or spoofed response URL must not choose which request target the
         // signature is checked against.
-        return signedRequest(method: request.httpMethod, url: request.url).flatMap {
-            verify(
-                requestTarget: $0.target,
-                requestHost: $0.host,
-                signatureHeader: response.value(forHTTPHeaderField: "Keygen-Signature"),
-                digestHeader: response.value(forHTTPHeaderField: "Digest"),
-                dateHeader: response.value(forHTTPHeaderField: "Date"),
-                body: body,
-                freshness: expectedNonce.map(Freshness.nonce) ?? .window(now: now),
-                publicKey: publicKey
-            )
+        let meta: [String: Any] = [
+            "op": op,
+            "account_id": accountId,
+            "public_key_hex": publicKeyHex,
+            "expected_host": host,
+            "freshness_tolerance_secs": freshnessTolerance,
+            "method": request.httpMethod ?? NSNull(),
+            "url": request.url?.absoluteString ?? NSNull(),
+            "signature_header": signatureHeader ?? NSNull(),
+            "digest_header": digestHeader ?? NSNull(),
+            "date_header": dateHeader ?? NSNull(),
+            "body_b64": body.base64EncodedString(),
+            "expected_nonce": expectedNonce ?? NSNull(),
+            "now_epoch_secs": now?.timeIntervalSince1970 ?? NSNull(),
+        ]
+        guard case .success(let data) = LicenseOp.run(meta, dylib: dylib) else {
+            return .failure(.signatureMismatch)
         }
+        return Self.decodeVerificationResult(
+            data,
+            op: op,
+            body: body,
+            dateHeader: dateHeader,
+            signatureHeader: signatureHeader
+        )
     }
 
     /// Verifies a stored answer against the request it must have answered.
@@ -226,142 +246,141 @@ struct LicenseResponseVerifier: Sendable {
         method: String,
         url: URL
     ) -> Result<AuthoritativeEvidence, LicenseResponseVerificationFailure> {
-        guard let publicKey else { return .failure(.verifyKeyNotConfigured) }
-        return signedRequest(method: method, url: url).flatMap {
-            verify(
-                requestTarget: $0.target,
-                requestHost: $0.host,
-                signatureHeader: receipt.signature,
-                digestHeader: Self.digest(of: receipt.body),
-                dateHeader: receipt.date,
-                body: receipt.body,
-                freshness: .stored,
-                publicKey: publicKey
-            )
-        }
-    }
-
-    private enum Freshness {
-        /// Bound to the nonce of the request it answers.
-        case nonce(Int)
-        /// Within the tolerance of a trusted instant. Nil when there is none.
-        case window(now: Date?)
-        /// A stored answer, whose age the caller judges.
-        case stored
-    }
-
-    private func signedRequest(
-        method: String?,
-        url: URL?
-    ) -> Result<(target: String, host: String), LicenseResponseVerificationFailure> {
-        guard let url, let requestHost = url.host else {
-            return .failure(.malformedRequestTarget)
-        }
-        guard requestHost.caseInsensitiveCompare(host) == .orderedSame else {
-            return .failure(.unexpectedHost(requestHost))
-        }
-        guard let requestTarget = Self.requestTarget(method: method, url: url) else {
-            return .failure(.malformedRequestTarget)
-        }
-        return .success((requestTarget, requestHost))
-    }
-
-    private func verify(
-        requestTarget: String,
-        requestHost: String,
-        signatureHeader: String?,
-        digestHeader: String?,
-        dateHeader: String?,
-        body: Data,
-        freshness: Freshness,
-        publicKey: Curve25519.Signing.PublicKey
-    ) -> Result<AuthoritativeEvidence, LicenseResponseVerificationFailure> {
-        guard let rawSignature = signatureHeader else {
-            return .failure(.missingSignatureHeader)
-        }
-        guard let parameters = Self.parseSignatureHeader(rawSignature) else {
-            return .failure(.malformedSignatureHeader)
-        }
-        guard let algorithm = parameters["algorithm"] else {
-            return .failure(.malformedSignatureHeader)
-        }
-        guard algorithm == "ed25519" else {
-            return .failure(.unsupportedAlgorithm(algorithm))
-        }
-        guard parameters["keyid"] == accountId else {
-            return .failure(.keyIdMismatch)
-        }
-        let signedHeaders = parameters["headers"] ?? ""
-        guard signedHeaders == Self.signedHeaders else {
-            return .failure(.signedHeadersMismatch(signedHeaders))
-        }
-        guard
-            let encodedSignature = parameters["signature"],
-            let signature = Data(base64Encoded: encodedSignature)
-        else {
-            return .failure(.malformedSignatureHeader)
-        }
-
-        guard let digestHeader else {
-            return .failure(.missingDigestHeader)
-        }
-        guard Self.digest(of: body) == digestHeader else {
-            return .failure(.digestMismatch)
-        }
-
-        guard let dateHeader else {
-            return .failure(.missingDateHeader)
-        }
-        guard let serverTime = Self.parseHTTPDate(dateHeader) else {
-            return .failure(.malformedDateHeader)
-        }
-        if case .window(let now) = freshness {
-            guard let now else { return .failure(.freshnessUnverifiable) }
-            guard abs(serverTime.timeIntervalSince(now)) <= freshnessTolerance else {
-                return .failure(.staleResponse)
-            }
-        }
-
-        let signingString = [
-            "(request-target): \(requestTarget)",
-            "host: \(requestHost)",
-            "date: \(dateHeader)",
-            "digest: \(digestHeader)",
-        ].joined(separator: "\n")
-
-        guard
-            publicKey.isValidSignature(
-                signature,
-                for: Data(signingString.utf8)
-            )
-        else {
+        let op = "verify_stored_receipt"
+        let meta: [String: Any] = [
+            "op": op,
+            "account_id": accountId,
+            "public_key_hex": publicKeyHex,
+            "expected_host": host,
+            "method": method,
+            "url": url.absoluteString,
+            "receipt_body_b64": receipt.body.base64EncodedString(),
+            "receipt_date": receipt.date,
+            "receipt_signature": receipt.signature,
+        ]
+        guard case .success(let data) = LicenseOp.run(meta, dylib: dylib) else {
             return .failure(.signatureMismatch)
         }
+        return Self.decodeVerificationResult(
+            data,
+            op: op,
+            body: receipt.body,
+            dateHeader: receipt.date,
+            signatureHeader: receipt.signature
+        )
+    }
 
-        var receipt: LicenseValidationReceipt?
-        switch freshness {
-        case .nonce(let expectedNonce):
-            guard Self.nonce(in: body) == expectedNonce else {
-                return .failure(.nonceMismatch)
+    private static func decodeVerificationResult(
+        _ data: [String: Any],
+        op: String,
+        body: Data,
+        dateHeader: String?,
+        signatureHeader: String?
+    ) -> Result<AuthoritativeEvidence, LicenseResponseVerificationFailure> {
+        guard case .success(let valid) = LicenseOp.boolean(data, "valid", op: op) else {
+            return .failure(.signatureMismatch)
+        }
+        if valid {
+            guard
+                case .success(let serverTimeSecs) = LicenseOp.double(
+                    data,
+                    "server_time_epoch_secs",
+                    op: op
+                ),
+                case .success(let requestTarget) = LicenseOp.string(
+                    data,
+                    "request_target",
+                    op: op
+                ),
+                case .success(let hasReceipt) = LicenseOp.boolean(
+                    data,
+                    "has_receipt",
+                    op: op
+                )
+            else {
+                return .failure(.signatureMismatch)
             }
-            fallthrough
-        case .stored:
-            receipt = LicenseValidationReceipt(
-                body: body,
-                date: dateHeader,
-                signature: rawSignature
+            let receipt: LicenseValidationReceipt?
+            if hasReceipt {
+                guard let dateHeader, let signatureHeader else {
+                    return .failure(.signatureMismatch)
+                }
+                receipt = LicenseValidationReceipt(
+                    body: body,
+                    date: dateHeader,
+                    signature: signatureHeader
+                )
+            } else {
+                receipt = nil
+            }
+            return .success(
+                AuthoritativeEvidence(
+                    serverTime: Date(timeIntervalSince1970: serverTimeSecs),
+                    requestTarget: requestTarget,
+                    receipt: receipt
+                )
             )
-        case .window:
-            break
         }
 
-        return .success(
-            AuthoritativeEvidence(
-                serverTime: serverTime,
-                requestTarget: requestTarget,
-                receipt: receipt
-            )
-        )
+        let failureTag: String? =
+            if case .success(let tag) = LicenseOp.nullableString(data, "failure", op: op) {
+                tag
+            } else {
+                nil
+            }
+        let failureDetail: String? =
+            if case .success(let detail) = LicenseOp.nullableString(
+                data,
+                "failure_detail",
+                op: op
+            ) {
+                detail
+            } else {
+                nil
+            }
+        return .failure(mapFailure(tag: failureTag, detail: failureDetail))
+    }
+
+    private static func mapFailure(
+        tag: String?,
+        detail: String?
+    ) -> LicenseResponseVerificationFailure {
+        switch tag {
+        case "verify_key_not_configured":
+            return .verifyKeyNotConfigured
+        case "unexpected_host":
+            return .unexpectedHost(detail ?? "")
+        case "malformed_request_target":
+            return .malformedRequestTarget
+        case "missing_signature_header":
+            return .missingSignatureHeader
+        case "malformed_signature_header":
+            return .malformedSignatureHeader
+        case "unsupported_algorithm":
+            return .unsupportedAlgorithm(detail ?? "")
+        case "key_id_mismatch":
+            return .keyIdMismatch
+        case "signed_headers_mismatch":
+            return .signedHeadersMismatch(detail ?? "")
+        case "missing_digest_header":
+            return .missingDigestHeader
+        case "digest_mismatch":
+            return .digestMismatch
+        case "missing_date_header":
+            return .missingDateHeader
+        case "malformed_date_header":
+            return .malformedDateHeader
+        case "stale_response":
+            return .staleResponse
+        case "freshness_unverifiable":
+            return .freshnessUnverifiable
+        case "signature_mismatch":
+            return .signatureMismatch
+        case "nonce_mismatch":
+            return .nonceMismatch
+        default:
+            return .signatureMismatch
+        }
     }
 
     // MARK: - Signing data
@@ -384,55 +403,6 @@ struct LicenseResponseVerifier: Sendable {
             target = components.percentEncodedPath
         }
         return "\((method ?? "GET").lowercased()) \(target)"
-    }
-
-    static func parseHTTPDate(_ value: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        return formatter.date(from: value)
-    }
-
-    /// Parses `key="value"` pairs out of a draft HTTP signature header.
-    static func parseSignatureHeader(_ raw: String) -> [String: String]? {
-        var parameters: [String: String] = [:]
-        var index = raw.startIndex
-
-        while index < raw.endIndex {
-            while index < raw.endIndex, raw[index] == "," || raw[index].isWhitespace {
-                index = raw.index(after: index)
-            }
-            guard index < raw.endIndex else { break }
-
-            guard let equals = raw[index...].firstIndex(of: "=") else { return nil }
-            let key = String(raw[index..<equals]).trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            guard !key.isEmpty else { return nil }
-
-            var cursor = raw.index(after: equals)
-            guard cursor < raw.endIndex, raw[cursor] == "\"" else { return nil }
-            cursor = raw.index(after: cursor)
-            guard let closing = raw[cursor...].firstIndex(of: "\"") else { return nil }
-
-            parameters[key] = String(raw[cursor..<closing])
-            index = raw.index(after: closing)
-        }
-
-        return parameters.isEmpty ? nil : parameters
-    }
-
-    private static func nonce(in body: Data) -> Int? {
-        guard
-            let json = try? JSONSerialization.jsonObject(with: body)
-                as? [String: Any],
-            let meta = json["meta"] as? [String: Any],
-            let nonce = meta["nonce"] as? NSNumber
-        else {
-            return nil
-        }
-        return nonce.intValue
     }
 }
 

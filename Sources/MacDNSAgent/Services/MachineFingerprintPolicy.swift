@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import CryptoKit
 import Foundation
+import Shared
 
 /// What one read of the platform expert and `hw.model` reported.
 ///
@@ -43,18 +43,71 @@ enum MachineFingerprintPolicy {
     /// `sha256` of the components IOKit returned, verbatim, joined by `|`. An
     /// absent serial is skipped, exactly as 1.x did, so a Mac without one keeps
     /// the trial and seat it already holds.
-    static func fingerprint(for reading: HardwareIdentityReading) -> String? {
-        guard !reading.platformUUID.isEmpty, !reading.modelIdentifier.isEmpty else {
+    static func fingerprint(
+        for reading: HardwareIdentityReading,
+        dylib: CoreDylib = .shared
+    ) -> String? {
+        let serialValue: Any
+        switch reading.serial {
+        case .present(let serial):
+            serialValue = serial
+        case .absent:
+            serialValue = NSNull()
+        }
+        let meta: [String: Any] = [
+            "op": "fingerprint_compute",
+            "platform_uuid": reading.platformUUID,
+            "serial": serialValue,
+            "model_identifier": reading.modelIdentifier,
+        ]
+        guard
+            case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let fingerprint) = LicenseOp.nullableString(
+                data,
+                "fingerprint",
+                op: "fingerprint_compute"
+            )
+        else {
             return nil
         }
-        var components = [reading.platformUUID]
-        if case .present(let serial) = reading.serial {
-            components.append(serial)
-        }
-        components.append(reading.modelIdentifier)
+        return fingerprint
+    }
 
-        let data = Data(components.joined(separator: "|").utf8)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    /// Reads the macOS hardware identity via the Rust core (`IOPlatformExpertDevice`
+    /// and `sysctlbyname("hw.model")`). Fails closed (`nil`) when the core or
+    /// hardware properties are unreadable.
+    static func readMacOSHardwareIdentity(
+        dylib: CoreDylib = .shared
+    ) -> HardwareIdentityReading? {
+        let op = "hardware_read_macos"
+        guard
+            case .success(let data) = LicenseOp.run(["op": op], dylib: dylib),
+            case .success(true) = LicenseOp.boolean(data, "readable", op: op),
+            case .success(let platformUUID?) = LicenseOp.nullableString(
+                data,
+                "platform_uuid",
+                op: op
+            ),
+            case .success(let serialString) = LicenseOp.nullableString(
+                data,
+                "serial",
+                op: op
+            ),
+            case .success(let modelIdentifier?) = LicenseOp.nullableString(
+                data,
+                "model_identifier",
+                op: op
+            )
+        else {
+            return nil
+        }
+        let serial: HardwareIdentityReading.Serial =
+            serialString.map { .present($0) } ?? .absent
+        return HardwareIdentityReading(
+            platformUUID: platformUUID,
+            serial: serial,
+            modelIdentifier: modelIdentifier
+        )
     }
 
     /// Reads the hardware identity once, or several times when the serial is
@@ -62,7 +115,8 @@ enum MachineFingerprintPolicy {
     /// another identity, so it counts only when every sample agrees.
     static func resolve(
         read: () async -> HardwareIdentityReading?,
-        sleep: (TimeInterval) async -> Void
+        sleep: (TimeInterval) async -> Void,
+        dylib: CoreDylib = .shared
     ) async -> MachineIdentityResolution {
         guard let first = await read() else { return .unreadable }
         if first.serial == .absent {
@@ -72,7 +126,9 @@ enum MachineFingerprintPolicy {
                 guard sample == first else { return .unstable }
             }
         }
-        guard let fingerprint = fingerprint(for: first) else { return .unreadable }
+        guard let fingerprint = fingerprint(for: first, dylib: dylib) else {
+            return .unreadable
+        }
         return .fingerprint(fingerprint)
     }
 }

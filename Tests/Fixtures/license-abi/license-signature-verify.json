@@ -1,0 +1,773 @@
+{
+  "comment": [
+    "Swift: LicenseResponseVerifier and KeygenVerifyKey in Sources/MacDNSAgent/Services/LicenseResponseVerifier.swift.",
+    "All Ed25519 signatures were generated with a deterministic test keypair; only the test public key hex is stored here.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "valid validate-key with matching nonce and nil now",
+      "note": "Nonce-bound response verifies even when now is nil and Date is 30 days old.",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"5Na6WEkGqUDYLQTG6C5UY9Kn4HdyDYUG3WOrLZhFDE9Yu7aDTUipmBUtKyfQ5TO2QICNsanRVe4c/hv+AljGCQ==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2tAQjPwFWJ13QbYNL/zSb2QuiaEFZO31+8lK7mcskw4=",
+        "date_header": "Sun, 15 Oct 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true,\"nonce\":4242},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": 4242,
+        "now_epoch_secs": null
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1697408000.0,
+        "request_target": "post /v1/accounts/account-1/licenses/actions/validate-key",
+        "has_receipt": true
+      }
+    },
+    {
+      "name": "valid validate-key with matching nonce and far-away now",
+      "note": "Nonce-bound response ignores the 5-minute window even when now is 30 days ahead.",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"5Na6WEkGqUDYLQTG6C5UY9Kn4HdyDYUG3WOrLZhFDE9Yu7aDTUipmBUtKyfQ5TO2QICNsanRVe4c/hv+AljGCQ==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2tAQjPwFWJ13QbYNL/zSb2QuiaEFZO31+8lK7mcskw4=",
+        "date_header": "Sun, 15 Oct 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true,\"nonce\":4242},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": 4242,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1697408000.0,
+        "request_target": "post /v1/accounts/account-1/licenses/actions/validate-key",
+        "has_receipt": true
+      }
+    },
+    {
+      "name": "valid nonceless response within freshness window",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1700000000.0,
+        "request_target": "post /v1/accounts/account-1/licenses/actions/validate-key",
+        "has_receipt": false
+      }
+    },
+    {
+      "name": "valid nonceless response at exact 300s boundary",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000300.0
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1700000000.0,
+        "request_target": "post /v1/accounts/account-1/licenses/actions/validate-key",
+        "has_receipt": false
+      }
+    },
+    {
+      "name": "valid get response with query string",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "GET",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/machines?limit=100",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"PWoLu3AEajHCg6O2jv3rnnbuGHogKTF5NWp5Hp+B1dCa24+xbbFfUa1EDJCZ8JD/jhuh91EvyOybBFyYl4WNBw==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=j+MuQHoQOO44dTtw5TdLOkbWrp1fFs1bc8U6usqPXtA=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"data\":[]}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1700000000.0,
+        "request_target": "get /v1/accounts/account-1/machines?limit=100",
+        "has_receipt": false
+      }
+    },
+    {
+      "name": "verify_key_not_configured invalid hex",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "not-a-valid-ed25519-key",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "verify_key_not_configured",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "unexpected_host",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://evil.example.com/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"XWLeXY5SrFtE5NpUq0nK9ZYBST/BTcgjVG2ODVEtOdzx/KLWTj3w+YXNLaJHxj1JWnrj2CxSFP+nulZRsL/DCA==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "unexpected_host",
+        "failure_detail": "evil.example.com",
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "malformed_request_target empty path",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "malformed_request_target",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "missing_signature_header",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": null,
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "missing_signature_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "malformed_signature_header unquoted params",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=account-1 algorithm=ed25519",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "malformed_signature_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "malformed_signature_header invalid base64 signature",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"!!!not-base64!!!\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "malformed_signature_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "unsupported_algorithm",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"rsa-pss-sha256\", signature=\"9DtEpKsUzZakqZayah81KG/WMHE3L23vTaJiGV/3Vp9qg6L1j1YcPKzKS7mqYwOYBcIH/HwBBq9b7FfOvJ1ZAA==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "unsupported_algorithm",
+        "failure_detail": "rsa-pss-sha256",
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "key_id_mismatch",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"another-account\", algorithm=\"ed25519\", signature=\"g6OVJe/xP2RxX7WPNrj03m33yPXKsHlY3mtI9TH/S7fb6e1NHIyqpthFN+ZNWC1+8d0U9fW8oVe4XU9eR/ttBw==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "key_id_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "signed_headers_mismatch",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"qaDo9JWCJ5VWvWCCMp4RNtsQelma7ARXarjRUA1qhF3Zf15nlod6RzAE2KVEEzp1xRS6c+nfZciur/fyVuTwDA==\", headers=\"(request-target) host\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signed_headers_mismatch",
+        "failure_detail": "(request-target) host",
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "missing_digest_header",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": null,
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "missing_digest_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "digest_mismatch body altered",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"opPI6kJvM+G2lUXYwhoyqzlzyD9DZLTpLRpI0SQpXx7GipqNOnbb5gwEiB6NXs13G4VmBVU9PpVvVGzw0c8sAg==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=35qWspXqCbtykQ+bN42jTNGUDMh/aHqqZvXGaYf+hBs=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "digest_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "missing_date_header",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": null,
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "missing_date_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "malformed_date_header",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "not-a-valid-http-date",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "malformed_date_header",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stale_response past window by 1s",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"Cj9Y7hjjJM1teNzmqsNgFCs6oX6XLtKezv2u69Lq+1gaOxcnUss6xxxqooTGK6LV5qUFI1gl5hRxy/Z3gqxUBA==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:08:19 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "stale_response",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stale_response future window by 1s",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"hcbCUNaYrfoShVFeEJQ8eNn2d5lpNkNQg62fpaFX9tGIMxklsiX4OvK9ZYulCxLKFuFs0D8PBO0DyG1K7vfCDw==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:18:21 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "stale_response",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "freshness_unverifiable nonceless with nil now",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": null
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "freshness_unverifiable",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "signature_mismatch signed by wrong key",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"WxY3il8acR6pw2sJO5O3xtDe1aqF0a8Hu6SOC971CamBprPhROPqxF6JrqgNKGTZaRErD3q8PkOwq3x9qkXZBQ==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2VW1e+UNSE6dxhJVIlJubB0nmEq5uE1IBfESaM1MzMk=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "signature_mismatch forged body with recomputed digest",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"opPI6kJvM+G2lUXYwhoyqzlzyD9DZLTpLRpI0SQpXx7GipqNOnbb5gwEiB6NXs13G4VmBVU9PpVvVGzw0c8sAg==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "nonce_mismatch wrong echoed nonce",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"wGOIGh/R2rjvE6HdSaOjS7aGcZKpaYIiffxCFPW2mXky3/BSMpQZDb6/4d8Nw8hssNdzN6/PjG2hoOf4V7//AA==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=2tAQjPwFWJ13QbYNL/zSb2QuiaEFZO31+8lK7mcskw4=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true,\"nonce\":4242},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": 99,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "nonce_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "nonce_mismatch missing nonce in body",
+      "meta": {
+        "op": "verify_response",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "freshness_tolerance_secs": 300.0,
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "signature_header": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"0mpVlQgZsBwnHYDXvcBbj2CW2eZ/RuWOU4/WyK671eR5behy/qOTUU9ckC8WC0Dz75utBTvQv2LjsJcpt5S6Ag==\", headers=\"(request-target) host date digest\"",
+        "digest_header": "sha-256=axwu6hLSI54KF84kHAOYJNQ1+N3UQyUd0S2NUCKpOBE=",
+        "date_header": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "body": "{\"meta\":{\"valid\":true},\"data\":{\"id\":\"license-1\"}}",
+        "expected_nonce": 7,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "nonce_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stored receipt valid",
+      "meta": {
+        "op": "verify_stored_receipt",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "receipt_body": "{\"meta\":{\"valid\":true,\"nonce\":7},\"data\":{\"id\":\"license-1\"}}",
+        "receipt_date": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\", headers=\"(request-target) host date digest\""
+      },
+      "baseline": {
+        "valid": true,
+        "failure": null,
+        "failure_detail": null,
+        "server_time_epoch_secs": 1700000000.0,
+        "request_target": "post /v1/accounts/account-1/licenses/actions/validate-key",
+        "has_receipt": true
+      }
+    },
+    {
+      "name": "stored receipt tampered body yields signature_mismatch",
+      "note": "verify(stored:) recomputes Digest from receipt.body, so body tampering fails signature verification.",
+      "meta": {
+        "op": "verify_stored_receipt",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "receipt_body": "{\"meta\":{\"valid\":false,\"nonce\":7},\"data\":{\"id\":\"license-1\"}}",
+        "receipt_date": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\", headers=\"(request-target) host date digest\""
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stored receipt tampered date yields signature_mismatch",
+      "meta": {
+        "op": "verify_stored_receipt",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "receipt_body": "{\"meta\":{\"valid\":true,\"nonce\":7},\"data\":{\"id\":\"license-1\"}}",
+        "receipt_date": "Wed, 15 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\", headers=\"(request-target) host date digest\""
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stored receipt wrong path yields signature_mismatch",
+      "meta": {
+        "op": "verify_stored_receipt",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/machines",
+        "receipt_body": "{\"meta\":{\"valid\":true,\"nonce\":7},\"data\":{\"id\":\"license-1\"}}",
+        "receipt_date": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"QGWWkt8YGbJWgHpfsd+F0v9NFNSl0B0VQt8rXmwscSeksomBJX+M+bhRqq3LB5/x6AR4mJ0lWc3kA2XwppQWBA==\", headers=\"(request-target) host date digest\""
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    },
+    {
+      "name": "stored receipt wrong key yields signature_mismatch",
+      "meta": {
+        "op": "verify_stored_receipt",
+        "account_id": "account-1",
+        "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+        "expected_host": "api.keygen.sh",
+        "method": "POST",
+        "url": "https://api.keygen.sh/v1/accounts/account-1/licenses/actions/validate-key",
+        "receipt_body": "{\"meta\":{\"valid\":true,\"nonce\":7},\"data\":{\"id\":\"license-1\"}}",
+        "receipt_date": "Tue, 14 Nov 2023 22:13:20 GMT",
+        "receipt_signature": "keyid=\"account-1\", algorithm=\"ed25519\", signature=\"ZOQGbTQ7hS+Ujr+pFg91dpkI+9fewWwRTeGtfXXHgF+LBIEnMIzB13ZW37UH4OgCslA2V3daJlHVa7c/XtKoCg==\", headers=\"(request-target) host date digest\""
+      },
+      "baseline": {
+        "valid": false,
+        "failure": "signature_mismatch",
+        "failure_detail": null,
+        "server_time_epoch_secs": null,
+        "request_target": null,
+        "has_receipt": null
+      }
+    }
+  ]
+}

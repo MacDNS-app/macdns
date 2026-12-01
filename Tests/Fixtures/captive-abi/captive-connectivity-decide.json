@@ -1,0 +1,2965 @@
+{
+  "comment": [
+    "Swift: CaptiveConnectivityPolicy and CaptiveConnectivityConfirmationTracker.",
+    "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "decide http=normal doh=not_run netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=not_run netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=success netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "healthy",
+        "portal_cleared": null,
+        "status": "normal"
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "compatibility_required",
+        "portal_cleared": true,
+        "status": "dns_intercepted"
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=normal doh=failure netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "normal",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=not_run netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=success netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=captive doh=failure netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "captive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "captive",
+        "portal_cleared": null,
+        "status": "captive"
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=not_run netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=success netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "compatibility_required",
+        "portal_cleared": false,
+        "status": "dns_intercepted"
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=inconclusive doh=failure netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=not_run netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "not_run",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=success netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "success",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=answered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=answered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=answered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "answered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "candidate",
+        "outcome": "compatibility_required",
+        "portal_cleared": false,
+        "status": "dns_intercepted"
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=unanswered resolver=unavailable",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "decision": "prepare_resolver",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=unanswered resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "decide http=error doh=failure netdns=unanswered resolver=available_ready",
+      "meta": {
+        "op": "connectivity_decide",
+        "http": "error",
+        "direct_doh": "failure",
+        "network_dns": "unanswered",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "decision": "retry",
+        "outcome": null,
+        "portal_cleared": null,
+        "status": null
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=success resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "success",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=success resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "success",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=success resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "success",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=failure resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "failure",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=failure resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "failure",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=normal doh=failure resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "normal",
+        "direct_doh": "failure",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": true
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=success resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "success",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=success resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "success",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=success resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "success",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=failure resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "failure",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=failure resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "failure",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=captive doh=failure resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "captive",
+        "direct_doh": "failure",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=success resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=success resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=success resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "success",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=failure resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=failure resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=inconclusive doh=failure resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "inconclusive",
+        "direct_doh": "failure",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": true
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=not_run resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "not_run",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=not_run resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "not_run",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=not_run resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "not_run",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=success resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "success",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=success resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "success",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=success resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "success",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=failure resolver=unavailable",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "failure",
+        "resolver": "unavailable"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=failure resolver=available_warming_up",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "failure",
+        "resolver": "available_warming_up"
+      },
+      "baseline": {
+        "needs_probe": false
+      }
+    },
+    {
+      "name": "needs_network_dns_probe http=error doh=failure resolver=available_ready",
+      "meta": {
+        "op": "connectivity_needs_network_dns_probe",
+        "http": "error",
+        "direct_doh": "failure",
+        "resolver": "available_ready"
+      },
+      "baseline": {
+        "needs_probe": true
+      }
+    },
+    {
+      "name": "tracker pending then confirmed changed true then repeat changed false",
+      "note": "Basic 2-confirmation cycle followed by re-confirmation of the same outcome.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": false,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker oscillation resets candidate until two consecutive match",
+      "note": "Alternating outcomes reset candidate count to 1.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker compatibility portal_cleared change reports changed true",
+      "note": "compatibility_required(false) -> compatibility_required(true) has same external status but changed=true.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "compatibility_required",
+            "portal_cleared": false
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "compatibility_required",
+            "portal_cleared": false
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "compatibility_required",
+            "portal_cleared": false,
+            "changed": true,
+            "confirmed_outcome": "compatibility_required",
+            "confirmed_portal_cleared": false
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "compatibility_required",
+            "portal_cleared": true
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "compatibility_required",
+            "confirmed_portal_cleared": false
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "compatibility_required",
+            "portal_cleared": true
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "compatibility_required",
+            "portal_cleared": true,
+            "changed": true,
+            "confirmed_outcome": "compatibility_required",
+            "confirmed_portal_cleared": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker retry resets partial candidate and preserves confirmed outcome",
+      "note": "A retry clears an unconfirmed candidate without dropping confirmedOutcome.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "retry",
+            "outcome": null,
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "retry",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "retry",
+            "outcome": null,
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "retry",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker prepare_resolver resets partial candidate and preserves confirmed outcome",
+      "note": "prepare_resolver clears an unconfirmed candidate without dropping confirmedOutcome.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "prepare_resolver",
+            "outcome": null,
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "prepare_resolver",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker reset_candidate clears partial candidate and preserves confirmed outcome",
+      "note": "Explicit resetCandidate leaves confirmedOutcome intact.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_reset_candidate"
+          },
+          "baseline": {
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker invalidate_network clears confirmed outcome and candidate",
+      "note": "After invalidateNetwork, confirming the same outcome reports changed=true.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 2
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_invalidate_network"
+          },
+          "baseline": {
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker confirmations_required 1 confirms immediately",
+      "note": "Threshold of 1 confirms on first candidate.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 1
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "captive",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "captive",
+            "portal_cleared": null,
+            "changed": false,
+            "confirmed_outcome": "captive",
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker confirmations_required 3 requires three consecutive candidates",
+      "note": "Threshold of 3 stays pending for first two identical candidates.",
+      "meta": {
+        "op": "connectivity_tracker_sequence",
+        "confirmations_required": 3
+      },
+      "steps": [
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "pending",
+            "outcome": null,
+            "portal_cleared": null,
+            "changed": null,
+            "confirmed_outcome": null,
+            "confirmed_portal_cleared": null
+          }
+        },
+        {
+          "meta": {
+            "op": "connectivity_tracker_consume",
+            "decision": "candidate",
+            "outcome": "healthy",
+            "portal_cleared": null
+          },
+          "baseline": {
+            "update": "confirmed",
+            "outcome": "healthy",
+            "portal_cleared": null,
+            "changed": true,
+            "confirmed_outcome": "healthy",
+            "confirmed_portal_cleared": null
+          }
+        }
+      ]
+    }
+  ]
+}

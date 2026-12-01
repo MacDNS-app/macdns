@@ -6,9 +6,8 @@
 // - `CoreDylib.shared` is the sole owner of the dylib handle. `dlopen` runs at
 //   most once per process lifetime and the handle is never `dlclose`d, so
 //   resolved symbol pointers stay valid for the whole process.
-// - Every read and write of `startTime`, `paths`, `bindingsLoaded` and
-//   `maintenanceTimerRequested` goes through `stateLock`. `start()` and `stop()` write `startTime` on the agent
-//   setup queue, and `isWarmingUp()` reads it on the CaptivePortalDetector queue.
+// - Every read and write of `paths`, `bindingsLoaded` and
+//   `maintenanceTimerRequested` goes through `stateLock`.
 // - Every `@convention(c)` closure handed to the dylib is non-capturing and
 //   reaches only global singletons. Rust invokes them from its own threads,
 //   and a capture would need a heap trampoline the Rust side cannot free.
@@ -39,8 +38,6 @@ private typealias DnsClearProxyControlFn = @convention(c) () -> Int32
 private typealias DnsStatsSnapshotFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 private typealias DnsEnableFwdFn = @convention(c) (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Int32
 private typealias DnsDisableFwdFn = @convention(c) () -> Int32
-private typealias DnsProbeRecursiveResolutionFn = @convention(c) () -> Int32
-private typealias DnsProbeNetworkDNSFn = @convention(c) (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Int32
 private typealias DnsFlushCacheFn = @convention(c) () -> Void
 private typealias DnsNetworkChgFn = @convention(c) () -> Void
 private typealias DnsMaintenanceTimerFn = @convention(c) () -> Int32
@@ -240,8 +237,6 @@ final class ResolverModule {
     private var fnStatsSnapshot: DnsStatsSnapshotFn?
     private var fnEnableFwd: DnsEnableFwdFn?
     private var fnDisableFwd: DnsDisableFwdFn?
-    private var fnProbeRecursiveResolution: DnsProbeRecursiveResolutionFn?
-    private var fnProbeNetworkDNS: DnsProbeNetworkDNSFn?
     private var fnFlushCache: DnsFlushCacheFn?
     private var fnNetworkChg: DnsNetworkChgFn?
     private var fnStartMaintenanceTimer: DnsMaintenanceTimerFn?
@@ -270,10 +265,7 @@ final class ResolverModule {
     private var fnHistoryFreeJson: DnsHistoryFreeJsonFn?
     private var fnHistoryClear: DnsHistoryClearFn?
 
-    /// Guards `bindingsLoaded`, `paths`, `startTime` and
-    /// `maintenanceTimerRequested`. `start()` and `stop()` write `startTime` on
-    /// the agent setup queue, and `isWarmingUp()` reads it on the
-    /// CaptivePortalDetector queue.
+    /// Guards `bindingsLoaded`, `paths` and `maintenanceTimerRequested`.
     private let stateLock = NSLock()
     private var paths: Paths
 
@@ -281,12 +273,6 @@ final class ResolverModule {
     /// The Agent asks only once, at boot, so a request made while the dylib
     /// cannot load stays pending and the first successful load arms it.
     private var maintenanceTimerRequested = false
-
-    /// Last successful start. `isWarmingUp` uses it so the captive portal
-    /// detector avoids selecting compatibility mode while hickory finishes the
-    /// DoH TLS handshakes.
-    private var startTime: Date?
-    private let warmupWindow: TimeInterval = 15
 
     init(paths: Paths = .live) {
         self.paths = paths
@@ -350,8 +336,6 @@ final class ResolverModule {
             fnStatsSnapshot = sym("dns_stats_snapshot")
             fnEnableFwd = sym("dns_enable_forwarding")
             fnDisableFwd = sym("dns_disable_forwarding")
-            fnProbeRecursiveResolution = sym("dns_probe_recursive_resolution")
-            fnProbeNetworkDNS = sym("dns_probe_network_dns")
             fnFlushCache = sym("dns_flush_cache")
             fnNetworkChg = sym("dns_notify_network_change")
             fnStartMaintenanceTimer = sym("dns_start_maintenance_timer")
@@ -441,7 +425,6 @@ final class ResolverModule {
                 userInfo: [NSLocalizedDescriptionKey: "dns_init returned 0"]
             )
         }
-        stateLock.withLock { startTime = Date() }
         // `dns_init` already logs "resolver listening on <addrs>" through the
         // FFI logger.
     }
@@ -608,11 +591,17 @@ final class ResolverModule {
         message: UnsafePointer<CChar>,
         to logger: ResolverLogLineLogging
     ) {
-        let line = "[\(String(cString: target))] \(String(cString: message))"
+        let targetStr = String(cString: target)
+        let line = "[\(targetStr)] \(String(cString: message))"
         switch level {
         case 0: logger.error(line)
         case 1: logger.warning(line)
-        case 2: logger.info(line)
+        case 2:
+            if targetStr.hasPrefix("macdns_license") {
+                logger.notice(line)
+            } else {
+                logger.info(line)
+            }
         case 3, 4: logger.debug(line)
         default: logger.info(line)
         }
@@ -705,18 +694,13 @@ final class ResolverModule {
 
     func waitUntilStopped(timeoutMs: UInt64) -> Bool {
         if isStopped() {
-            stateLock.withLock { startTime = nil }
             return true
         }
         guard load(), let fn = stateLock.withLock({ fnWaitUntilStopped }) else {
             return false
         }
         _ = fn(timeoutMs)
-        let stopped = isStopped()
-        if stopped {
-            stateLock.withLock { startTime = nil }
-        }
-        return stopped
+        return isStopped()
     }
 
     /// Stops the resolver runtime within `deadline` (or `defaultShutdownTimeoutMs`).
@@ -727,7 +711,6 @@ final class ResolverModule {
     func stop(force: Bool = false, deadline: DispatchTime? = nil) -> Bool {
         let alreadyLoaded = stateLock.withLock { bindingsLoaded }
         if !alreadyLoaded && CoreDylib.shared.currentLoadedPath == nil {
-            stateLock.withLock { startTime = nil }
             return true
         }
         guard load(), let fnShutdownWithTimeout else {
@@ -745,7 +728,6 @@ final class ResolverModule {
             return false
         }
 
-        stateLock.withLock { startTime = nil }
         return true
     }
 
@@ -772,17 +754,6 @@ final class ResolverModule {
     func clearProxyControl() -> Bool {
         guard load(), let fnClearProxyControl else { return false }
         return fnClearProxyControl() == 1
-    }
-
-    /// Returns true during the first `warmupWindow` seconds after `start()`.
-    /// The captive portal detector uses this to avoid false positives while
-    /// hickory completes the initial DoH TLS handshakes. Probes issued in
-    /// that window can fail before provider connections are ready.
-    func isWarmingUp() -> Bool {
-        stateLock.withLock {
-            guard let t = startTime else { return false }
-            return Date().timeIntervalSince(t) < warmupWindow
-        }
     }
 
     // MARK: - Resolver Counters
@@ -834,15 +805,6 @@ final class ResolverModule {
         }
     }
 
-    /// Blocks for up to the resolver's network-DNS probe bound (about 5 s).
-    /// Call off the detector state queue only.
-    func probeNetworkDNS(servers: [String]) -> Bool {
-        guard !servers.isEmpty, load(), let fnProbeNetworkDNS else { return false }
-        return Self.withServerArray(servers) { baseAddress, count in
-            Self.forwardingCallSucceeded(fnProbeNetworkDNS(baseAddress, count))
-        }
-    }
-
     private static func withServerArray(
         _ servers: [String],
         _ body: (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Bool
@@ -869,11 +831,6 @@ final class ResolverModule {
         return Self.confirmedForwardingDisableSucceeded(
             fnDisableFwd()
         )
-    }
-
-    func probeRecursiveResolution() -> Bool {
-        guard load(), let fnProbeRecursiveResolution else { return false }
-        return Self.forwardingCallSucceeded(fnProbeRecursiveResolution())
     }
 
     // MARK: - Cache + Network

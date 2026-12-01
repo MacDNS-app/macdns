@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Foundation
+import Shared
+
 struct ForwardingTransitionSnapshot: Equatable {
     let stopGeneration: UInt64
     let transitionGeneration: UInt64
@@ -50,17 +53,36 @@ enum CompatibilityTransitionPolicy {
     static func action(
         forwardingEnabled: Bool,
         fullBypassActive: Bool,
-        portalCleared: Bool
+        portalCleared: Bool,
+        dylib: CoreDylib = .shared
     ) -> CompatibilityTransitionAction {
-        if fullBypassActive {
-            guard portalCleared else { return .keepApprovedBypass }
-            return forwardingEnabled
-                ? .restoreScopedForwardingFromBypass
-                : .establishScopedForwarding
+        let fallback: CompatibilityTransitionAction =
+            forwardingEnabled ? .keepScopedForwarding : .establishScopedForwarding
+        let op = "compatibility_transition_action"
+        let meta: [String: Any] = [
+            "op": op,
+            "forwarding_enabled": forwardingEnabled,
+            "full_bypass_active": fullBypassActive,
+            "portal_cleared": portalCleared,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let raw) = CaptiveOp.string(data, "action", op: op)
+        else {
+            return fallback
         }
-        return forwardingEnabled
-            ? .keepScopedForwarding
-            : .establishScopedForwarding
+        switch raw {
+        case "keep_scoped_forwarding":
+            return .keepScopedForwarding
+        case "keep_approved_bypass":
+            return .keepApprovedBypass
+        case "restore_scoped_forwarding_from_bypass":
+            return .restoreScopedForwardingFromBypass
+        case "establish_scoped_forwarding":
+            return .establishScopedForwarding
+        default:
+            return fallback
+        }
     }
 }
 
@@ -73,19 +95,37 @@ enum ForwardingTransitionPolicy {
         acceptingCallbacks: Bool,
         isStopping: Bool,
         resolverRunning: Bool,
-        captiveBypassEnabled: Bool
+        captiveBypassEnabled: Bool,
+        dylib: CoreDylib = .shared
     ) -> ForwardingTransitionIntent? {
+        let op = "forwarding_next_intent"
+        let meta: [String: Any] = [
+            "op": op,
+            "current_stop_generation": NSNumber(value: currentStopGeneration),
+            "current_transition_generation": NSNumber(value: currentTransitionGeneration),
+            "current_lifecycle_generation": NSNumber(value: currentLifecycleGeneration),
+            "callback_lifecycle_generation": NSNumber(value: callbackLifecycleGeneration),
+            "accepting_callbacks": acceptingCallbacks,
+            "is_stopping": isStopping,
+            "resolver_running": resolverRunning,
+            "captive_bypass_enabled": captiveBypassEnabled,
+        ]
         guard
-            acceptingCallbacks,
-            !isStopping,
-            currentLifecycleGeneration == callbackLifecycleGeneration,
-            resolverRunning || captiveBypassEnabled
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let accepted) = CaptiveOp.boolean(data, "accepted", op: op),
+            accepted,
+            case .success(let stopGeneration) = CaptiveOp.nullableUInt64(data, "stop_generation", op: op),
+            case .success(let transitionGeneration) = CaptiveOp.nullableUInt64(
+                data, "transition_generation", op: op
+            ),
+            let stopGeneration,
+            let transitionGeneration
         else {
             return nil
         }
         return ForwardingTransitionIntent(
-            stopGeneration: currentStopGeneration,
-            transitionGeneration: currentTransitionGeneration &+ 1
+            stopGeneration: stopGeneration,
+            transitionGeneration: transitionGeneration
         )
     }
 
@@ -95,29 +135,73 @@ enum ForwardingTransitionPolicy {
         currentTransitionGeneration: UInt64,
         isStopping: Bool,
         resolverRunning: Bool,
-        captiveBypassEnabled: Bool
+        captiveBypassEnabled: Bool,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        !isStopping
-            && currentStopGeneration == intent.stopGeneration
-            && currentTransitionGeneration == intent.transitionGeneration
-            && (resolverRunning || captiveBypassEnabled)
+        let op = "forwarding_is_current_intent"
+        let meta: [String: Any] = [
+            "op": op,
+            "intent_stop_generation": NSNumber(value: intent.stopGeneration),
+            "intent_transition_generation": NSNumber(value: intent.transitionGeneration),
+            "current_stop_generation": NSNumber(value: currentStopGeneration),
+            "current_transition_generation": NSNumber(value: currentTransitionGeneration),
+            "is_stopping": isStopping,
+            "resolver_running": resolverRunning,
+            "captive_bypass_enabled": captiveBypassEnabled,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let isCurrent) = CaptiveOp.boolean(data, "is_current", op: op)
+        else {
+            return false
+        }
+        return isCurrent
     }
 
     static func mayPublish(
         captured: ForwardingTransitionSnapshot,
-        current: ForwardingTransitionSnapshot
+        current: ForwardingTransitionSnapshot,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        captured == current && current.resolverRunning
+        let op = "forwarding_may_publish"
+        let meta: [String: Any] = [
+            "op": op,
+            "captured_stop_generation": NSNumber(value: captured.stopGeneration),
+            "captured_transition_generation": NSNumber(value: captured.transitionGeneration),
+            "captured_resolver_running": captured.resolverRunning,
+            "captured_forwarding_enabled": captured.forwardingEnabled,
+            "current_stop_generation": NSNumber(value: current.stopGeneration),
+            "current_transition_generation": NSNumber(value: current.transitionGeneration),
+            "current_resolver_running": current.resolverRunning,
+            "current_forwarding_enabled": current.forwardingEnabled,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let mayPublish) = CaptiveOp.boolean(data, "may_publish", op: op)
+        else {
+            return false
+        }
+        return mayPublish
     }
 
     static func generationAfterFailSafeStateChange(
         expectedGeneration: UInt64,
-        currentGeneration: UInt64
+        currentGeneration: UInt64,
+        dylib: CoreDylib = .shared
     ) -> UInt64 {
-        guard currentGeneration == expectedGeneration else {
-            return currentGeneration
+        let op = "forwarding_generation_after_fail_safe"
+        let meta: [String: Any] = [
+            "op": op,
+            "expected_generation": NSNumber(value: expectedGeneration),
+            "current_generation": NSNumber(value: currentGeneration),
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let nextGeneration) = CaptiveOp.uint64(data, "next_generation", op: op)
+        else {
+            return currentGeneration &+ 1
         }
-        return currentGeneration &+ 1
+        return nextGeneration
     }
 }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
+import Shared
 
 /// Exponential backoff for license-owned retries.
 ///
@@ -9,19 +10,55 @@ import Foundation
 /// failing for retryable reasons, so an outage of any length recovers without
 /// a manual Enable. `maxAttempts` bounds the loop only when set.
 struct LicenseRetryPolicy: Sendable {
-    var baseDelay: TimeInterval = 30
-    var multiplier: Double = 2
-    var maxDelay: TimeInterval = 15 * 60
-    var maxAttempts: Int? = nil
-    var sleep: @Sendable (TimeInterval) async -> Void = { seconds in
+    static let defaultSleep: @Sendable (TimeInterval) async -> Void = { seconds in
         try? await Task.sleep(
             nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)
         )
     }
 
-    func delay(forAttempt attempt: Int) -> TimeInterval {
-        let exponent = Double(max(0, attempt - 1))
-        return min(maxDelay, baseDelay * pow(multiplier, exponent))
+    var baseDelay: TimeInterval
+    var multiplier: Double
+    var maxDelay: TimeInterval
+    var maxAttempts: Int?
+    private(set) var customSleep: (@Sendable (TimeInterval) async -> Void)?
+
+    var sleep: @Sendable (TimeInterval) async -> Void {
+        get { customSleep ?? Self.defaultSleep }
+        set { customSleep = newValue }
+    }
+
+    init(
+        baseDelay: TimeInterval = 30,
+        multiplier: Double = 2,
+        maxDelay: TimeInterval = 15 * 60,
+        maxAttempts: Int? = nil,
+        sleep: (@Sendable (TimeInterval) async -> Void)? = nil
+    ) {
+        self.baseDelay = baseDelay
+        self.multiplier = multiplier
+        self.maxDelay = maxDelay
+        self.maxAttempts = maxAttempts
+        self.customSleep = sleep
+    }
+
+    func delay(
+        forAttempt attempt: Int,
+        dylib: CoreDylib = .shared
+    ) -> TimeInterval {
+        let op = "retry_policy_delay"
+        let meta: [String: Any] = [
+            "op": op,
+            "base_delay_secs": baseDelay,
+            "multiplier": multiplier,
+            "max_delay_secs": maxDelay,
+            "attempt": attempt,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let delay) = LicenseOp.double(data, "delay_secs", op: op)
+        {
+            return delay
+        }
+        return min(maxDelay, baseDelay)
     }
 }
 

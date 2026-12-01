@@ -1,0 +1,393 @@
+{
+  "comment": [
+    "Swift: LicenseTrustedClock in Sources/MacDNSAgent/Services/LicenseTrustedClock.swift.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "fresh clock trusts wall clock",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "empty",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000000.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "anchored with signed server time advances strictly by uptime ignoring wall jumps",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 500.0,
+        "initial_disk_state": "empty",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "record", "server_time_epoch_secs": 1700001000.0 },
+          "baseline": {
+            "persisted": true,
+            "persisted_high_water_mark_epoch_secs": 1700001000.0
+          }
+        },
+        {
+          "meta": { "op": "set_wall_clock", "wall_epoch_secs": 1699136000.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "set_uptime", "uptime_secs": 620.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700001120.0,
+            "distrust": null
+          }
+        },
+        {
+          "meta": { "op": "set_wall_clock", "wall_epoch_secs": 1700864000.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "set_uptime", "uptime_secs": 700.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700001200.0,
+            "distrust": null
+          }
+        },
+        {
+          "meta": { "op": "set_uptime", "uptime_secs": 400.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700001000.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "re-anchor ignores older or equal server time",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "empty",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "record", "server_time_epoch_secs": 1700001000.0 },
+          "baseline": {
+            "persisted": true,
+            "persisted_high_water_mark_epoch_secs": 1700001000.0
+          }
+        },
+        {
+          "meta": { "op": "set_uptime", "uptime_secs": 200.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "observe", "server_time_epoch_secs": 1700001050.0 },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700001000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700001100.0,
+            "distrust": null
+          }
+        },
+        {
+          "meta": { "op": "observe", "server_time_epoch_secs": 1700001500.0 },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700001000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700001500.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "persisted high-water mark inside 5m tolerance is trusted",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1699999700.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "trusted_time_mark",
+        "initial_mark_epoch_secs": 1700000000.0,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700000000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1699999700.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "persisted high-water mark outside 5m tolerance detects rollback",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1699999699.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "trusted_time_mark",
+        "initial_mark_epoch_secs": 1700000000.0,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700000000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": false,
+            "date_epoch_secs": null,
+            "distrust": "rollback_detected"
+          }
+        },
+        {
+          "meta": { "op": "set_wall_clock", "wall_epoch_secs": 1700000010.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000010.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "unreadable corrupt mark distrusts until signed server time re-anchors",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "corrupt_mark",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": false,
+            "date_epoch_secs": null,
+            "distrust": "mark_unreadable"
+          }
+        },
+        {
+          "meta": { "op": "observe", "server_time_epoch_secs": 1700000500.0 },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000500.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "mark is directory distrusts as mark_unreadable",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "mark_is_directory",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": false,
+            "date_epoch_secs": null,
+            "distrust": "mark_unreadable"
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing mark with persisted license rebuilds high-water mark",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1699999000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "persisted_license_no_mark",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": 1700000000.0
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700000000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": false,
+            "date_epoch_secs": null,
+            "distrust": "rollback_detected"
+          }
+        }
+      ]
+    },
+    {
+      "name": "missing mark with persisted license without lastValidatedAt stays unanchored",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "persisted_license_no_last_validated",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000000.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "lock failure during restore does not set distrust",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1700000000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "lock_unusable",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "restore" },
+          "baseline": { "persisted_high_water_mark_epoch_secs": null }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000000.0,
+            "distrust": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "acknowledge stored raises in-memory high-water mark without anchoring boot",
+      "meta": {
+        "op": "trusted_clock_sequence",
+        "tolerance_secs": 300.0,
+        "initial_wall_epoch_secs": 1699999000.0,
+        "initial_uptime_secs": 100.0,
+        "initial_disk_state": "empty",
+        "initial_mark_epoch_secs": null,
+        "initial_last_validated_epoch_secs": null
+      },
+      "steps": [
+        {
+          "meta": { "op": "acknowledge_stored", "server_time_epoch_secs": 1700000000.0 },
+          "baseline": { "persisted_high_water_mark_epoch_secs": 1700000000.0 }
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": false,
+            "date_epoch_secs": null,
+            "distrust": "rollback_detected"
+          }
+        },
+        {
+          "meta": { "op": "set_wall_clock", "wall_epoch_secs": 1700000050.0 },
+          "baseline": {}
+        },
+        {
+          "meta": { "op": "now" },
+          "baseline": {
+            "trusted": true,
+            "date_epoch_secs": 1700000050.0,
+            "distrust": null
+          }
+        }
+      ]
+    }
+  ]
+}

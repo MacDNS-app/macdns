@@ -1,0 +1,19 @@
+[package]
+name = "macdns-captive"
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-FCL-1.0-ALv2"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+futures = "0.3"
+log = "0.4"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

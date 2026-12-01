@@ -10,6 +10,7 @@ pub mod blocklist;
 pub mod blocklist_scheduler;
 pub mod cache;
 pub mod cache_persist;
+mod captive_ffi;
 pub mod config;
 pub mod consensus;
 pub mod dns64;
@@ -24,6 +25,9 @@ pub mod hedge;
 #[path = "../../../vendor/tests/transport.rs"]
 mod hickory_transport_tests;
 mod history;
+mod license_ffi;
+#[cfg(target_os = "macos")]
+mod license_hardware_macos;
 pub mod listener;
 pub mod lmdb;
 pub mod local_zones;
@@ -45,6 +49,22 @@ pub mod stats;
 #[cfg(test)]
 pub(crate) mod test_dns_server;
 pub mod zones;
+
+pub use captive_ffi::{
+    dns_captive_current_probe_generation, dns_captive_eval_json, dns_captive_force_recheck,
+    dns_captive_free_json, dns_captive_get_status, dns_captive_invalidate_network,
+    dns_captive_schedule_prep_retry, dns_captive_set_dhcp_refresh_callback,
+    dns_captive_set_dhcp_servers, dns_captive_set_event_callback,
+};
+#[cfg(feature = "test-hooks")]
+pub use captive_ffi::{
+    dns_test_captive_set_intervals_ms, dns_test_captive_set_network_dns_probe_port,
+    dns_test_captive_set_probe_url, dns_test_captive_set_warmup_ms,
+};
+pub use license_ffi::{
+    dns_license_engine_command_json, dns_license_engine_create, dns_license_engine_destroy,
+    dns_license_eval_json, dns_license_free_json,
+};
 
 use crate::cache::DnsCache;
 use crate::forward::ForwardResolver;
@@ -73,6 +93,17 @@ use std::time::{Duration, Instant};
 const SHUTDOWN_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_SHUTDOWN_DEADLINE_MS: u64 = 5_000;
 const SESSION_SCOPE_GRACE_PERIOD: Duration = Duration::from_millis(500);
+/// Window after `dns_init` publishes `Serving` during which captive detection
+/// treats direct DoH failures as warm-up rather than DNS interception.
+const RESOLVER_WARMUP_WINDOW: Duration = Duration::from_secs(15);
+
+#[cfg(feature = "test-hooks")]
+static TEST_WARMUP_OVERRIDE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn set_test_warmup_override_ms(ms: u64) {
+    TEST_WARMUP_OVERRIDE_MS.store(ms, Ordering::Release);
+}
 
 /// Deadline for the hourly `dns_snapshot_cache` call. Longer than the shutdown
 /// budget because nothing waits on it, but bounded so a wedged runtime or a
@@ -114,6 +145,7 @@ enum LifecycleState {
     },
     Serving {
         generation: u64,
+        started_at: Instant,
     },
     Draining {
         generation: u64,
@@ -342,7 +374,7 @@ fn snapshot_of(state: LifecycleState) -> SessionLifecycleSnapshot {
         LifecycleState::Initializing { generation } => {
             SessionLifecycleSnapshot::Initializing(generation)
         }
-        LifecycleState::Serving { generation } => SessionLifecycleSnapshot::Serving(generation),
+        LifecycleState::Serving { generation, .. } => SessionLifecycleSnapshot::Serving(generation),
         LifecycleState::Draining { generation, .. } => {
             SessionLifecycleSnapshot::Draining(generation)
         }
@@ -370,7 +402,7 @@ pub(crate) fn session_admission(expected_session: u64) -> Option<SessionAdmissio
         LifecycleState::Stopped if expected_session == 0 => Some(SessionAdmission::Stopped {
             next_generation: SESSION_COUNTER.load(Ordering::Acquire),
         }),
-        LifecycleState::Serving { generation }
+        LifecycleState::Serving { generation, .. }
             if expected_session > 0 && generation == expected_session =>
         {
             Some(SessionAdmission::Serving(generation))
@@ -968,7 +1000,10 @@ fn dns_init_inner(port: c_ushort, generation: u64) -> c_int {
     let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
     match *st {
         LifecycleState::Initializing { generation: g } if g == generation => {
-            *st = LifecycleState::Serving { generation };
+            *st = LifecycleState::Serving {
+                generation,
+                started_at: Instant::now(),
+            };
             ACTIVE_SESSION_GENERATION.store(generation, Ordering::Release);
             BOUND_PORT.store(actual_v4_port, Ordering::Release);
             1
@@ -1221,7 +1256,7 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
                         _ => return 1,
                     }
                 }
-                LifecycleState::Serving { generation: g }
+                LifecycleState::Serving { generation: g, .. }
                 | LifecycleState::Initializing { generation: g } => {
                     let initializing = matches!(*st, LifecycleState::Initializing { .. });
                     *st = LifecycleState::Draining {
@@ -2677,34 +2712,98 @@ fn publish_forward_rebuild_if_current(
     true
 }
 
-#[no_mangle]
-pub extern "C" fn dns_probe_recursive_resolution() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let Some((_, state, scope)) = capture_live_session_for_mutation() else {
-            return 0;
-        };
-        let cancel = scope.cancel_token();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        if let Err(error) = scope.spawn(async move {
-            let ok = crate::query::probe_recursive_resolution(state.as_ref(), cancel).await;
-            let _ = tx.send(ok);
-        }) {
-            log::warn!("recursive resolution probe failed: {}", error);
-            return 0;
-        }
-        match rx.recv() {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(_) => {
-                log::warn!("recursive resolution probe cancelled by session shutdown");
-                0
+fn is_session_warming_up(expected_generation: u64) -> bool {
+    let window = {
+        #[cfg(feature = "test-hooks")]
+        {
+            let override_ms = TEST_WARMUP_OVERRIDE_MS.load(Ordering::Acquire);
+            if override_ms == u64::MAX {
+                RESOLVER_WARMUP_WINDOW
+            } else {
+                Duration::from_millis(override_ms)
             }
         }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_probe_recursive_resolution: panic");
-        0
-    })
+        #[cfg(not(feature = "test-hooks"))]
+        {
+            RESOLVER_WARMUP_WINDOW
+        }
+    };
+    let st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    match *st {
+        LifecycleState::Serving {
+            generation,
+            started_at,
+        } if generation == expected_generation => started_at.elapsed() < window,
+        _ => false,
+    }
+}
+
+/// Runs one direct DoH health probe in-process against the live resolver
+/// session without touching loopback listeners, the cache, or forwarding.
+/// Returns `(still_running, warming_up, probe_ok)`.
+pub(crate) fn probe_direct_doh_in_process() -> (bool, bool, bool) {
+    let Some((gen_id, state, scope)) = capture_live_session_for_mutation() else {
+        return (false, false, false);
+    };
+    let warming_up = is_session_warming_up(gen_id);
+    let cancel = scope.cancel_token();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(error) = scope.spawn(async move {
+        let ok = crate::query::probe_recursive_resolution(state.as_ref(), cancel).await;
+        let _ = tx.send(ok);
+    }) {
+        log::warn!("recursive resolution probe failed: {}", error);
+        let still_running = capture_live_session_for_mutation().is_some();
+        return (still_running, warming_up, false);
+    }
+    let ok = match rx.recv() {
+        Ok(ok) => ok,
+        Err(_) => {
+            log::warn!("recursive resolution probe cancelled by session shutdown");
+            false
+        }
+    };
+    let still_running = capture_live_session_for_mutation().is_some();
+    (still_running, warming_up, ok)
+}
+
+/// Probes the network's DHCP resolvers in-process against the live session
+/// scope without changing live forwarding state. Returns `true` only when one
+/// of `servers` answers a fresh query.
+pub(crate) fn probe_network_dns_in_process(servers: &[String]) -> bool {
+    if servers.is_empty() {
+        return false;
+    }
+    let Some((_, _, scope)) = capture_live_session_for_mutation() else {
+        return false;
+    };
+    let started = std::time::Instant::now();
+    let probed = servers.to_vec();
+    let scope_for_probe = Arc::clone(&scope);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if let Err(error) = scope.spawn(async move {
+        let outcome = crate::forward::probe_network_dns_with_scope(&probed, scope_for_probe).await;
+        let _ = tx.send(outcome);
+    }) {
+        log::warn!("network DNS probe failed: {}", error);
+        return false;
+    }
+    match rx.recv() {
+        Ok(Ok(())) => true,
+        Ok(Err(failure)) => {
+            log::warn!(
+                "health-probe kind=network-dns servers={} failure={} duration_ms={}",
+                servers.join(","),
+                failure,
+                started.elapsed().as_millis()
+            );
+            false
+        }
+        Err(_) => {
+            log::warn!("network DNS probe cancelled by session shutdown");
+            false
+        }
+    }
 }
 
 /// Defense-in-depth ceiling on the array size the forwarding FFI will
@@ -2753,62 +2852,6 @@ unsafe fn read_forwarding_servers(
         }
     }
     Some(parsed)
-}
-
-/// Returns 1 only when one of `servers` answers a fresh query, 0 otherwise.
-/// Captive detection calls it before moving public DNS onto the network's
-/// resolvers, so an outage that also takes those resolvers down keeps the
-/// public path. It never changes live forwarding state.
-///
-/// # Safety
-/// `servers` must point to a valid array of `count` null-terminated UTF-8 C strings.
-#[no_mangle]
-pub unsafe extern "C" fn dns_probe_network_dns(
-    servers: *const *const c_char,
-    count: c_int,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let Some(servers) =
-            (unsafe { read_forwarding_servers("dns_probe_network_dns", servers, count) })
-        else {
-            return 0;
-        };
-        let Some((_, _, scope)) = capture_live_session_for_mutation() else {
-            return 0;
-        };
-        let started = std::time::Instant::now();
-        let probed = servers.clone();
-        let scope_for_probe = Arc::clone(&scope);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        if let Err(error) = scope.spawn(async move {
-            let outcome =
-                crate::forward::probe_network_dns_with_scope(&probed, scope_for_probe).await;
-            let _ = tx.send(outcome);
-        }) {
-            log::warn!("network DNS probe failed: {}", error);
-            return 0;
-        }
-        match rx.recv() {
-            Ok(Ok(())) => 1,
-            Ok(Err(failure)) => {
-                log::warn!(
-                    "health-probe kind=network-dns servers={} failure={} duration_ms={}",
-                    servers.join(","),
-                    failure,
-                    started.elapsed().as_millis()
-                );
-                0
-            }
-            Err(_) => {
-                log::warn!("network DNS probe cancelled by session shutdown");
-                0
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_probe_network_dns: panic");
-        0
-    })
 }
 
 /// # Safety
@@ -4689,32 +4732,30 @@ mod ffi_tests {
     }
 
     #[test]
-    fn recursive_resolution_probe_is_zero_before_init() {
+    fn recursive_resolution_probe_is_false_before_init() {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
 
-        assert_eq!(dns_probe_recursive_resolution(), 0);
+        assert_eq!(probe_direct_doh_in_process(), (false, false, false));
     }
 
     #[test]
-    fn network_dns_probe_is_zero_before_init() {
+    fn network_dns_probe_is_false_before_init() {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
-        let server = CString::new("192.168.1.1").unwrap();
-        let pointers = [server.as_ptr()];
 
-        assert_eq!(unsafe { dns_probe_network_dns(pointers.as_ptr(), 1) }, 0);
+        assert!(!probe_network_dns_in_process(&["192.168.1.1".to_string()]));
     }
 
     #[test]
-    fn network_dns_probe_rejects_an_invalid_server_array() {
+    fn enable_forwarding_rejects_an_invalid_server_array() {
         let _g = ffi_lock();
         let server = CString::new("192.168.1.1").unwrap();
         let pointers = [server.as_ptr()];
 
-        assert_eq!(unsafe { dns_probe_network_dns(std::ptr::null(), 1) }, 0);
-        assert_eq!(unsafe { dns_probe_network_dns(pointers.as_ptr(), 0) }, 0);
-        assert_eq!(unsafe { dns_probe_network_dns(pointers.as_ptr(), 65) }, 0);
+        assert_eq!(unsafe { dns_enable_forwarding(std::ptr::null(), 1) }, 0);
+        assert_eq!(unsafe { dns_enable_forwarding(pointers.as_ptr(), 0) }, 0);
+        assert_eq!(unsafe { dns_enable_forwarding(pointers.as_ptr(), 65) }, 0);
     }
 
     #[test]
@@ -6610,10 +6651,10 @@ mod ffi_tests {
         let (probe_entered_tx, probe_entered_rx) = std::sync::mpsc::sync_channel(1);
         query::set_recursive_probe_entered_signal(Some(probe_entered_tx));
 
-        let probe_thread = std::thread::spawn(|| dns_probe_recursive_resolution());
+        let probe_thread = std::thread::spawn(probe_direct_doh_in_process);
         probe_entered_rx
             .recv_timeout(Duration::from_secs(3))
-            .expect("dns_probe_recursive_resolution must enter probe_recursive_resolution");
+            .expect("probe_direct_doh_in_process must enter probe_recursive_resolution");
         accepted_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("stalled TLS server must accept probe TCP connection after probe entered");
@@ -6653,7 +6694,9 @@ mod ffi_tests {
         closed_rx
             .recv_timeout(Duration::from_millis(250))
             .expect("stalled TLS handshake TCP socket must close on shutdown");
-        assert_eq!(probe_thread.join().unwrap(), 0);
+        let (running, _, probe_ok) = probe_thread.join().unwrap();
+        assert!(!running);
+        assert!(!probe_ok);
         server_handle.abort();
     }
 
@@ -6680,11 +6723,8 @@ mod ffi_tests {
         let port = pick_test_port();
         assert_eq!(dns_init(port), 1);
 
-        let probe_thread = std::thread::spawn(|| {
-            let server = CString::new("127.0.0.1").unwrap();
-            let ptrs = [server.as_ptr()];
-            unsafe { dns_probe_network_dns(ptrs.as_ptr(), 1) }
-        });
+        let probe_thread =
+            std::thread::spawn(|| probe_network_dns_in_process(&["127.0.0.1".to_string()]));
 
         let client_addr = peer_rx
             .recv_timeout(Duration::from_secs(3))
@@ -6714,7 +6754,7 @@ mod ffi_tests {
         });
         assert_eq!(rc, 1);
         assert_eq!(dns_lifecycle_state(), 0);
-        assert_eq!(probe_thread.join().unwrap(), 0);
+        assert!(!probe_thread.join().unwrap());
         reader.join().unwrap();
     }
 

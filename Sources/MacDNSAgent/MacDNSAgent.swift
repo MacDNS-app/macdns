@@ -3344,17 +3344,20 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             reply(false)
             return
         }
+        let now = Date()
+        let approval = CaptivePortalFullBypassApproval.grant(
+            networkIdentity: identity,
+            at: now
+        )
         lifecycleLock.withLock {
-            captiveFullBypassApproval = .grant(
-                networkIdentity: identity,
-                at: Date()
-            )
+            captiveFullBypassApproval = approval
         }
+        let duration = max(0, approval.expiresAt.timeIntervalSince(now))
         startCaptiveApprovalExpiryTimer(
-            firingIn: CaptivePortalFullBypassApproval.window
+            firingIn: duration
         )
         AgentLogger.shared.notice(
-            "Captive-portal full bypass approved by the user for \(CaptivePortalFullBypassApproval.window)s on this network"
+            "Captive-portal full bypass approved by the user for \(duration)s on this network"
         )
         applyGrantedCaptiveFullBypassApproval()
         reply(true)
@@ -3550,14 +3553,37 @@ enum ForwardingFailSafeAuthorizationPolicy {
         stopGenerationMatches: Bool,
         transitionGenerationMatches: Bool,
         bypassAlreadyActive: Bool,
-        fullBypassAuthorized: Bool
+        fullBypassAuthorized: Bool,
+        dylib: CoreDylib = .shared
     ) -> Action {
-        guard !isStopping, stopGenerationMatches else { return .discard }
-        if bypassAlreadyActive {
-            return fullBypassAuthorized ? .claimFullBypass : .keepProtectionClosed
+        let op = "forwarding_fail_safe_authorization"
+        let meta: [String: Any] = [
+            "op": op,
+            "is_stopping": isStopping,
+            "stop_generation_matches": stopGenerationMatches,
+            "transition_generation_matches": transitionGenerationMatches,
+            "bypass_already_active": bypassAlreadyActive,
+            "full_bypass_authorized": fullBypassAuthorized,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let raw) = CaptiveOp.string(data, "action", op: op)
+        else {
+            if isStopping || !stopGenerationMatches || (!bypassAlreadyActive && !transitionGenerationMatches) {
+                return .discard
+            }
+            return .keepProtectionClosed
         }
-        guard transitionGenerationMatches else { return .discard }
-        return fullBypassAuthorized ? .claimFullBypass : .keepProtectionClosed
+        switch raw {
+        case "discard":
+            return .discard
+        case "claim_full_bypass":
+            return .claimFullBypass
+        case "keep_protection_closed":
+            return .keepProtectionClosed
+        default:
+            return .keepProtectionClosed
+        }
     }
 }
 
@@ -3570,26 +3596,54 @@ enum ForwardingFailSafeAuthorizationPolicy {
 /// A probe re-confirmation may not carry it either. Only the grant itself, which
 /// is authenticated user intent, does.
 enum CaptiveApprovalActivationPolicy {
+    private static func abiStatus(_ status: CaptivePortalStatus) -> String {
+        switch status {
+        case .unknown: return "unknown"
+        case .normal: return "normal"
+        case .captive: return "captive"
+        case .dnsIntercepted: return "dns_intercepted"
+        }
+    }
+
     /// Whether the constrained compatibility mode is the right place for this
     /// status. It is the same set an approval may be granted against, so
     /// leaving the bypass returns to it instead of to unconstrained resolution.
     static func needsConstrainedForwarding(
-        _ status: CaptivePortalStatus
+        _ status: CaptivePortalStatus,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        switch status {
-        case .captive, .dnsIntercepted:
-            return true
-        case .normal, .unknown:
+        let op = "approval_activation_needs_constrained_forwarding"
+        let meta: [String: Any] = [
+            "op": op,
+            "detector_status": abiStatus(status),
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let needed) = CaptiveOp.boolean(data, "needs_constrained_forwarding", op: op)
+        else {
             return false
         }
+        return needed
     }
 
     static func appliesImmediately(
         detectorStatus: CaptivePortalStatus,
-        fullBypassActive: Bool
+        fullBypassActive: Bool,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        guard !fullBypassActive else { return false }
-        return needsConstrainedForwarding(detectorStatus)
+        let op = "approval_activation_applies_immediately"
+        let meta: [String: Any] = [
+            "op": op,
+            "detector_status": abiStatus(detectorStatus),
+            "full_bypass_active": fullBypassActive,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let applies) = CaptiveOp.boolean(data, "applies_immediately", op: op)
+        else {
+            return false
+        }
+        return applies
     }
 }
 

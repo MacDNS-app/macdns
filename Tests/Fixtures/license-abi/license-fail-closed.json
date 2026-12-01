@@ -1,0 +1,647 @@
+{
+  "comment": [
+    "Swift: LicenseFailClosedPolicy, LicenseValidationSchedule, LicenseBlockReason, KeygenAPIError, LicenseRetryPolicy, and LicenseRequestBudget.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "is_runnable_status trial",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "trial" },
+      "baseline": { "runnable": true }
+    },
+    {
+      "name": "is_runnable_status valid",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "valid" },
+      "baseline": { "runnable": true }
+    },
+    {
+      "name": "is_runnable_status trialExpired",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "trialExpired" },
+      "baseline": { "runnable": false }
+    },
+    {
+      "name": "is_runnable_status expired",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "expired" },
+      "baseline": { "runnable": false }
+    },
+    {
+      "name": "is_runnable_status invalid",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "invalid" },
+      "baseline": { "runnable": false }
+    },
+    {
+      "name": "is_runnable_status unknown",
+      "meta": { "op": "fail_closed_is_runnable_status", "status": "unknown" },
+      "baseline": { "runnable": false }
+    },
+    {
+      "name": "effective_deadline perpetual proof uses 72h grace",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null
+      },
+      "baseline": {
+        "deadline_epoch_secs": 1700259200.0,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "effective_deadline proof expiry earlier than grace clamps to expiry",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "trial",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": 1800000000.0,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": 1700100000.0
+      },
+      "baseline": {
+        "deadline_epoch_secs": 1700100000.0,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "effective_deadline proof expiry later than grace clamps to grace",
+      "note": "state.expiresAt is ignored; only proof.validatedAt and proof.expiresAt decide.",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "valid",
+        "machine_reactivation_pending": null,
+        "state_expires_at_epoch_secs": 1700000010.0,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": 1701000000.0
+      },
+      "baseline": {
+        "deadline_epoch_secs": 1700259200.0,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "effective_deadline nil proof returns nil",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": 1800000000.0,
+        "proof_validated_at_epoch_secs": null,
+        "proof_expires_at_epoch_secs": null
+      },
+      "baseline": {
+        "deadline_epoch_secs": null,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "effective_deadline reactivation pending returns nil",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "valid",
+        "machine_reactivation_pending": true,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null
+      },
+      "baseline": {
+        "deadline_epoch_secs": null,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "effective_deadline non-runnable status returns nil",
+      "meta": {
+        "op": "fail_closed_effective_deadline",
+        "status": "expired",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null
+      },
+      "baseline": {
+        "deadline_epoch_secs": null,
+        "grace_period_secs": 259200.0
+      }
+    },
+    {
+      "name": "grace_hours_remaining full 72 hours",
+      "meta": {
+        "op": "fail_closed_grace_hours_remaining",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "hours": 72 }
+    },
+    {
+      "name": "grace_hours_remaining truncates fractional hours",
+      "meta": {
+        "op": "fail_closed_grace_hours_remaining",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700248460.0
+      },
+      "baseline": { "hours": 2 }
+    },
+    {
+      "name": "grace_hours_remaining past deadline clamps to zero",
+      "meta": {
+        "op": "fail_closed_grace_hours_remaining",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": 1700000000.0,
+        "proof_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700300000.0
+      },
+      "baseline": { "hours": 0 }
+    },
+    {
+      "name": "grace_hours_remaining without proof returns zero",
+      "meta": {
+        "op": "fail_closed_grace_hours_remaining",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "state_expires_at_epoch_secs": null,
+        "proof_validated_at_epoch_secs": null,
+        "proof_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "hours": 0 }
+    },
+    {
+      "name": "allows_service valid perpetual",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": true }
+    },
+    {
+      "name": "allows_service valid before expiry",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "expires_at_epoch_secs": 1700000001.0,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": true }
+    },
+    {
+      "name": "allows_service valid at exact expiry denied",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "valid",
+        "machine_reactivation_pending": false,
+        "expires_at_epoch_secs": 1700000000.0,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": false }
+    },
+    {
+      "name": "allows_service trial before expiry",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "trial",
+        "machine_reactivation_pending": null,
+        "expires_at_epoch_secs": 1700003600.0,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": true }
+    },
+    {
+      "name": "allows_service reactivation pending denied",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "valid",
+        "machine_reactivation_pending": true,
+        "expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": false }
+    },
+    {
+      "name": "allows_service expired status denied",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "expired",
+        "machine_reactivation_pending": false,
+        "expires_at_epoch_secs": 1800000000.0,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": false }
+    },
+    {
+      "name": "allows_service unknown status denied",
+      "meta": {
+        "op": "fail_closed_allows_service",
+        "status": "unknown",
+        "machine_reactivation_pending": false,
+        "expires_at_epoch_secs": null,
+        "now_epoch_secs": 1700000000.0
+      },
+      "baseline": { "allowed": false }
+    },
+    {
+      "name": "validation_schedule nil deadline returns max_interval",
+      "meta": {
+        "op": "validation_schedule_next_interval",
+        "now_epoch_secs": 1700000000.0,
+        "deadline_epoch_secs": null,
+        "max_interval_secs": 86400.0
+      },
+      "baseline": { "interval_secs": 86400.0 }
+    },
+    {
+      "name": "validation_schedule deadline beyond max_interval clamps to max",
+      "meta": {
+        "op": "validation_schedule_next_interval",
+        "now_epoch_secs": 1700000000.0,
+        "deadline_epoch_secs": 1700200000.0,
+        "max_interval_secs": 86400.0
+      },
+      "baseline": { "interval_secs": 86400.0 }
+    },
+    {
+      "name": "validation_schedule deadline inside max_interval uses remaining time",
+      "meta": {
+        "op": "validation_schedule_next_interval",
+        "now_epoch_secs": 1700000000.0,
+        "deadline_epoch_secs": 1700001800.0,
+        "max_interval_secs": 86400.0
+      },
+      "baseline": { "interval_secs": 1800.0 }
+    },
+    {
+      "name": "validation_schedule past deadline clamps to 1s",
+      "meta": {
+        "op": "validation_schedule_next_interval",
+        "now_epoch_secs": 1700000000.0,
+        "deadline_epoch_secs": 1699999000.0,
+        "max_interval_secs": 86400.0
+      },
+      "baseline": { "interval_secs": 1.0 }
+    },
+    {
+      "name": "block_reason nil latch healthy returns nil",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": null,
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": false
+      },
+      "baseline": { "message": null }
+    },
+    {
+      "name": "block_reason nil latch machine_identity_unavailable takes priority over untrusted clock",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": null,
+        "clock_trusted": false,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": true,
+        "check_unanswered": true
+      },
+      "baseline": {
+        "message": "MacDNS can't read this Mac's hardware ID, which your license is tied to. Press Refresh to try again."
+      }
+    },
+    {
+      "name": "block_reason networkGraceExpired with machine_identity_unavailable",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "networkGraceExpired",
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": true,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "MacDNS can't read this Mac's hardware ID, which your license is tied to. Press Refresh to try again."
+      }
+    },
+    {
+      "name": "block_reason stateLoadFailed missing license file",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "stateLoadFailed",
+        "clock_trusted": true,
+        "license_file_exists": false,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "Turn MacDNS on again to restore your license. If you bought a license, enter your key again."
+      }
+    },
+    {
+      "name": "block_reason stateLoadFailed existing license file takes priority over machine_identity_unavailable",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "stateLoadFailed",
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": true,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "MacDNS can't read license.json. Delete it from ~/Library/Application Support/MacDNS and turn MacDNS on again. If you bought a license, enter your key again."
+      }
+    },
+    {
+      "name": "block_reason statePersistenceFailed operation interrupted",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "statePersistenceFailed",
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": true,
+        "machine_identity_unavailable": false,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "A license check was interrupted. Turn MacDNS on again to finish it."
+      }
+    },
+    {
+      "name": "block_reason statePersistenceFailed disk space",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "statePersistenceFailed",
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "MacDNS can't save license.json. Free up disk space and turn MacDNS on again."
+      }
+    },
+    {
+      "name": "block_reason networkGraceExpired generic",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": "networkGraceExpired",
+        "clock_trusted": false,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": false
+      },
+      "baseline": {
+        "message": "MacDNS needs to check your license online. Connect to the internet and it checks again."
+      }
+    },
+    {
+      "name": "block_reason nil latch untrusted clock",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": null,
+        "clock_trusted": false,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": true
+      },
+      "baseline": {
+        "message": "Your Mac's clock is behind. Turn on \"Set time and date automatically\" in System Settings."
+      }
+    },
+    {
+      "name": "block_reason nil latch check unanswered",
+      "meta": {
+        "op": "block_reason_message",
+        "latch": null,
+        "clock_trusted": true,
+        "license_file_exists": true,
+        "operation_interrupted": false,
+        "machine_identity_unavailable": false,
+        "check_unanswered": true
+      },
+      "baseline": {
+        "message": "MacDNS couldn't check your license. Connect to the internet and it tries again."
+      }
+    },
+    {
+      "name": "keygen_api_error KEY_TAKEN with source pointer",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "{\"errors\":[{\"code\":\"KEY_TAKEN\",\"detail\":\"has already been taken\",\"source\":{\"pointer\":\"/data/attributes/key\"}}]}",
+        "query_code": "KEY_TAKEN",
+        "query_pointer": "/data/attributes/key"
+      },
+      "baseline": {
+        "count": 1,
+        "first_code": "KEY_TAKEN",
+        "first_pointer": "/data/attributes/key",
+        "first_detail": "has already been taken",
+        "first_trailing_limit": null,
+        "contains_code_pointer": true
+      }
+    },
+    {
+      "name": "keygen_api_error FINGERPRINT_TAKEN pointer mismatch",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "{\"errors\":[{\"code\":\"FINGERPRINT_TAKEN\",\"detail\":\"has already been taken\",\"source\":{\"pointer\":\"/data/attributes/fingerprint\"}}]}",
+        "query_code": "FINGERPRINT_TAKEN",
+        "query_pointer": "/data/attributes/key"
+      },
+      "baseline": {
+        "count": 1,
+        "first_code": "FINGERPRINT_TAKEN",
+        "first_pointer": "/data/attributes/fingerprint",
+        "first_detail": "has already been taken",
+        "first_trailing_limit": null,
+        "contains_code_pointer": false
+      }
+    },
+    {
+      "name": "keygen_api_error MACHINE_LIMIT_EXCEEDED trailing limit",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "{\"errors\":[{\"code\":\"MACHINE_LIMIT_EXCEEDED\",\"detail\":\"cannot exceed max machines for license (3)\",\"source\":{\"pointer\":\"/data\"}}]}",
+        "query_code": "MACHINE_LIMIT_EXCEEDED",
+        "query_pointer": "/data"
+      },
+      "baseline": {
+        "count": 1,
+        "first_code": "MACHINE_LIMIT_EXCEEDED",
+        "first_pointer": "/data",
+        "first_detail": "cannot exceed max machines for license (3)",
+        "first_trailing_limit": 3,
+        "contains_code_pointer": true
+      }
+    },
+    {
+      "name": "keygen_api_error trailing limit picks last parenthesized integer",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "{\"errors\":[{\"code\":\"MACHINE_LIMIT_EXCEEDED\",\"detail\":\"plan (1) max machines (5)\"}]}",
+        "query_code": null,
+        "query_pointer": null
+      },
+      "baseline": {
+        "count": 1,
+        "first_code": "MACHINE_LIMIT_EXCEEDED",
+        "first_pointer": null,
+        "first_detail": "plan (1) max machines (5)",
+        "first_trailing_limit": 5,
+        "contains_code_pointer": null
+      }
+    },
+    {
+      "name": "keygen_api_error trailing limit malformed parens returns nil",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "{\"errors\":[{\"code\":\"MACHINE_LIMIT_EXCEEDED\",\"detail\":\"limit )3(\"}]}",
+        "query_code": null,
+        "query_pointer": null
+      },
+      "baseline": {
+        "count": 1,
+        "first_code": "MACHINE_LIMIT_EXCEEDED",
+        "first_pointer": null,
+        "first_detail": "limit )3(",
+        "first_trailing_limit": null,
+        "contains_code_pointer": null
+      }
+    },
+    {
+      "name": "keygen_api_error invalid json returns empty list",
+      "meta": {
+        "op": "keygen_api_error_parse",
+        "body": "not json",
+        "query_code": null,
+        "query_pointer": null
+      },
+      "baseline": {
+        "count": 0,
+        "first_code": null,
+        "first_pointer": null,
+        "first_detail": null,
+        "first_trailing_limit": null,
+        "contains_code_pointer": null
+      }
+    },
+    {
+      "name": "retry_policy_delay attempt 0 clamps exponent to 0",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 0
+      },
+      "baseline": { "delay_secs": 30.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 1",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 1
+      },
+      "baseline": { "delay_secs": 30.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 2",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 2
+      },
+      "baseline": { "delay_secs": 60.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 3",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 3
+      },
+      "baseline": { "delay_secs": 120.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 4",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 4
+      },
+      "baseline": { "delay_secs": 240.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 5",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 5
+      },
+      "baseline": { "delay_secs": 480.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 6 capped at 900s",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 6
+      },
+      "baseline": { "delay_secs": 900.0 }
+    },
+    {
+      "name": "retry_policy_delay attempt 10 remains capped at 900s",
+      "meta": {
+        "op": "retry_policy_delay",
+        "base_delay_secs": 30.0,
+        "multiplier": 2.0,
+        "max_delay_secs": 900.0,
+        "attempt": 10
+      },
+      "baseline": { "delay_secs": 900.0 }
+    },
+    {
+      "name": "request_budget_constants",
+      "meta": { "op": "request_budget_constants" },
+      "baseline": {
+        "per_request_secs": 10.0,
+        "max_requests_per_operation": 4,
+        "local_work_secs": 15.0,
+        "operation_secs": 55.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,334 @@
+{
+  "comment": [
+    "Swift: MachineFingerprintPolicy in Sources/MacDNSAgent/Services/MachineFingerprintPolicy.swift.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "fingerprint present serial standard",
+      "note": "SHA-256 of platformUUID|serial|modelIdentifier.",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "12345678-1234-1234-1234-123456789ABC",
+        "serial": "C02X1234ABCD",
+        "model_identifier": "Mac14,2"
+      },
+      "baseline": {
+        "fingerprint": "0e59384729b805a91b21b2505f63c0bba7c5954c756f1b07578f4f69e48387cd"
+      }
+    },
+    {
+      "name": "fingerprint absent serial skipped",
+      "note": "Absent serial omits the middle component: platformUUID|modelIdentifier.",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "12345678-1234-1234-1234-123456789ABC",
+        "serial": null,
+        "model_identifier": "Mac14,2"
+      },
+      "baseline": {
+        "fingerprint": "5f5d8b5b389c53417e99156325d2eb541223441c0018cbd9f6b0aeb43fdbc2b1"
+      }
+    },
+    {
+      "name": "fingerprint empty platform_uuid returns nil",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "",
+        "serial": "C02X1234ABCD",
+        "model_identifier": "Mac14,2"
+      },
+      "baseline": {
+        "fingerprint": null
+      }
+    },
+    {
+      "name": "fingerprint empty model_identifier returns nil",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "12345678-1234-1234-1234-123456789ABC",
+        "serial": "C02X1234ABCD",
+        "model_identifier": ""
+      },
+      "baseline": {
+        "fingerprint": null
+      }
+    },
+    {
+      "name": "fingerprint both platform_uuid and model_identifier empty returns nil",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "",
+        "serial": null,
+        "model_identifier": ""
+      },
+      "baseline": {
+        "fingerprint": null
+      }
+    },
+    {
+      "name": "fingerprint empty present serial included as empty component",
+      "note": "Serial.present(\"\") appends an empty component so the joined input is platformUUID||modelIdentifier, distinct from Serial.absent.",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "12345678-1234-1234-1234-123456789ABC",
+        "serial": "",
+        "model_identifier": "Mac14,2"
+      },
+      "baseline": {
+        "fingerprint": "b795e95731cec82207c03074ba7758214a0a9a0083386fe4dc92d6e1f9f8ec80"
+      }
+    },
+    {
+      "name": "fingerprint whitespace preserved verbatim",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "  UUID-1  ",
+        "serial": " SER-1 ",
+        "model_identifier": " MacBookPro18,1 "
+      },
+      "baseline": {
+        "fingerprint": "a406df0b4d8578010418193c5b039ef4d360f04a2dfcc5e376c2fe8abd059760"
+      }
+    },
+    {
+      "name": "fingerprint unicode preserved verbatim",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "uuid-café",
+        "serial": "série-日本語",
+        "model_identifier": "Mac-🚀"
+      },
+      "baseline": {
+        "fingerprint": "f87edcf0d7f21783d04586c3dddd41ffeceb9f37cb589e39fc54a1ae65a0cf12"
+      }
+    },
+    {
+      "name": "fingerprint pipe inside component preserved verbatim",
+      "meta": {
+        "op": "fingerprint_compute",
+        "platform_uuid": "a|b",
+        "serial": "c",
+        "model_identifier": "d"
+      },
+      "baseline": {
+        "fingerprint": "b54856b7a8705958e13238b3d67eac1cf256afefd4ad405d644ac956b1164870"
+      }
+    },
+    {
+      "name": "resolve single sample with present serial",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": "SERIAL001",
+            "model_identifier": "Mac15,3"
+          }
+        ]
+      },
+      "baseline": {
+        "status": "fingerprint",
+        "fingerprint": "f5462bfc5a3421c07c553e593501ea2d7bccd6d7e59666176d42d3a58058394c",
+        "read_count": 1,
+        "sleep_count": 0
+      }
+    },
+    {
+      "name": "resolve three identical samples with absent serial",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          }
+        ]
+      },
+      "baseline": {
+        "status": "fingerprint",
+        "fingerprint": "f4d317b87a26142fdfe44bea20d016c4e447562bcdac1d92b06dc9fe92be5255",
+        "read_count": 3,
+        "sleep_count": 2
+      }
+    },
+    {
+      "name": "resolve second sample has serial present yields unstable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": "SERIAL001",
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unstable",
+        "fingerprint": null,
+        "read_count": 2,
+        "sleep_count": 1
+      }
+    },
+    {
+      "name": "resolve third sample differs yields unstable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": "SERIAL001",
+            "model_identifier": "Mac15,3"
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unstable",
+        "fingerprint": null,
+        "read_count": 3,
+        "sleep_count": 2
+      }
+    },
+    {
+      "name": "resolve first sample unreadable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": false,
+            "platform_uuid": null,
+            "serial": null,
+            "model_identifier": null
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unreadable",
+        "fingerprint": null,
+        "read_count": 1,
+        "sleep_count": 0
+      }
+    },
+    {
+      "name": "resolve second sample unreadable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": false,
+            "platform_uuid": null,
+            "serial": null,
+            "model_identifier": null
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unreadable",
+        "fingerprint": null,
+        "read_count": 2,
+        "sleep_count": 1
+      }
+    },
+    {
+      "name": "resolve third sample unreadable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": true,
+            "platform_uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            "serial": null,
+            "model_identifier": "Mac15,3"
+          },
+          {
+            "readable": false,
+            "platform_uuid": null,
+            "serial": null,
+            "model_identifier": null
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unreadable",
+        "fingerprint": null,
+        "read_count": 3,
+        "sleep_count": 2
+      }
+    },
+    {
+      "name": "resolve empty platform_uuid yields unreadable",
+      "meta": {
+        "op": "fingerprint_resolve_sequence",
+        "samples": [
+          {
+            "readable": true,
+            "platform_uuid": "",
+            "serial": "SERIAL001",
+            "model_identifier": "Mac15,3"
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unreadable",
+        "fingerprint": null,
+        "read_count": 1,
+        "sleep_count": 0
+      }
+    }
+  ]
+}

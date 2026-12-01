@@ -2,26 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
+import Shared
 
 // MARK: - Configuration
 
 struct CaptivePortalConfig {
     let confirmationsRequired = 2
-
-    let determinationInterval: TimeInterval = 3.0
-    let maxDeterminationAttempts = 10
-
-    let healthCheckWarmInterval: TimeInterval = 60.0
-    let healthCheckColdInterval: TimeInterval = 120.0
-    let healthCheckWarmDuration: TimeInterval = 900.0
-
-    let captivePollingInterval: TimeInterval = 10.0
     let maxCaptivePollingAttempts = 30
-
-    let errorRetryInterval: TimeInterval = 5.0
-    let maxConsecutiveErrors = 5
-
-    let httpProbeTimeout: TimeInterval = 5.0
 }
 
 // MARK: - Types
@@ -35,46 +22,18 @@ enum CaptivePortalStatus: String, Equatable, CustomStringConvertible {
     var description: String { rawValue }
 }
 
-private enum DetectorPhase: CustomStringConvertible {
-    case idle
-    case determining
-    case healthCheck
-    case captivePolling
-
-    var description: String {
-        switch self {
-        case .idle: return "idle"
-        case .determining: return "determining"
-        case .healthCheck: return "healthCheck"
-        case .captivePolling: return "captivePolling"
-        }
-    }
-}
-
-private enum HTTPProbeResult {
-    case normal
-    case captive
-    case inconclusive(reason: String)
-    case error(reason: String)
-
-    var evidence: CaptiveHTTPProbeEvidence {
-        switch self {
-        case .normal:
-            return .normal
-        case .captive:
-            return .captive
-        case .inconclusive:
-            return .inconclusive
-        case .error:
-            return .error
-        }
-    }
-}
-
 enum CaptivePortalRecheckTrigger: String, Equatable {
     case serviceStart = "service-start"
     case wake
     case networkConfiguration = "network-configuration"
+
+    var ffiCode: Int32 {
+        switch self {
+        case .serviceStart: return 0
+        case .wake: return 1
+        case .networkConfiguration: return 2
+        }
+    }
 }
 
 /// Attempt budget for the intensive captive-polling phase.
@@ -91,35 +50,80 @@ struct CaptivePollingPhase: Equatable {
     }
 
     let maxAttempts: Int
+    private let dylib: CoreDylib
     private(set) var attempts = 0
     private(set) var isExhausted = false
 
-    init(maxAttempts: Int) {
+    init(maxAttempts: Int, dylib: CoreDylib = .shared) {
         self.maxAttempts = maxAttempts
+        self.dylib = dylib
+    }
+
+    static func == (lhs: CaptivePollingPhase, rhs: CaptivePollingPhase) -> Bool {
+        lhs.maxAttempts == rhs.maxAttempts
+            && lhs.attempts == rhs.attempts
+            && lhs.isExhausted == rhs.isExhausted
     }
 
     /// Decides how a confirmed `.captive` status is handled.
     mutating func confirmCaptive(statusChanged: Bool, isPolling: Bool) -> Decision {
-        if isPolling && !statusChanged {
-            return .continueIntensivePolling
-        }
-        if isExhausted && !statusChanged {
+        let op = "polling_confirm_captive_step"
+        let meta: [String: Any] = [
+            "op": op,
+            "max_attempts": maxAttempts,
+            "attempts": attempts,
+            "is_exhausted": isExhausted,
+            "status_changed": statusChanged,
+            "is_polling": isPolling,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let rawDecision) = CaptiveOp.string(data, "decision", op: op),
+            case .success(let nextAttempts) = CaptiveOp.integer(data, "attempts", op: op),
+            case .success(let nextExhausted) = CaptiveOp.boolean(data, "is_exhausted", op: op)
+        else {
             return .remainInHealthCheck
         }
-        attempts = 0
-        isExhausted = false
-        return .enterIntensivePolling
+
+        let decision: Decision
+        switch rawDecision {
+        case "enter_intensive_polling":
+            decision = .enterIntensivePolling
+        case "continue_intensive_polling":
+            decision = .continueIntensivePolling
+        case "remain_in_health_check":
+            decision = .remainInHealthCheck
+        default:
+            return .remainInHealthCheck
+        }
+
+        attempts = nextAttempts
+        isExhausted = nextExhausted
+        return decision
     }
 
     /// Records one intensive-polling tick. Returns `false` once the budget is
     /// exhausted and the caller must fall back to health check.
     mutating func recordAttempt() -> Bool {
-        attempts += 1
-        guard attempts <= maxAttempts else {
-            isExhausted = true
+        let op = "polling_record_attempt_step"
+        let meta: [String: Any] = [
+            "op": op,
+            "max_attempts": maxAttempts,
+            "attempts": attempts,
+            "is_exhausted": isExhausted,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let allowed) = CaptiveOp.boolean(data, "allowed", op: op),
+            case .success(let nextAttempts) = CaptiveOp.integer(data, "attempts", op: op),
+            case .success(let nextExhausted) = CaptiveOp.boolean(data, "is_exhausted", op: op)
+        else {
             return false
         }
-        return true
+
+        attempts = nextAttempts
+        isExhausted = nextExhausted
+        return allowed
     }
 
     mutating func reset() {
@@ -141,125 +145,109 @@ protocol CaptivePortalDetectorDelegate: AnyObject {
     )
 }
 
-// MARK: - RedirectBlocker
+// MARK: - Rust Event Trampoline
 
-/// URLSession delegate that captures HTTP redirects without following them.
-/// Captive portals use 302/307 redirects to their login page.
-private class RedirectBlocker: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
+private let captiveDetectorEventCallback: CaptiveBindings.CaptiveEventCallbackFn = {
+    eventKind, oldCode, newCode, probeGen, lifecycleGen, diagnostics in
+    let epoch = CaptivePortalDetector.shared.currentDispatchEpoch()
+    DispatchQueue.main.async {
+        CaptivePortalDetector.shared.handleRustEvent(
+            eventKind: eventKind,
+            oldCode: oldCode,
+            newCode: newCode,
+            probeGen: probeGen,
+            lifecycleGen: lifecycleGen,
+            diagnostics: diagnostics,
+            capturedEpoch: epoch
+        )
     }
+}
+
+private let captiveDetectorDhcpRefreshCallback: CaptiveBindings.CaptiveDHCPRefreshCallbackFn = {
+    CaptivePortalDetector.shared.refreshDHCPServersForProbe()
 }
 
 // MARK: - CaptivePortalDetector
 
-/// Detects captive portal networks using HTTP evidence and direct DoH provider health.
-///
-/// Phases:
-/// 1. IDLE: not active.
-/// 2. DETERMINING: initial probing until 2 consecutive results agree.
-/// 3. HEALTH_CHECK: normal confirmed. Probes every 60 s for 15 min, then every
-///    120 s, to detect session expiry.
-/// 4. CAPTIVE_POLLING: captive confirmed. Probes every 10 s until resolved or
-///    the attempt budget runs out.
-///
-/// Evidence:
-/// - HTTP probe to captive.apple.com detects captive portals (redirect/DNS hijack/HTTP-only)
-/// - Direct provider dispatch proves whether configured DoH providers work on the current network
+/// Thin Swift facade over the Rust captive-portal detector runtime in
+/// `libmacdns_resolver.dylib` (`macdns_captive::detector` + `captive_ffi`).
 class CaptivePortalDetector {
     static let shared = CaptivePortalDetector()
 
     weak var delegate: CaptivePortalDetectorDelegate?
 
-    private let config = CaptivePortalConfig()
+    /// Optional test override for DHCP DNS discovery; production reads live
+    /// `NetworkMonitor.getDHCPDNSServers()`.
+    private let dhcpServersProviderLock = NSLock()
+    private var dhcpServersProvider: (() -> [String])?
 
-    private var currentStatus: CaptivePortalStatus = .unknown
-    private var phase: DetectorPhase = .idle
-    private var callbackLifecycleGeneration: UInt64 = 0
-    private var probeGeneration: UInt64 = 0
-    private var activeTrigger: CaptivePortalRecheckTrigger = .serviceStart
-    private lazy var confirmationTracker = CaptiveConnectivityConfirmationTracker(
-        confirmationsRequired: config.confirmationsRequired
-    )
-    private var consecutiveErrorCount = 0
-    private var determinationAttempts = 0
-    private var preparationRequestedGeneration: UInt64?
-    private lazy var captivePolling = CaptivePollingPhase(
-        maxAttempts: config.maxCaptivePollingAttempts
-    )
+    /// Incremented on every invalidation or recheck so main-queue callbacks
+    /// already queued before a transition are dropped instead of publishing
+    /// stale outcomes.
+    private let dispatchEpochLock = NSLock()
+    private var dispatchEpoch: UInt64 = 0
+    private var callbacksInstalled = false
 
-    private var healthCheckStartTime: Date?
+    private init() {
+        ensureCallbacksRegistered()
+    }
 
-    private var probeTimer: DispatchSourceTimer?
+    func setDHCPServersProviderForTesting(_ provider: (() -> [String])?) {
+        dhcpServersProviderLock.withLock { dhcpServersProvider = provider }
+    }
 
-    private let stateQueue = DispatchQueue(label: "app.macdns.captive.state", qos: .userInitiated)
-    private let directProbeQueue = DispatchQueue(
-        label: "app.macdns.captive.direct-doh",
-        qos: .userInitiated
-    )
+    fileprivate func refreshDHCPServersForProbe() {
+        let provider = dhcpServersProviderLock.withLock { dhcpServersProvider }
+        let servers = provider?() ?? NetworkMonitor.getDHCPDNSServers()
+        _ = CaptiveBindings.setDHCPServers(servers)
+    }
 
-    // The agent is on the extension's passthrough list, so this HTTP probe
-    // bypasses the DNS proxy.
-    private let appleProbeURL = URL(string: "http://captive.apple.com/hotspot-detect.html")!
-    private let expectedResponse = "<TITLE>Success</TITLE>"
+    private func ensureCallbacksRegistered() {
+        let alreadyInstalled = dispatchEpochLock.withLock { callbacksInstalled }
+        guard !alreadyInstalled else { return }
+        let eventOK = CaptiveBindings.setEventCallback(captiveDetectorEventCallback)
+        let dhcpOK = CaptiveBindings.setDHCPRefreshCallback(captiveDetectorDhcpRefreshCallback)
+        if eventOK && dhcpOK {
+            dispatchEpochLock.withLock { callbacksInstalled = true }
+        }
+    }
 
-    private lazy var probeSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 5.0
-        config.timeoutIntervalForResource = 10.0
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: config, delegate: RedirectBlocker(), delegateQueue: nil)
-    }()
+    fileprivate func currentDispatchEpoch() -> UInt64 {
+        dispatchEpochLock.withLock { dispatchEpoch }
+    }
 
-    #if DEBUG
-        // Debug builds only: the detector reports a captive portal while this file
-        // exists. /tmp is writable by every local account, so a release build must
-        // never honor it.
-        private let debugCaptiveFile = "/tmp/macdns-captive"
-    #endif
-
-    private init() {}
+    private func advanceDispatchEpoch() {
+        dispatchEpochLock.withLock { dispatchEpoch &+= 1 }
+    }
 
     // MARK: - Public API
 
     func invalidateForNetworkTransition() {
-        stateQueue.sync {
-            probeGeneration &+= 1
-            cancelTimer()
-            phase = .idle
-            currentStatus = .unknown
-            confirmationTracker.invalidateNetwork()
-            resetCounters()
-        }
+        advanceDispatchEpoch()
+        _ = CaptiveBindings.invalidateNetwork()
+        advanceDispatchEpoch()
     }
 
     func getCurrentStatus() -> CaptivePortalStatus {
-        stateQueue.sync { currentStatus }
+        switch CaptiveBindings.getStatus() {
+        case 1: return .normal
+        case 2: return .captive
+        case 3: return .dnsIntercepted
+        default: return .unknown
+        }
     }
 
     func forceRecheck(
         trigger: CaptivePortalRecheckTrigger,
         callbackLifecycleGeneration: UInt64
     ) {
-        stateQueue.async { [weak self] in
-            guard let self = self else { return }
-
-            self.probeGeneration &+= 1
-            self.callbackLifecycleGeneration = callbackLifecycleGeneration
-            self.activeTrigger = trigger
-            self.cancelTimer()
-            self.resetCounters()
-            self.phase = .determining
-            self.executeProbe(generation: self.probeGeneration)
-        }
+        ensureCallbacksRegistered()
+        advanceDispatchEpoch()
+        refreshDHCPServersForProbe()
+        _ = CaptiveBindings.forceRecheck(
+            trigger: trigger.ffiCode,
+            lifecycleGeneration: callbackLifecycleGeneration
+        )
     }
 
     func scheduleRetryAfterResolverPreparationFailure(
@@ -267,435 +255,129 @@ class CaptivePortalDetector {
         failureCount: Int,
         maxFailures: Int
     ) {
-        stateQueue.async { [weak self] in
-            guard let self else { return }
-            self.probeGeneration &+= 1
-            self.callbackLifecycleGeneration = callbackLifecycleGeneration
-            self.activeTrigger = .serviceStart
-            self.cancelTimer()
-            self.confirmationTracker.resetCandidate()
-            self.preparationRequestedGeneration = nil
-            guard failureCount < maxFailures else {
-                self.phase = .idle
-                AgentLogger.shared.error(
-                    "Resolver preparation retry budget exhausted; preserving approved captive bypass"
-                )
-                return
-            }
-            self.phase = .determining
-            self.consecutiveErrorCount = failureCount
-            self.determinationAttempts = failureCount
-            self.scheduleNextProbe(interval: self.config.errorRetryInterval)
-        }
-    }
-
-    // MARK: - Internal State
-
-    private func resetCounters() {
-        confirmationTracker.resetCandidate()
-        consecutiveErrorCount = 0
-        determinationAttempts = 0
-        preparationRequestedGeneration = nil
-        captivePolling.reset()
-        healthCheckStartTime = nil
-    }
-
-    private func cancelTimer() {
-        probeTimer?.cancel()
-        probeTimer = nil
-    }
-
-    // MARK: - Probe Execution
-
-    private func executeProbe(generation: UInt64) {
-        guard phase != .idle, probeGeneration == generation else { return }
-
-        determinationAttempts += 1
-
-        #if DEBUG
-            if FileManager.default.fileExists(atPath: debugCaptiveFile) {
-                AgentLogger.shared.warning("Simulating captive portal (\(debugCaptiveFile) exists)")
-                handleProbeEvidence(
-                    httpResult: .captive,
-                    directDoH: .notRun,
-                    networkDNS: .notRun,
-                    resolver: .unavailable,
-                    generation: generation
-                )
-                return
-            }
-        #endif
-
-        probeHTTP { [weak self] httpResult in
-            guard let self else { return }
-            if httpResult.evidence == .captive {
-                self.stateQueue.async {
-                    self.handleProbeEvidence(
-                        httpResult: httpResult,
-                        directDoH: .notRun,
-                        networkDNS: .notRun,
-                        resolver: .unavailable,
-                        generation: generation
-                    )
-                }
-                return
-            }
-
-            self.runDirectDoHProbe(
-                after: httpResult,
-                generation: generation
-            )
-        }
-    }
-
-    private func runDirectDoHProbe(
-        after httpResult: HTTPProbeResult,
-        generation: UInt64
-    ) {
-        directProbeQueue.async { [weak self] in
-            guard let self else { return }
-            let isCurrent = self.stateQueue.sync {
-                self.phase != .idle && self.probeGeneration == generation
-            }
-            guard isCurrent else { return }
-
-            let resolverRunning = ResolverModule.shared.isRunning()
-            let resolverWarmingUp = resolverRunning && ResolverModule.shared.isWarmingUp()
-            guard resolverRunning else {
-                self.stateQueue.async {
-                    self.handleProbeEvidence(
-                        httpResult: httpResult,
-                        directDoH: .notRun,
-                        networkDNS: .notRun,
-                        resolver: .unavailable,
-                        generation: generation
-                    )
-                }
-                return
-            }
-
-            let directDoHWorked = ResolverModule.shared.probeRecursiveResolution()
-            let resolverStillRunning = ResolverModule.shared.isRunning()
-            let directDoH: DirectDoHProbeEvidence =
-                resolverStillRunning ? (directDoHWorked ? .success : .failure) : .notRun
-            let resolver: ResolverProbeAvailability =
-                resolverStillRunning ? .available(warmingUp: resolverWarmingUp) : .unavailable
-            let networkDNS = self.probeNetworkDNSIfNeeded(
-                http: httpResult.evidence,
-                directDoH: directDoH,
-                resolver: resolver
-            )
-            self.stateQueue.async {
-                self.handleProbeEvidence(
-                    httpResult: httpResult,
-                    directDoH: directDoH,
-                    networkDNS: networkDNS,
-                    resolver: resolver,
-                    generation: generation
-                )
-            }
-        }
-    }
-
-    /// Runs on `directProbeQueue`. Probes the same resolvers that
-    /// compatibility forwarding would use, and only when compatibility is the
-    /// candidate, so a healthy network never pays for the extra query.
-    private func probeNetworkDNSIfNeeded(
-        http: CaptiveHTTPProbeEvidence,
-        directDoH: DirectDoHProbeEvidence,
-        resolver: ResolverProbeAvailability
-    ) -> NetworkDNSProbeEvidence {
-        guard
-            CaptiveConnectivityPolicy.needsNetworkDNSProbe(
-                http: http,
-                directDoH: directDoH,
-                resolver: resolver
-            )
-        else {
-            return .notRun
-        }
-        let servers = NetworkMonitor.getDHCPDNSServers()
-        guard !servers.isEmpty else { return .unanswered }
-        return ResolverModule.shared.probeNetworkDNS(servers: servers) ? .answered : .unanswered
-    }
-
-    // MARK: - HTTP Probe
-
-    /// Probes Apple's captive portal detection endpoint.
-    /// Normal network: returns 200 with "Success" body.
-    /// Captive portal: returns 302/307 redirect OR 200 with portal HTML.
-    private func probeHTTP(completion: @escaping (HTTPProbeResult) -> Void) {
-        var request = URLRequest(url: appleProbeURL)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = config.httpProbeTimeout
-
-        let task = probeSession.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else {
-                completion(.error(reason: "Detector deallocated"))
-                return
-            }
-
-            if let error = error {
-                let nsError = error as NSError
-                if nsError.domain == NSURLErrorDomain
-                    && nsError.code == NSURLErrorHTTPTooManyRedirects
-                {
-                    completion(.captive)
-                    return
-                }
-                completion(.error(reason: error.localizedDescription))
-                return
-            }
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                completion(.error(reason: "No HTTP response"))
-                return
-            }
-
-            // RedirectBlocker stops redirects from being followed, so a
-            // portal's redirect arrives here as a 3xx.
-            if (300...399).contains(httpResponse.statusCode) {
-                completion(.captive)
-                return
-            }
-
-            guard httpResponse.statusCode == 200 else {
-                completion(.inconclusive(reason: "HTTP \(httpResponse.statusCode)"))
-                return
-            }
-
-            guard let data = data, let body = String(data: data, encoding: .utf8) else {
-                completion(.inconclusive(reason: "Empty response body"))
-                return
-            }
-
-            if body.contains(self.expectedResponse) {
-                completion(.normal)
-            } else {
-                // A 200 with another body is a portal serving its own page.
-                completion(.captive)
-            }
-        }
-        task.resume()
-    }
-
-    // MARK: - Result Handling
-
-    private func handleProbeEvidence(
-        httpResult: HTTPProbeResult,
-        directDoH: DirectDoHProbeEvidence,
-        networkDNS: NetworkDNSProbeEvidence,
-        resolver: ResolverProbeAvailability,
-        generation: UInt64
-    ) {
-        guard phase != .idle, probeGeneration == generation else { return }
-
-        let decision = CaptiveConnectivityPolicy.decide(
-            http: httpResult.evidence,
-            directDoH: directDoH,
-            networkDNS: networkDNS,
-            resolver: resolver
+        ensureCallbacksRegistered()
+        advanceDispatchEpoch()
+        _ = CaptiveBindings.schedulePrepRetry(
+            lifecycleGeneration: callbackLifecycleGeneration,
+            failureCount: Int32(clamping: failureCount),
+            maxFailures: Int32(clamping: maxFailures)
         )
-        let oldOutcome = confirmationTracker.confirmedOutcome
-
-        switch confirmationTracker.consume(decision) {
-        case .pending:
-            consecutiveErrorCount = 0
-            scheduleDeterminationProbe()
-        case .retry:
-            consecutiveErrorCount += 1
-            scheduleRetry()
-        case .prepareResolver:
-            requestResolverPreparation(generation: generation)
-        case .confirmed(let outcome, let changed):
-            consecutiveErrorCount = 0
-            confirmOutcome(
-                outcome,
-                from: oldOutcome,
-                changed: changed,
-                http: httpResult.evidence,
-                directDoH: directDoH,
-                networkDNS: networkDNS,
-                resolver: resolver
-            )
-        }
     }
 
-    private func scheduleDeterminationProbe() {
-        guard determinationAttempts < config.maxDeterminationAttempts else {
-            AgentLogger.shared.warning(
-                "Captive detection exhausted determination attempts; preserving last confirmed outcome"
-            )
-            transitionToHealthCheck()
-            return
+    // MARK: - HTTP Probe Classification
+
+    static func classifyHTTPProbe(
+        transportErrorKind: String,
+        statusCode: Int?,
+        body: Data?,
+        dylib: CoreDylib = .shared
+    ) -> CaptiveHTTPProbeEvidence {
+        let op = "http_probe_classify"
+        let meta: [String: Any] = [
+            "op": op,
+            "transport_error_kind": transportErrorKind,
+            "status_code": statusCode ?? NSNull(),
+            "body_b64": body?.base64EncodedString() ?? NSNull(),
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let raw) = CaptiveOp.string(data, "evidence", op: op),
+            let evidence = CaptiveHTTPProbeEvidence(rawValue: raw)
+        else {
+            return .error
         }
-        scheduleNextProbe(interval: config.determinationInterval)
+        return evidence
     }
 
-    private func scheduleRetry() {
-        if consecutiveErrorCount >= config.maxConsecutiveErrors
-            || determinationAttempts >= config.maxDeterminationAttempts
-        {
-            AgentLogger.shared.warning(
-                "Captive detection exhausted retry budget; preserving last confirmed outcome"
-            )
-            transitionToHealthCheck()
-            return
-        }
+    // MARK: - Event Dispatch
 
-        scheduleNextProbe(interval: config.errorRetryInterval)
-    }
-
-    private func requestResolverPreparation(generation: UInt64) {
-        guard preparationRequestedGeneration != generation else { return }
-        preparationRequestedGeneration = generation
-        cancelTimer()
-
-        let lifecycleGeneration = callbackLifecycleGeneration
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.stateQueue.sync {
-                guard self.phase != .idle else { return }
-                guard self.probeGeneration == generation else { return }
-                self.delegate?.captivePortalResolverPreparationRequested(
-                    probeGeneration: generation,
-                    callbackLifecycleGeneration: lifecycleGeneration
-                )
-            }
-        }
-    }
-
-    private func confirmOutcome(
-        _ newOutcome: CaptiveConnectivityOutcome,
-        from oldOutcome: CaptiveConnectivityOutcome?,
-        changed: Bool,
-        http: CaptiveHTTPProbeEvidence,
-        directDoH: DirectDoHProbeEvidence,
-        networkDNS: NetworkDNSProbeEvidence,
-        resolver: ResolverProbeAvailability
+    fileprivate func handleRustEvent(
+        eventKind: Int32,
+        oldCode: Int32,
+        newCode: Int32,
+        probeGen: UInt64,
+        lifecycleGen: UInt64,
+        diagnostics: UInt64,
+        capturedEpoch: UInt64
     ) {
-        currentStatus = newOutcome.status
-        confirmationTracker.resetCandidate()
+        guard
+            currentDispatchEpoch() == capturedEpoch,
+            CaptiveBindings.currentProbeGeneration() == probeGen
+        else { return }
+        switch eventKind {
+        case 1:
+            guard let newOutcome = Self.decodeOutcome(newCode) else { return }
+            let oldOutcome = Self.decodeOutcome(oldCode)
+            let http = Self.decodeHTTP(diagnostics & 0x0F)
+            let directDoH = Self.decodeDirectDoH((diagnostics >> 4) & 0x0F)
+            let networkDNS = Self.decodeNetworkDNS((diagnostics >> 8) & 0x0F)
+            let warmingUp = ((diagnostics >> 12) & 0x01) != 0
+            let trigger = Self.decodeTrigger((diagnostics >> 13) & 0x0F)
+            let announcingPolling = ((diagnostics >> 17) & 0x01) != 0
+            let pollingIntervalSecs = Int((diagnostics >> 24) & 0xFFFF)
 
-        if changed {
-            let warmingUp: Bool
-            if case .available(let warming) = resolver {
-                warmingUp = warming
-            } else {
-                warmingUp = false
-            }
             AgentLogger.shared.notice(
-                "Captive connectivity transition http=\(http.rawValue) direct-doh=\(directDoH.rawValue) network-dns=\(networkDNS.rawValue) warming=\(warmingUp) old=\(oldOutcome?.description ?? "unknown") new=\(newOutcome.description) status=\(newOutcome.status.rawValue) trigger=\(activeTrigger.rawValue) generation=\(probeGeneration)"
+                "Captive connectivity transition http=\(http.rawValue) direct-doh=\(directDoH.rawValue) network-dns=\(networkDNS.rawValue) warming=\(warmingUp) old=\(oldOutcome?.description ?? "unknown") new=\(newOutcome.description) status=\(newOutcome.status.rawValue) trigger=\(trigger.rawValue) generation=\(probeGen)"
             )
-        }
+            if announcingPolling {
+                AgentLogger.shared.notice("Captive portal detected, polling every \(pollingIntervalSecs)s")
+            }
 
-        switch newOutcome {
-        case .healthy, .compatibilityRequired:
-            transitionToHealthCheck()
-        case .captive:
-            let decision = captivePolling.confirmCaptive(
-                statusChanged: changed,
-                isPolling: phase == .captivePolling
+            delegate?.captiveConnectivityOutcomeConfirmed(
+                from: oldOutcome,
+                to: newOutcome,
+                callbackLifecycleGeneration: lifecycleGen
             )
-            switch decision {
-            case .enterIntensivePolling:
-                transitionToCaptivePolling(announcing: true)
-            case .continueIntensivePolling:
-                transitionToCaptivePolling(announcing: false)
-            case .remainInHealthCheck:
-                transitionToHealthCheck()
-            }
-        }
-
-        if changed {
-            let lifecycleGeneration = callbackLifecycleGeneration
-            let callbackProbeGeneration = probeGeneration
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.stateQueue.sync {
-                    guard self.probeGeneration == callbackProbeGeneration else { return }
-                    self.delegate?.captiveConnectivityOutcomeConfirmed(
-                        from: oldOutcome,
-                        to: newOutcome,
-                        callbackLifecycleGeneration: lifecycleGeneration
-                    )
-                }
-            }
+        case 2:
+            delegate?.captivePortalResolverPreparationRequested(
+                probeGeneration: probeGen,
+                callbackLifecycleGeneration: lifecycleGen
+            )
+        default:
+            break
         }
     }
 
-    private func transitionToHealthCheck() {
-        let enteringFromOtherPhase = phase != .healthCheck
-        phase = .healthCheck
-        determinationAttempts = 0
-        confirmationTracker.resetCandidate()
-
-        // A recheck inside health check keeps the running warm window.
-        if enteringFromOtherPhase {
-            healthCheckStartTime = Date()
-            let warm = Int(config.healthCheckWarmInterval)
-            let cold = Int(config.healthCheckColdInterval)
-            AgentLogger.shared.info("Health check started (warm \(warm)s → cold \(cold)s)")
+    private static func decodeHTTP(_ code: UInt64) -> CaptiveHTTPProbeEvidence {
+        switch code {
+        case 0: return .normal
+        case 1: return .captive
+        case 2: return .inconclusive
+        default: return .error
         }
-
-        let elapsed = Date().timeIntervalSince(healthCheckStartTime ?? Date())
-        let interval =
-            elapsed < config.healthCheckWarmDuration
-            ? config.healthCheckWarmInterval
-            : config.healthCheckColdInterval
-
-        scheduleNextProbe(interval: interval)
     }
 
-    private func transitionToCaptivePolling(announcing: Bool) {
-        phase = .captivePolling
-        determinationAttempts = 0
-        confirmationTracker.resetCandidate()
-
-        if announcing {
-            AgentLogger.shared.notice("Captive portal detected, polling every \(Int(config.captivePollingInterval))s")
+    private static func decodeDirectDoH(_ code: UInt64) -> DirectDoHProbeEvidence {
+        switch code {
+        case 1: return .success
+        case 2: return .failure
+        default: return .notRun
         }
-
-        scheduleNextProbe(interval: config.captivePollingInterval)
     }
 
-    // MARK: - Timer Management
-
-    private func scheduleNextProbe(interval: TimeInterval) {
-        cancelTimer()
-        let generation = probeGeneration
-
-        let timer = DispatchSource.makeTimerSource(queue: stateQueue)
-        timer.schedule(deadline: .now() + interval)
-        timer.setEventHandler { [weak self] in
-            guard let self = self else { return }
-            guard self.probeGeneration == generation else { return }
-
-            switch self.phase {
-            case .idle:
-                return
-
-            case .determining:
-                self.executeProbe(generation: generation)
-
-            case .healthCheck:
-                self.determinationAttempts = 0
-                self.executeProbe(generation: generation)
-
-            case .captivePolling:
-                guard self.captivePolling.recordAttempt() else {
-                    AgentLogger.shared.info("Captive polling timeout, continuing health checks")
-                    self.transitionToHealthCheck()
-                    return
-                }
-
-                self.determinationAttempts = 0
-                self.executeProbe(generation: generation)
-            }
+    private static func decodeNetworkDNS(_ code: UInt64) -> NetworkDNSProbeEvidence {
+        switch code {
+        case 1: return .answered
+        case 2: return .unanswered
+        default: return .notRun
         }
-
-        probeTimer = timer
-        timer.resume()
     }
 
+    private static func decodeTrigger(_ code: UInt64) -> CaptivePortalRecheckTrigger {
+        switch code {
+        case 1: return .wake
+        case 2: return .networkConfiguration
+        default: return .serviceStart
+        }
+    }
+
+    private static func decodeOutcome(_ code: Int32) -> CaptiveConnectivityOutcome? {
+        switch code {
+        case 0: return .healthy
+        case 1: return .captive
+        case 2: return .compatibilityRequired(portalCleared: false)
+        case 3: return .compatibilityRequired(portalCleared: true)
+        default: return nil
+        }
+    }
 }

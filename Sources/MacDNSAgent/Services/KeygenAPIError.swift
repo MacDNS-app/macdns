@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
+import Shared
 
 /// One JSON:API error object from a Keygen 4xx response.
 ///
@@ -14,18 +15,26 @@ struct KeygenAPIError: Equatable, Sendable {
     let pointer: String?
     let detail: String?
 
-    static func errors(in body: Data) -> [KeygenAPIError] {
+    static func errors(
+        in body: Data,
+        dylib: CoreDylib = .shared
+    ) -> [KeygenAPIError] {
+        let op = "keygen_api_error_list"
+        let meta: [String: Any] = [
+            "op": op,
+            "body_b64": body.base64EncodedString(),
+        ]
         guard
-            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-            let errors = json["errors"] as? [[String: Any]]
+            case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            let items = data["errors"] as? [[String: Any]]
         else {
             return []
         }
-        return errors.map { error in
+        return items.map { item in
             KeygenAPIError(
-                code: error["code"] as? String,
-                pointer: (error["source"] as? [String: Any])?["pointer"] as? String,
-                detail: error["detail"] as? String
+                code: item["code"] as? String,
+                pointer: item["pointer"] as? String,
+                detail: item["detail"] as? String
             )
         }
     }

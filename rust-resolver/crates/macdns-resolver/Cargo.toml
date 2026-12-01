@@ -13,7 +13,9 @@ default = []
 test-hooks = ["dep:rustls"]
 
 [dependencies]
+macdns-captive = { path = "../macdns-captive" }
 macdns-config = { path = "../macdns-config" }
+macdns-license = { path = "../macdns-license" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 hickory-resolver = { version = "0.26.3", features = [
     "https-ring",

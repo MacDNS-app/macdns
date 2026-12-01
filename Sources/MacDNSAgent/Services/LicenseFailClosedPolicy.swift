@@ -31,10 +31,6 @@ final class LicenseFailClosedLatch: @unchecked Sendable {
         return state?.reason
     }
 
-    var isEngaged: Bool {
-        reason != nil
-    }
-
     func restore(_ persistedState: LicenseFailClosedState) {
         lock.lock()
         defer { lock.unlock() }
@@ -93,10 +89,22 @@ enum LicenseValidationSchedule {
     static func nextInterval(
         now: Date,
         deadline: Date?,
-        maxInterval: TimeInterval
+        maxInterval: TimeInterval,
+        dylib: CoreDylib = .shared
     ) -> TimeInterval {
-        guard let deadline else { return maxInterval }
-        return max(1, min(maxInterval, deadline.timeIntervalSince(now)))
+        let op = "validation_schedule_next_interval"
+        let meta: [String: Any] = [
+            "op": op,
+            "now_epoch_secs": now.timeIntervalSince1970,
+            "deadline_epoch_secs": deadline?.timeIntervalSince1970 ?? NSNull(),
+            "max_interval_secs": maxInterval,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let interval) = LicenseOp.double(data, "interval_secs", op: op)
+        {
+            return interval
+        }
+        return max(60, min(maxInterval, 60))
     }
 }
 
@@ -117,13 +125,21 @@ enum LicenseFailClosedPolicy {
     static let gracePeriod: TimeInterval = 72 * 60 * 60
 
     /// Statuses that may run while the license is otherwise admissible.
-    static func isRunnableStatus(_ status: LicenseStatus) -> Bool {
-        switch status {
-        case .trial, .valid:
-            return true
-        case .trialExpired, .expired, .invalid, .unknown:
-            return false
+    static func isRunnableStatus(
+        _ status: LicenseStatus,
+        dylib: CoreDylib = .shared
+    ) -> Bool {
+        let op = "fail_closed_is_runnable_status"
+        let meta: [String: Any] = [
+            "op": op,
+            "status": status.rawValue,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let runnable) = LicenseOp.boolean(data, "runnable", op: op)
+        {
+            return runnable
         }
+        return false
     }
 
     /// Latest instant a state may still admit service without fresh validation.
@@ -138,37 +154,87 @@ enum LicenseFailClosedPolicy {
     /// would let an edited file run offline forever.
     static func effectiveDeadline(
         for state: LicenseState,
-        proof: LicenseOfflineProof?
+        proof: LicenseOfflineProof?,
+        dylib: CoreDylib = .shared
     ) -> Date? {
-        guard isRunnableStatus(state.status) else { return nil }
-        guard state.machineReactivationPending != true else { return nil }
-        guard let proof else { return nil }
-
-        let graceDeadline = proof.validatedAt.addingTimeInterval(gracePeriod)
-
-        guard let expiresAt = proof.expiresAt else { return graceDeadline }
-        return min(graceDeadline, expiresAt)
+        let op = "fail_closed_effective_deadline"
+        let meta: [String: Any] = [
+            "op": op,
+            "status": state.status.rawValue,
+            "machine_reactivation_pending": state.machineReactivationPending ?? NSNull(),
+            "state_expires_at_epoch_secs": state.expiresAt?.timeIntervalSince1970 ?? NSNull(),
+            "proof_validated_at_epoch_secs": proof?.validatedAt.timeIntervalSince1970 ?? NSNull(),
+            "proof_expires_at_epoch_secs": proof?.expiresAt?.timeIntervalSince1970 ?? NSNull(),
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let deadlineSecs) = LicenseOp.nullableDouble(
+                data,
+                "deadline_epoch_secs",
+                op: op
+            )
+        {
+            guard let deadlineSecs else { return nil }
+            // Preserve the exact 53-bit Apple-reference-date mantissa of the
+            // input Date Rust selected, avoiding 1-ULP Unix-epoch round-trip drift.
+            if let proof {
+                if let expiry = proof.expiresAt,
+                    abs(expiry.timeIntervalSince1970 - deadlineSecs) <= 1e-5
+                {
+                    return expiry
+                }
+                let graceDeadline = proof.validatedAt.addingTimeInterval(Self.gracePeriod)
+                if abs(graceDeadline.timeIntervalSince1970 - deadlineSecs) <= 1e-5 {
+                    return graceDeadline
+                }
+            }
+            return Date(timeIntervalSince1970: deadlineSecs)
+        }
+        return nil
     }
 
     static func graceHoursRemaining(
         _ state: LicenseState,
         proof: LicenseOfflineProof?,
-        now: Date = Date()
+        now: Date = Date(),
+        dylib: CoreDylib = .shared
     ) -> Int {
-        guard let deadline = effectiveDeadline(for: state, proof: proof) else { return 0 }
-        return max(0, Int(deadline.timeIntervalSince(now) / 3600))
+        let op = "fail_closed_grace_hours_remaining"
+        let meta: [String: Any] = [
+            "op": op,
+            "status": state.status.rawValue,
+            "machine_reactivation_pending": state.machineReactivationPending ?? NSNull(),
+            "state_expires_at_epoch_secs": state.expiresAt?.timeIntervalSince1970 ?? NSNull(),
+            "proof_validated_at_epoch_secs": proof?.validatedAt.timeIntervalSince1970 ?? NSNull(),
+            "proof_expires_at_epoch_secs": proof?.expiresAt?.timeIntervalSince1970 ?? NSNull(),
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let hours) = LicenseOp.integer(data, "hours", op: op)
+        {
+            return hours
+        }
+        return 0
     }
 
     /// Whether the persisted state alone admits service.
-    static func allowsService(_ state: LicenseState, now: Date = Date()) -> Bool {
-        guard state.machineReactivationPending != true else { return false }
-        switch state.status {
-        case .trial, .valid:
-            guard let expiresAt = state.expiresAt else { return true }
-            return now < expiresAt
-
-        case .trialExpired, .expired, .invalid, .unknown:
-            return false
+    static func allowsService(
+        _ state: LicenseState,
+        now: Date = Date(),
+        dylib: CoreDylib = .shared
+    ) -> Bool {
+        let op = "fail_closed_allows_service"
+        let meta: [String: Any] = [
+            "op": op,
+            "status": state.status.rawValue,
+            "machine_reactivation_pending": state.machineReactivationPending ?? NSNull(),
+            "expires_at_epoch_secs": state.expiresAt?.timeIntervalSince1970 ?? NSNull(),
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ]
+        if case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let allowed) = LicenseOp.boolean(data, "allowed", op: op)
+        {
+            return allowed
         }
+        return false
     }
 }

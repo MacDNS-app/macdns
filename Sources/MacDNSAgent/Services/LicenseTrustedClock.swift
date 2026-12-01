@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
+import Shared
 
 /// Why the local time cannot be trusted for a licensing decision.
 enum LicenseClockDistrust: String, Equatable, Sendable {
@@ -46,6 +47,7 @@ final class LicenseTrustedClock: @unchecked Sendable {
     private let wallClock: @Sendable () -> Date
     private let uptime: @Sendable () -> TimeInterval
     private let tolerance: TimeInterval
+    private let dylib: CoreDylib
 
     private var anchor: Anchor?
     private var highWaterMark: Date?
@@ -57,12 +59,14 @@ final class LicenseTrustedClock: @unchecked Sendable {
         uptime: @escaping @Sendable () -> TimeInterval = {
             ProcessInfo.processInfo.systemUptime
         },
-        tolerance: TimeInterval = 5 * 60
+        tolerance: TimeInterval = 5 * 60,
+        dylib: CoreDylib = .shared
     ) {
         self.store = store
         self.wallClock = wallClock
         self.uptime = uptime
         self.tolerance = tolerance
+        self.dylib = dylib
     }
 
     /// Loads the persisted high-water mark. Safe to call more than once.
@@ -186,16 +190,55 @@ final class LicenseTrustedClock: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        if let anchor { return .trusted(projectedNowLocked(anchor)) }
-
-        if let distrust { return .untrusted(distrust) }
-
-        let wall = wallClock()
-        guard let mark = highWaterMark else { return .trusted(wall) }
-        guard wall.addingTimeInterval(tolerance) >= mark else {
-            return .untrusted(.rollbackDetected)
+        let distrustValue: Any
+        switch distrust {
+        case .rollbackDetected:
+            distrustValue = "rollback_detected"
+        case .markUnreadable:
+            distrustValue = "mark_unreadable"
+        case nil:
+            distrustValue = NSNull()
         }
-        return .trusted(wall)
+
+        let op = "trusted_clock_evaluate"
+        let meta: [String: Any] = [
+            "op": op,
+            "anchor_server_epoch_secs": anchor?.serverTime.timeIntervalSince1970 ?? NSNull(),
+            "anchor_uptime_secs": anchor?.uptime ?? NSNull(),
+            "high_water_mark_epoch_secs": highWaterMark?.timeIntervalSince1970 ?? NSNull(),
+            "distrust": distrustValue,
+            "wall_epoch_secs": wallClock().timeIntervalSince1970,
+            "uptime_secs": uptime(),
+            "tolerance_secs": tolerance,
+        ]
+        guard
+            case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let trusted) = LicenseOp.boolean(data, "trusted", op: op),
+            case .success(let dateSecs) = LicenseOp.nullableDouble(
+                data,
+                "date_epoch_secs",
+                op: op
+            ),
+            case .success(let distrustStr) = LicenseOp.nullableString(
+                data,
+                "distrust",
+                op: op
+            )
+        else {
+            return .untrusted(.markUnreadable)
+        }
+        if trusted {
+            guard let dateSecs else { return .untrusted(.markUnreadable) }
+            return .trusted(Date(timeIntervalSince1970: dateSecs))
+        }
+        switch distrustStr {
+        case "rollback_detected":
+            return .untrusted(.rollbackDetected)
+        case "mark_unreadable":
+            return .untrusted(.markUnreadable)
+        default:
+            return .untrusted(.markUnreadable)
+        }
     }
 
     var persistedHighWaterMark: Date? {

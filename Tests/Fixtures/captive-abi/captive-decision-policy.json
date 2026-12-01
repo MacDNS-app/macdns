@@ -1,0 +1,687 @@
+{
+  "comment": [
+    "Swift: CaptivePortalCompatibilityMode, CaptivePortalFullBypassApproval, CaptivePortalDecisionPolicy, and CaptiveApprovalActivationPolicy.",
+    "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "compatibility_mode_from_flags full_bypass=false forwarding=false",
+      "meta": {
+        "op": "compatibility_mode_from_flags",
+        "full_bypass_active": false,
+        "forwarding": false
+      },
+      "baseline": {
+        "mode": "none"
+      }
+    },
+    {
+      "name": "compatibility_mode_from_flags full_bypass=false forwarding=true",
+      "meta": {
+        "op": "compatibility_mode_from_flags",
+        "full_bypass_active": false,
+        "forwarding": true
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_mode_from_flags full_bypass=true forwarding=false",
+      "meta": {
+        "op": "compatibility_mode_from_flags",
+        "full_bypass_active": true,
+        "forwarding": false
+      },
+      "baseline": {
+        "mode": "approved_full_bypass"
+      }
+    },
+    {
+      "name": "compatibility_mode_from_flags full_bypass=true forwarding=true",
+      "meta": {
+        "op": "compatibility_mode_from_flags",
+        "full_bypass_active": true,
+        "forwarding": true
+      },
+      "baseline": {
+        "mode": "approved_full_bypass"
+      }
+    },
+    {
+      "name": "approval_grant standard epoch",
+      "meta": {
+        "op": "approval_grant",
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "network_identity": "svc-A|en0||",
+        "expires_at_epoch_secs": 1000900.0,
+        "window_secs": 900.0
+      }
+    },
+    {
+      "name": "approval_grant epoch zero",
+      "meta": {
+        "op": "approval_grant",
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 0.0
+      },
+      "baseline": {
+        "network_identity": "svc-A|en0||",
+        "expires_at_epoch_secs": 900.0,
+        "window_secs": 900.0
+      }
+    },
+    {
+      "name": "approval_grant fractional seconds",
+      "meta": {
+        "op": "approval_grant",
+        "network_identity": "svc-B|en1||",
+        "now_epoch_secs": 1700000000.5
+      },
+      "baseline": {
+        "network_identity": "svc-B|en1||",
+        "expires_at_epoch_secs": 1700000900.5,
+        "window_secs": 900.0
+      }
+    },
+    {
+      "name": "approval_authorizes at grant instant",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "authorized": true
+      }
+    },
+    {
+      "name": "approval_authorizes 1s before expiry",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000899.0
+      },
+      "baseline": {
+        "authorized": true
+      }
+    },
+    {
+      "name": "approval_authorizes 1ms before expiry",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000899.999
+      },
+      "baseline": {
+        "authorized": true
+      }
+    },
+    {
+      "name": "approval_authorizes exact expiry boundary is expired",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000900.0
+      },
+      "baseline": {
+        "authorized": false
+      }
+    },
+    {
+      "name": "approval_authorizes 1s after expiry",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 1000901.0
+      },
+      "baseline": {
+        "authorized": false
+      }
+    },
+    {
+      "name": "approval_authorizes clock jump before grantedAt still authorizes",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-A|en0||",
+        "now_epoch_secs": 999700.0
+      },
+      "baseline": {
+        "authorized": true
+      }
+    },
+    {
+      "name": "approval_authorizes mismatched network",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "svc-B|en1||",
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "authorized": false
+      }
+    },
+    {
+      "name": "approval_authorizes nil network",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "authorized": false
+      }
+    },
+    {
+      "name": "approval_authorizes empty network identity matches empty",
+      "meta": {
+        "op": "approval_authorizes",
+        "approval_network_identity": "",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "network_identity": "",
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "authorized": true
+      }
+    },
+    {
+      "name": "decision_policy_mode not suspected without approval",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": null,
+        "approval_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "none"
+      }
+    },
+    {
+      "name": "decision_policy_mode not suspected with valid approval",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "none"
+      }
+    },
+    {
+      "name": "decision_policy_mode not suspected with nil network",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": false,
+        "network_identity": null,
+        "approval_network_identity": null,
+        "approval_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "none"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected without approval",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": null,
+        "approval_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected with valid approval at grant",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "approved_full_bypass"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected with valid approval 1s before expiry",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000899.0
+      },
+      "baseline": {
+        "mode": "approved_full_bypass"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected at exact expiry boundary",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000900.0
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected after expiry",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000901.0
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected with clock jump backwards",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 999400.0
+      },
+      "baseline": {
+        "mode": "approved_full_bypass"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected with mismatched network",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": "svc-B|en1||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "decision_policy_mode suspected with nil network and approval",
+      "meta": {
+        "op": "decision_policy_mode",
+        "portal_suspected": true,
+        "network_identity": null,
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "mode": "scoped_forwarding"
+      }
+    },
+    {
+      "name": "continuation active bypass valid approval at grant",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "keep_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass valid approval 1s before expiry",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000899.0
+      },
+      "baseline": {
+        "continuation": "keep_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass clock jump backwards keeps bypass",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 999400.0
+      },
+      "baseline": {
+        "continuation": "keep_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass exact expiry boundary revokes",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000900.0
+      },
+      "baseline": {
+        "continuation": "revoke_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass past expiry revokes",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1009900.0
+      },
+      "baseline": {
+        "continuation": "revoke_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass moved network revokes",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-B|en1||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "revoke_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass nil network revokes",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": null,
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "revoke_bypass"
+      }
+    },
+    {
+      "name": "continuation active bypass without approval revokes",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": true,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": null,
+        "approval_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "revoke_bypass"
+      }
+    },
+    {
+      "name": "continuation inactive bypass without approval is none",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": null,
+        "approval_expires_at_epoch_secs": null,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "none"
+      }
+    },
+    {
+      "name": "continuation inactive bypass valid approval is none",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "none"
+      }
+    },
+    {
+      "name": "continuation inactive bypass exact expiry boundary drops approval",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000900.0
+      },
+      "baseline": {
+        "continuation": "drop_approval"
+      }
+    },
+    {
+      "name": "continuation inactive bypass past expiry drops approval",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": "svc-A|en0||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000901.0
+      },
+      "baseline": {
+        "continuation": "drop_approval"
+      }
+    },
+    {
+      "name": "continuation inactive bypass moved network drops approval",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": "svc-B|en1||",
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "drop_approval"
+      }
+    },
+    {
+      "name": "continuation inactive bypass nil network drops approval",
+      "meta": {
+        "op": "decision_policy_continuation",
+        "full_bypass_active": false,
+        "network_identity": null,
+        "approval_network_identity": "svc-A|en0||",
+        "approval_expires_at_epoch_secs": 1000900.0,
+        "now_epoch_secs": 1000000.0
+      },
+      "baseline": {
+        "continuation": "drop_approval"
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=unknown full_bypass=false",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "unknown",
+        "full_bypass_active": false
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=unknown full_bypass=true",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "unknown",
+        "full_bypass_active": true
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=normal full_bypass=false",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "normal",
+        "full_bypass_active": false
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=normal full_bypass=true",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "normal",
+        "full_bypass_active": true
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=captive full_bypass=false",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "captive",
+        "full_bypass_active": false
+      },
+      "baseline": {
+        "applies_immediately": true
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=captive full_bypass=true",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "captive",
+        "full_bypass_active": true
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=dns_intercepted full_bypass=false",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": false
+      },
+      "baseline": {
+        "applies_immediately": true
+      }
+    },
+    {
+      "name": "approval_activation_applies_immediately status=dns_intercepted full_bypass=true",
+      "meta": {
+        "op": "approval_activation_applies_immediately",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": true
+      },
+      "baseline": {
+        "applies_immediately": false
+      }
+    },
+    {
+      "name": "approval_activation_needs_constrained_forwarding status=unknown",
+      "meta": {
+        "op": "approval_activation_needs_constrained_forwarding",
+        "detector_status": "unknown"
+      },
+      "baseline": {
+        "needs_constrained_forwarding": false
+      }
+    },
+    {
+      "name": "approval_activation_needs_constrained_forwarding status=normal",
+      "meta": {
+        "op": "approval_activation_needs_constrained_forwarding",
+        "detector_status": "normal"
+      },
+      "baseline": {
+        "needs_constrained_forwarding": false
+      }
+    },
+    {
+      "name": "approval_activation_needs_constrained_forwarding status=captive",
+      "meta": {
+        "op": "approval_activation_needs_constrained_forwarding",
+        "detector_status": "captive"
+      },
+      "baseline": {
+        "needs_constrained_forwarding": true
+      }
+    },
+    {
+      "name": "approval_activation_needs_constrained_forwarding status=dns_intercepted",
+      "meta": {
+        "op": "approval_activation_needs_constrained_forwarding",
+        "detector_status": "dns_intercepted"
+      },
+      "baseline": {
+        "needs_constrained_forwarding": true
+      }
+    }
+  ]
+}

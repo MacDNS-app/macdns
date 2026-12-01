@@ -35,6 +35,11 @@ add Sources/MacDNSAgent/Services/ConfigStore.swift \
     'func license() throws { try StateFileLock.withExclusiveLock(stateFile: path) {} }'
 expect J07 ok
 
+begin "J07 catches direct Swift flock() calls in production sources"
+add Sources/MacDNSAgent/Services/ConfigStore.swift \
+    'func lockRaw(_ fd: Int32) { _ = flock(fd, LOCK_EX) }'
+expect J07 fail "direct Swift flock() call"
+
 begin "J07 catches a second App-side writer"
 put Sources/MacDNS/Services/DirectConfigWriter.swift \
     'let written = StateFileStore.casSaveAppFallback(stateFile: PathResolver.stateFile, expectedRevision: 1, snapshot: data)'

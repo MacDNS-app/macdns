@@ -54,11 +54,15 @@ lint_awk -v re="$STATE_WRITE_RE" \
     -f "$AWKLIB" -f "$GREP_CODE_AWK" $SWIFT
 report_stream "Swift write of the state file — only the configuration core writes it (StateFileStore)"
 
-# 3. StateFileLock stays for license.json. On the state file it would wait
-#    forever behind the core's lock taken by the same thread.
+# 3. StateFileLock never takes the state file, and production Swift code never
+#    calls flock(2) directly — both state.json and license.json locks live in
+#    Rust (ConfigBindings.withStateFileLock and macdns-license).
 lint_awk -v re='StateFileLock[.][A-Za-z]+[(]stateFile:[ ]*[A-Za-z0-9_.]*stateFile' \
     -f "$AWKLIB" -f "$GREP_CODE_AWK" $SWIFT
 report_stream "StateFileLock on the state file — take state.json.lock through ConfigBindings.withStateFileLock"
+lint_awk -v re='(^|[^A-Za-z0-9_])flock[(]' \
+    -f "$AWKLIB" -f "$GREP_CODE_AWK" $SWIFT
+report_stream "direct Swift flock() call — file locking belongs in the Rust core"
 
 # 4. The App target's file fallback asks the core to write from one place only.
 lint_awk -v re='StateFileStore[.](casSaveAppFallback|prepareFullConfigSave|write|mutateBlocklist|bootstrapBlocklist)[(]' \

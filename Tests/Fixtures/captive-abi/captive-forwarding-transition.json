@@ -1,0 +1,1071 @@
+{
+  "comment": [
+    "Swift: CompatibilityTransitionPolicy, ForwardingTransitionPolicy, and ForwardingFailSafeAuthorizationPolicy.",
+    "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "compatibility_transition_action fwd=false fb=false cleared=false",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": false,
+        "full_bypass_active": false,
+        "portal_cleared": false
+      },
+      "baseline": {
+        "action": "establish_scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=false fb=false cleared=true",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": false,
+        "full_bypass_active": false,
+        "portal_cleared": true
+      },
+      "baseline": {
+        "action": "establish_scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=false fb=true cleared=false",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": false,
+        "full_bypass_active": true,
+        "portal_cleared": false
+      },
+      "baseline": {
+        "action": "keep_approved_bypass"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=false fb=true cleared=true",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": false,
+        "full_bypass_active": true,
+        "portal_cleared": true
+      },
+      "baseline": {
+        "action": "establish_scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=true fb=false cleared=false",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": true,
+        "full_bypass_active": false,
+        "portal_cleared": false
+      },
+      "baseline": {
+        "action": "keep_scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=true fb=false cleared=true",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": true,
+        "full_bypass_active": false,
+        "portal_cleared": true
+      },
+      "baseline": {
+        "action": "keep_scoped_forwarding"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=true fb=true cleared=false",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": true,
+        "full_bypass_active": true,
+        "portal_cleared": false
+      },
+      "baseline": {
+        "action": "keep_approved_bypass"
+      }
+    },
+    {
+      "name": "compatibility_transition_action fwd=true fb=true cleared=true",
+      "meta": {
+        "op": "compatibility_transition_action",
+        "forwarding_enabled": true,
+        "full_bypass_active": true,
+        "portal_cleared": true
+      },
+      "baseline": {
+        "action": "restore_scoped_forwarding_from_bypass"
+      }
+    },
+    {
+      "name": "next_intent active resolver advances transition generation",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": true,
+        "stop_generation": 4,
+        "transition_generation": 10
+      }
+    },
+    {
+      "name": "next_intent captive bypass with stopped resolver advances",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": false,
+        "captive_bypass_enabled": true
+      },
+      "baseline": {
+        "accepted": true,
+        "stop_generation": 4,
+        "transition_generation": 10
+      }
+    },
+    {
+      "name": "next_intent both running and bypass advances",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 0,
+        "current_transition_generation": 0,
+        "current_lifecycle_generation": 0,
+        "callback_lifecycle_generation": 0,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": true
+      },
+      "baseline": {
+        "accepted": true,
+        "stop_generation": 0,
+        "transition_generation": 1
+      }
+    },
+    {
+      "name": "next_intent transition generation UInt64.max wraps to 0",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 18446744073709551615,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": true,
+        "stop_generation": 4,
+        "transition_generation": 0
+      }
+    },
+    {
+      "name": "next_intent stop generation UInt64.max preserved",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 18446744073709551615,
+        "current_transition_generation": 7,
+        "current_lifecycle_generation": 18446744073709551615,
+        "callback_lifecycle_generation": 18446744073709551615,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": true,
+        "stop_generation": 18446744073709551615,
+        "transition_generation": 8
+      }
+    },
+    {
+      "name": "next_intent rejects when not accepting callbacks",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": false,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": false,
+        "stop_generation": null,
+        "transition_generation": null
+      }
+    },
+    {
+      "name": "next_intent rejects while stopping",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": true,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": false,
+        "stop_generation": null,
+        "transition_generation": null
+      }
+    },
+    {
+      "name": "next_intent rejects lifecycle mismatch",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 13,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": false,
+        "stop_generation": null,
+        "transition_generation": null
+      }
+    },
+    {
+      "name": "next_intent rejects when neither running nor bypass",
+      "meta": {
+        "op": "forwarding_next_intent",
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "current_lifecycle_generation": 12,
+        "callback_lifecycle_generation": 12,
+        "accepting_callbacks": true,
+        "is_stopping": false,
+        "resolver_running": false,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "accepted": false,
+        "stop_generation": null,
+        "transition_generation": null
+      }
+    },
+    {
+      "name": "is_current_intent matches with running resolver",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": true
+      }
+    },
+    {
+      "name": "is_current_intent matches with captive bypass and stopped resolver",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "is_stopping": false,
+        "resolver_running": false,
+        "captive_bypass_enabled": true
+      },
+      "baseline": {
+        "is_current": true
+      }
+    },
+    {
+      "name": "is_current_intent matches with both running and bypass",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": true
+      },
+      "baseline": {
+        "is_current": true
+      }
+    },
+    {
+      "name": "is_current_intent matches at UInt64.max",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 18446744073709551615,
+        "intent_transition_generation": 18446744073709551615,
+        "current_stop_generation": 18446744073709551615,
+        "current_transition_generation": 18446744073709551615,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": true
+      }
+    },
+    {
+      "name": "is_current_intent false while stopping",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "is_stopping": true,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": false
+      }
+    },
+    {
+      "name": "is_current_intent false on stop generation mismatch",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 5,
+        "current_transition_generation": 9,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": false
+      }
+    },
+    {
+      "name": "is_current_intent false on transition generation mismatch",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 10,
+        "is_stopping": false,
+        "resolver_running": true,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": false
+      }
+    },
+    {
+      "name": "is_current_intent false when stopped and no bypass",
+      "meta": {
+        "op": "forwarding_is_current_intent",
+        "intent_stop_generation": 4,
+        "intent_transition_generation": 9,
+        "current_stop_generation": 4,
+        "current_transition_generation": 9,
+        "is_stopping": false,
+        "resolver_running": false,
+        "captive_bypass_enabled": false
+      },
+      "baseline": {
+        "is_current": false
+      }
+    },
+    {
+      "name": "may_publish identical running forwarding false",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": true
+      }
+    },
+    {
+      "name": "may_publish identical running forwarding true",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": true,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": true
+      },
+      "baseline": {
+        "may_publish": true
+      }
+    },
+    {
+      "name": "may_publish identical running at UInt64.max",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 18446744073709551615,
+        "captured_transition_generation": 18446744073709551615,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 18446744073709551615,
+        "current_transition_generation": 18446744073709551615,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": true
+      }
+    },
+    {
+      "name": "may_publish identical stopped resolver is false",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": false,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": false,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "may_publish stop generation changed",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 2,
+        "current_transition_generation": 2,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "may_publish transition generation changed",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 1,
+        "current_transition_generation": 3,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "may_publish resolver stopped mid transition",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": false,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "may_publish forwarding changed true to false",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": true,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": false
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "may_publish forwarding changed false to true",
+      "meta": {
+        "op": "forwarding_may_publish",
+        "captured_stop_generation": 1,
+        "captured_transition_generation": 2,
+        "captured_resolver_running": true,
+        "captured_forwarding_enabled": false,
+        "current_stop_generation": 1,
+        "current_transition_generation": 2,
+        "current_resolver_running": true,
+        "current_forwarding_enabled": true
+      },
+      "baseline": {
+        "may_publish": false
+      }
+    },
+    {
+      "name": "generation_after_fail_safe matches at 0 increments to 1",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 0,
+        "current_generation": 0
+      },
+      "baseline": {
+        "next_generation": 1
+      }
+    },
+    {
+      "name": "generation_after_fail_safe matches at 5 increments to 6",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 5,
+        "current_generation": 5
+      },
+      "baseline": {
+        "next_generation": 6
+      }
+    },
+    {
+      "name": "generation_after_fail_safe matches at UInt64.max wraps to 0",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 18446744073709551615,
+        "current_generation": 18446744073709551615
+      },
+      "baseline": {
+        "next_generation": 0
+      }
+    },
+    {
+      "name": "generation_after_fail_safe mismatch keeps current 3",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 2,
+        "current_generation": 3
+      },
+      "baseline": {
+        "next_generation": 3
+      }
+    },
+    {
+      "name": "generation_after_fail_safe mismatch keeps UInt64.max",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 0,
+        "current_generation": 18446744073709551615
+      },
+      "baseline": {
+        "next_generation": 18446744073709551615
+      }
+    },
+    {
+      "name": "generation_after_fail_safe mismatch keeps 0",
+      "meta": {
+        "op": "forwarding_generation_after_fail_safe",
+        "expected_generation": 18446744073709551615,
+        "current_generation": 0
+      },
+      "baseline": {
+        "next_generation": 0
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=false active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=false active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=false active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=false active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=true active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=true active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=true active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=false transM=true active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=false active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=false active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=false active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "keep_protection_closed"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=false active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "claim_full_bypass"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=true active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "keep_protection_closed"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=true active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "claim_full_bypass"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=true active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "keep_protection_closed"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=false stopM=true transM=true active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": false,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "claim_full_bypass"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=false active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=false active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=false active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=false active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=true active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=true active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=true active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=false transM=true active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": false,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=false active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=false active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=false active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=false active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": false,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=true active=false auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=true active=false auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": false,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=true active=true auth=false",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": false
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    },
+    {
+      "name": "fail_safe_auth stop=true stopM=true transM=true active=true auth=true",
+      "meta": {
+        "op": "forwarding_fail_safe_authorization",
+        "is_stopping": true,
+        "stop_generation_matches": true,
+        "transition_generation_matches": true,
+        "bypass_already_active": true,
+        "full_bypass_authorized": true
+      },
+      "baseline": {
+        "action": "discard"
+      }
+    }
+  ]
+}

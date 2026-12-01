@@ -50,77 +50,53 @@ enum LicenseInfoLoadFailurePolicy {
 
 struct LicenseInfoFileFallback {
     let path: URL
+    let dylib: CoreDylib
 
-    private var failClosedPath: URL {
-        path.appendingPathExtension("fail-closed")
-    }
-
-    private var admissionJournalPath: URL {
-        path.appendingPathExtension("admission-journal")
+    init(path: URL, dylib: CoreDylib = .shared) {
+        self.path = path
+        self.dylib = dylib
     }
 
     func load() -> LicenseInfoFileFallbackOutcome {
-        // Before the Agent first runs the support directory does not exist and
-        // the lock file cannot be created. That is a fresh install, not an
-        // unreadable license.
-        guard
-            FileManager.default.fileExists(
-                atPath: path.deletingLastPathComponent().path
-            )
-        else {
-            return LicenseInfoFileFallbackOutcome(info: nil, failureDescription: nil)
-        }
-        do {
-            return try StateFileLock.withExclusiveLock(stateFile: path) {
-                resolve(
-                    license: loadLicenseState(),
-                    failClosed: loadSidecar(
-                        at: failClosedPath,
-                        as: FailClosedSidecar.self,
-                        label: "License fail-closed path"
-                    ),
-                    admissionJournal: loadSidecar(
-                        at: admissionJournalPath,
-                        as: AdmissionJournalSidecar.self,
-                        label: "License admission journal path"
-                    )
-                )
-            }
-        } catch {
+        let op = "app_fallback_load_path"
+        let data: [String: Any]
+        switch LicenseOp.run(["op": op, "path": path.path], dylib: dylib) {
+        case .success(let answer):
+            data = answer
+        case .failure(let error):
             return blockedOutcome(reason: error.localizedDescription)
         }
-    }
 
-    private func resolve(
-        license: LicenseLoadResult,
-        failClosed: SidecarLoadResult,
-        admissionJournal: SidecarLoadResult
-    ) -> LicenseInfoFileFallbackOutcome {
-        let sidecarBlockReason =
-            failClosed.blockReason(label: "License fail-closed marker")
-            ?? admissionJournal.blockReason(label: "License admission journal")
+        guard
+            case .success(let hasInfo) = LicenseOp.boolean(data, "has_info", op: op),
+            case .success(let infoJSONBase64) = LicenseOp.nullableString(data, "info_json_b64", op: op),
+            case .success(let failureDescription) = LicenseOp.nullableString(data, "failure_description", op: op)
+        else {
+            return blockedOutcome(reason: ConfigOpError.malformedExchange(op: op).localizedDescription)
+        }
 
-        switch license {
-        case .missing:
-            guard let sidecarBlockReason else {
-                return LicenseInfoFileFallbackOutcome(
-                    info: nil,
-                    failureDescription: nil
-                )
+        if !hasInfo {
+            guard infoJSONBase64 == nil else {
+                return blockedOutcome(reason: ConfigOpError.malformedExchange(op: op).localizedDescription)
             }
-            return blockedOutcome(reason: sidecarBlockReason)
+            if let failureDescription {
+                return blockedOutcome(reason: failureDescription)
+            }
+            return LicenseInfoFileFallbackOutcome(info: nil, failureDescription: nil)
+        }
 
-        case .loaded(let state):
-            return LicenseInfoFileFallbackOutcome(
-                info: LicenseInfo(
-                    from: state,
-                    isServiceAllowed: sidecarBlockReason == nil && state.isActive
-                ),
-                failureDescription: sidecarBlockReason
-            )
+        guard
+            let infoJSONBase64,
+            let infoData = Data(base64Encoded: infoJSONBase64)
+        else {
+            return blockedOutcome(reason: ConfigOpError.malformedExchange(op: op).localizedDescription)
+        }
 
-        case .invalid(let reason), .ioFailure(let reason):
-            return blockedOutcome(reason: reason)
+        do {
+            let info = try JSONCoding.decoder.decode(LicenseInfo.self, from: infoData)
+            return LicenseInfoFileFallbackOutcome(info: info, failureDescription: failureDescription)
+        } catch {
+            return blockedOutcome(reason: error.localizedDescription)
         }
     }
 
@@ -129,111 +105,5 @@ struct LicenseInfoFileFallback {
             info: LicenseInfoLoadFailurePolicy.failClosedInfo(),
             failureDescription: reason
         )
-    }
-
-    private func loadLicenseState() -> LicenseLoadResult {
-        switch loadData(at: path, label: "License path") {
-        case .missing:
-            return .missing
-        case .loaded(let data):
-            do {
-                return .loaded(
-                    try JSONCoding.decoder.decode(LicenseState.self, from: data)
-                )
-            } catch {
-                return .invalid(error.localizedDescription)
-            }
-        case .ioFailure(let reason):
-            return .ioFailure(reason)
-        }
-    }
-
-    private func loadSidecar<T: Decodable>(
-        at path: URL,
-        as type: T.Type,
-        label: String
-    ) -> SidecarLoadResult {
-        switch loadData(at: path, label: label) {
-        case .missing:
-            return .missing
-        case .loaded(let data):
-            do {
-                _ = try JSONCoding.decoder.decode(type, from: data)
-                return .present
-            } catch {
-                return .invalid(error.localizedDescription)
-            }
-        case .ioFailure(let reason):
-            return .ioFailure(reason)
-        }
-    }
-
-    private func loadData(at path: URL, label: String) -> DataLoadResult {
-        var isDirectory: ObjCBool = false
-        guard
-            FileManager.default.fileExists(
-                atPath: path.path,
-                isDirectory: &isDirectory
-            )
-        else {
-            return .missing
-        }
-        guard !isDirectory.boolValue else {
-            return .ioFailure("\(label) is a directory")
-        }
-
-        do {
-            return .loaded(try Data(contentsOf: path))
-        } catch {
-            return .ioFailure(error.localizedDescription)
-        }
-    }
-
-    private enum LicenseLoadResult {
-        case missing
-        case loaded(LicenseState)
-        case invalid(String)
-        case ioFailure(String)
-    }
-
-    private enum SidecarLoadResult {
-        case missing
-        case present
-        case invalid(String)
-        case ioFailure(String)
-
-        func blockReason(label: String) -> String? {
-            switch self {
-            case .missing:
-                return nil
-            case .present:
-                return "\(label) is present"
-            case .invalid(let reason):
-                return "\(label) is invalid: \(reason)"
-            case .ioFailure(let reason):
-                return "\(label) could not be read: \(reason)"
-            }
-        }
-    }
-
-    private enum DataLoadResult {
-        case missing
-        case loaded(Data)
-        case ioFailure(String)
-    }
-
-    private struct FailClosedSidecar: Decodable {
-        let reason: Reason
-        let engagedAt: Date?
-
-        enum Reason: String, Decodable {
-            case stateLoadFailed
-            case statePersistenceFailed
-            case networkGraceExpired
-        }
-    }
-
-    private struct AdmissionJournalSidecar: Decodable {
-        let armedAt: Date
     }
 }

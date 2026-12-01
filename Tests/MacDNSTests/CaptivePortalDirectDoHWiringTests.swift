@@ -9,38 +9,73 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
         let detector = try source(
             "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
         )
+        let captiveFFI = try source(
+            "rust-resolver/crates/macdns-resolver/src/captive_ffi.rs"
+        )
+        let rustDetector = try source(
+            "rust-resolver/crates/macdns-captive/src/detector.rs"
+        )
 
-        XCTAssertTrue(detector.contains("probeRecursiveResolution()"))
-        for forbidden in ["Process()", "/usr/bin/dig", "@127.0.0.1", "stale from"] {
-            XCTAssertFalse(
-                detector.localizedCaseInsensitiveContains(forbidden),
-                "detector must not derive health from \(forbidden)"
-            )
+        XCTAssertTrue(
+            captiveFFI.contains("probe_direct_doh_in_process")
+                || captiveFFI.contains("probe_recursive_resolution")
+        )
+        for (name, contents) in [
+            ("CaptivePortalDetector.swift", detector),
+            ("captive_ffi.rs", captiveFFI),
+            ("detector.rs", rustDetector),
+        ] {
+            for forbidden in ["Process()", "/usr/bin/dig", "@127.0.0.1", "stale from"] {
+                XCTAssertFalse(
+                    contents.localizedCaseInsensitiveContains(forbidden),
+                    "\(name) must not derive health from \(forbidden)"
+                )
+            }
         }
     }
 
     func testDetectorIsTheOnlyDirectProbeCaller() throws {
-        let directory = repositoryRoot.appendingPathComponent(
+        let swiftDirectory = repositoryRoot.appendingPathComponent(
             "Sources/MacDNSAgent"
         )
-        let enumerator = try XCTUnwrap(
+        let swiftEnumerator = try XCTUnwrap(
             FileManager.default.enumerator(
-                at: directory,
+                at: swiftDirectory,
                 includingPropertiesForKeys: nil
             )
         )
-        var callers: [String] = []
-        for case let file as URL in enumerator where file.pathExtension == "swift" {
+        var swiftCallers: [String] = []
+        for case let file as URL in swiftEnumerator where file.pathExtension == "swift" {
             let contents = try String(contentsOf: file, encoding: .utf8)
             if contents.contains("probeRecursiveResolution()") {
-                callers.append(file.lastPathComponent)
+                swiftCallers.append(file.lastPathComponent)
             }
         }
 
-        XCTAssertEqual(
-            callers.sorted(),
-            ["CaptivePortalDetector.swift", "ResolverModule.swift"]
+        XCTAssertEqual(swiftCallers.sorted(), [])
+
+        let rustDirectory = repositoryRoot.appendingPathComponent(
+            "rust-resolver/crates/macdns-resolver/src"
         )
+        let rustEnumerator = try XCTUnwrap(
+            FileManager.default.enumerator(
+                at: rustDirectory,
+                includingPropertiesForKeys: nil
+            )
+        )
+        var rustCallers: [String] = []
+        for case let file as URL in rustEnumerator
+            where file.pathExtension == "rs" && file.lastPathComponent != "query.rs"
+        {
+            let contents = try String(contentsOf: file, encoding: .utf8)
+            if contents.contains("probe_recursive_resolution(")
+                || contents.contains("probe_direct_doh_in_process")
+            {
+                rustCallers.append(file.lastPathComponent)
+            }
+        }
+
+        XCTAssertEqual(rustCallers.sorted(), ["captive_ffi.rs", "lib.rs"])
     }
 
     func testRustProbeBypassesLocalCacheForwardingAndListeners() throws {
@@ -92,13 +127,21 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
     }
 
     func testCompatibilityProbesTheResolversForwardingWouldUse() throws {
-        let probe = try methodBody(
-            declaration: "private func probeNetworkDNSIfNeeded",
-            in: "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
+        let captiveFFI = try source(
+            "rust-resolver/crates/macdns-resolver/src/captive_ffi.rs"
         )
-        XCTAssertTrue(probe.contains("CaptiveConnectivityPolicy.needsNetworkDNSProbe("))
-        XCTAssertTrue(probe.contains("NetworkMonitor.getDHCPDNSServers()"))
-        XCTAssertTrue(probe.contains("probeNetworkDNS(servers: servers)"))
+        XCTAssertTrue(
+            captiveFFI.contains("CaptiveConnectivityPolicy::needs_network_dns_probe")
+        )
+        XCTAssertTrue(
+            captiveFFI.contains("probe_network_dns_in_process")
+        )
+
+        let detector = try source(
+            "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
+        )
+        XCTAssertTrue(detector.contains("NetworkMonitor.getDHCPDNSServers()"))
+        XCTAssertTrue(detector.contains("CaptiveBindings.setDHCPServers("))
 
         let handler = try methodBody(
             declaration: "private func handleNetworkCompatibilityRequired",
@@ -162,17 +205,17 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
     }
 
     func testResolverPreparationFailureUsesABoundedDelayedRetry() throws {
-        let detector = try source(
-            "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
-        )
-        let body = try methodBody(
-            declaration: "func scheduleRetryAfterResolverPreparationFailure",
-            in: "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
+        let rustDetector = try source(
+            "rust-resolver/crates/macdns-captive/src/detector.rs"
         )
 
-        XCTAssertTrue(body.contains("failureCount < maxFailures"))
-        XCTAssertTrue(body.contains("config.errorRetryInterval"))
-        XCTAssertTrue(detector.contains("preserving approved captive bypass"))
+        XCTAssertTrue(rustDetector.contains("failure_count >= max_failures"))
+        XCTAssertTrue(rustDetector.contains("error_retry_interval"))
+        XCTAssertTrue(
+            rustDetector.contains(
+                "Resolver preparation retry budget exhausted; preserving approved captive bypass"
+            )
+        )
     }
 
     private var repositoryRoot: URL {

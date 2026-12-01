@@ -3,6 +3,13 @@
 
 import Foundation
 
+public enum StateFileLoadResult {
+    case missing
+    case valid([String: Any])
+    case invalid(String)
+    case ioFailure(String)
+}
+
 /// Why a `state.json` write did not happen. `refused` is the core's outcome
 /// for a request it understood (`status` as the README of
 /// `Tests/Fixtures/config-abi/` names it), `core` means the core gave no
@@ -29,8 +36,8 @@ public enum StateFileWriteError: Error, Equatable, LocalizedError {
 /// was, and checks every size limit before the first rename. Each op takes
 /// `state.json.lock` itself, reentrant on the calling thread, so a caller
 /// inside `ConfigBindings.withStateFileLock` calls them in its hold. Never
-/// call them while this thread holds `StateFileLock` on the same file: the
-/// two locks are separate `flock`s and the second one waits forever.
+/// call them while this thread holds another `flock` on the same lock file:
+/// two independent `flock`s on the same thread wait forever.
 ///
 /// These functions check the shape of each answer and nothing else.
 public enum StateFileStore {

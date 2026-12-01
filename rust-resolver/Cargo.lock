@@ -846,9 +846,11 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
+ "windows-registry",
 ]
 
 [[package]]
@@ -1146,6 +1148,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "macdns-captive"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "log",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "macdns-config"
 version = "0.1.0"
 dependencies = [
@@ -1153,6 +1166,22 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "macdns-license"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "log",
+ "macdns-config",
+ "rand 0.10.3",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -1172,7 +1201,9 @@ dependencies = [
  "idna",
  "libc",
  "log",
+ "macdns-captive",
  "macdns-config",
+ "macdns-license",
  "moka",
  "num_cpus",
  "postcard",
