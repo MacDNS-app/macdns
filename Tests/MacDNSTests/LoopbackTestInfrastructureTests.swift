@@ -143,7 +143,7 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
         defer { session.invalidateAndCancel() }
 
         // A. Nonce-bound validate-key endpoint
-        let nonce = LicenseResponseVerifier.makeNonce()
+        let nonce = Int.random(in: 1...9_007_199_254_740_991)
         let validateURL = URL(
             string:
                 "https://api.keygen.sh/v1/accounts/\(accountId)/licenses/actions/validate-key"
@@ -160,23 +160,22 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
         XCTAssertEqual(validateResponse.statusCode, 200)
         XCTAssertEqual(validateResponse.url, validateURL)
 
-        let validateResult = verifier.verify(
-            request: validateRequest,
-            response: validateResponse,
-            body: validateBody,
-            expectedNonce: nonce,
-            now: nil
-        )
-        switch validateResult {
-        case .success(let evidence):
-            XCTAssertNotNil(evidence.receipt)
-            XCTAssertEqual(
-                evidence.requestTarget,
-                "post /v1/accounts/\(accountId)/licenses/actions/validate-key"
+        let validateData = try XCTUnwrap(
+            LicenseTestOps.verifyResponse(
+                verifier: verifier,
+                request: validateRequest,
+                response: validateResponse,
+                body: validateBody,
+                expectedNonce: nonce,
+                now: nil
             )
-        case .failure(let error):
-            XCTFail("Expected validate-key verification to succeed, got \(error)")
-        }
+        )
+        XCTAssertEqual(validateData["valid"] as? Bool, true)
+        XCTAssertEqual(validateData["has_receipt"] as? Bool, true)
+        XCTAssertEqual(
+            validateData["request_target"] as? String,
+            "post /v1/accounts/\(accountId)/licenses/actions/validate-key"
+        )
 
         // B. Nonce-less GET endpoint with query string
         let machinesURL = URL(
@@ -190,23 +189,22 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
         XCTAssertEqual(machinesResponse.statusCode, 200)
         XCTAssertEqual(machinesResponse.url, machinesURL)
 
-        let machinesResult = verifier.verify(
-            request: machinesRequest,
-            response: machinesResponse,
-            body: machinesBody,
-            expectedNonce: nil,
-            now: now
-        )
-        switch machinesResult {
-        case .success(let evidence):
-            XCTAssertNil(evidence.receipt)
-            XCTAssertEqual(
-                evidence.requestTarget,
-                "get /v1/accounts/\(accountId)/machines?fingerprint=abc123"
+        let machinesData = try XCTUnwrap(
+            LicenseTestOps.verifyResponse(
+                verifier: verifier,
+                request: machinesRequest,
+                response: machinesResponse,
+                body: machinesBody,
+                expectedNonce: nil,
+                now: now
             )
-        case .failure(let error):
-            XCTFail("Expected nonce-less verification to succeed, got \(error)")
-        }
+        )
+        XCTAssertEqual(machinesData["valid"] as? Bool, true)
+        XCTAssertEqual(machinesData["has_receipt"] as? Bool, false)
+        XCTAssertEqual(
+            machinesData["request_target"] as? String,
+            "get /v1/accounts/\(accountId)/machines?fingerprint=abc123"
+        )
 
         // Verify the server observed the original Host header and no internal routing header leaked.
         let recorded = server.recordedRequests()
@@ -232,18 +230,18 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
             string:
                 "https://api.keygen.sh/v1/accounts/\(accountId)/licenses/actions/validate-key"
         )!
-        let result = signerB.makeVerifier().verify(
-            stored: receipt,
-            method: "POST",
-            url: validateURL
+        let storedData = try XCTUnwrap(
+            LicenseTestOps.verifyStoredReceipt(
+                verifier: signerB.makeVerifier(),
+                receipt: receipt,
+                method: "POST",
+                url: validateURL
+            )
         )
-        switch result {
-        case .success(let evidence):
-            XCTAssertEqual(evidence.serverTime, signedAt)
-            XCTAssertEqual(evidence.receipt, receipt)
-        case .failure(let error):
-            XCTFail("Expected stored receipt verification to succeed, got \(error)")
-        }
+        XCTAssertEqual(storedData["valid"] as? Bool, true)
+        XCTAssertEqual(storedData["has_receipt"] as? Bool, true)
+        let serverTime = try XCTUnwrap(storedData["server_time_epoch_secs"] as? Double)
+        XCTAssertEqual(serverTime, signedAt.timeIntervalSince1970, accuracy: 1.0)
     }
 
     // MARK: - 3. Connection Reset

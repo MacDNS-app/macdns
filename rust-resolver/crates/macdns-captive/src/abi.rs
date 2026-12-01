@@ -17,8 +17,11 @@ use crate::decision::{
     CaptivePortalFullBypassApproval,
 };
 use crate::forwarding::{
-    CompatibilityTransitionPolicy, ForwardingFailSafeAuthorizationPolicy,
-    ForwardingTransitionIntent, ForwardingTransitionPolicy, ForwardingTransitionSnapshot,
+    CommitReadinessStep, CompatibilityTransitionPolicy, DirectDoHRecoveryPhase,
+    DirectDoHRecoveryStep, EnterFailSafeStep, FailSafeBypassStep, ForwardingFailSafeAction,
+    ForwardingFailSafeAuthorizationPolicy, ForwardingFailSafeCommitResult,
+    ForwardingReadinessCommitResult, ForwardingTransitionIntent, ForwardingTransitionOrchestrator,
+    ForwardingTransitionPolicy, ForwardingTransitionSnapshot,
 };
 use crate::http_parse::{classify_http_probe, decode_base64, TransportErrorKind};
 use crate::polling::CaptivePollingPhase;
@@ -153,6 +156,25 @@ fn eval_inner(meta: Option<&[u8]>) -> Result<Value, ProtocolError> {
         "forwarding_may_publish" => op_forwarding_may_publish(obj),
         "forwarding_generation_after_fail_safe" => op_forwarding_generation_after_fail_safe(obj),
         "forwarding_fail_safe_authorization" => op_forwarding_fail_safe_authorization(obj),
+        "forwarding_orchestrate_restart_step" => op_forwarding_orchestrate_restart_step(obj),
+        "forwarding_orchestrate_commit_readiness_step" => {
+            op_forwarding_orchestrate_commit_readiness_step(obj)
+        }
+        "forwarding_orchestrate_finish_captive_resolution" => {
+            op_forwarding_orchestrate_finish_captive_resolution(obj)
+        }
+        "forwarding_orchestrate_fail_safe_bypass_step" => {
+            op_forwarding_orchestrate_fail_safe_bypass_step(obj)
+        }
+        "forwarding_orchestrate_enter_fail_safe_step" => {
+            op_forwarding_orchestrate_enter_fail_safe_step(obj)
+        }
+        "forwarding_orchestrate_direct_doh_recovery_step" => {
+            op_forwarding_orchestrate_direct_doh_recovery_step(obj)
+        }
+        "forwarding_orchestrate_disable_and_publish_step" => {
+            op_forwarding_orchestrate_disable_and_publish_step(obj)
+        }
         "http_probe_classify" => op_http_probe_classify(obj),
         _ => Err(ProtocolError::new(
             ProtocolErrorCode::UnknownOp,
@@ -814,4 +836,197 @@ fn op_http_probe_classify(meta: &Map<String, Value>) -> Result<Value, ProtocolEr
 
     let evidence = classify_http_probe(transport_error_kind, status_code, body.as_deref());
     Ok(json!({ "evidence": evidence.as_str() }))
+}
+
+fn op_forwarding_orchestrate_restart_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(meta, &["op", "is_current", "stop_generation"])?;
+    let is_current = req_bool(meta, "is_current")?;
+    let stop_generation = req_u64(meta, "stop_generation")?;
+    match ForwardingTransitionOrchestrator::restart_step(is_current, stop_generation) {
+        Some(expected_stop_generation) => Ok(json!({
+            "should_restart": true,
+            "expected_stop_generation": expected_stop_generation,
+        })),
+        None => Ok(json!({
+            "should_restart": false,
+            "expected_stop_generation": null,
+        })),
+    }
+}
+
+fn op_forwarding_orchestrate_commit_readiness_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    let phase = req_str(meta, "phase")?;
+    let step = match phase {
+        "check_publish" => {
+            check_allowed_keys(
+                meta,
+                &[
+                    "op",
+                    "phase",
+                    "captured_stop_generation",
+                    "captured_transition_generation",
+                    "captured_resolver_running",
+                    "captured_forwarding_enabled",
+                    "current_stop_generation",
+                    "current_transition_generation",
+                    "current_resolver_running",
+                    "current_forwarding_enabled",
+                ],
+            )?;
+            let captured = ForwardingTransitionSnapshot {
+                stop_generation: req_u64(meta, "captured_stop_generation")?,
+                transition_generation: req_u64(meta, "captured_transition_generation")?,
+                resolver_running: req_bool(meta, "captured_resolver_running")?,
+                forwarding_enabled: req_bool(meta, "captured_forwarding_enabled")?,
+            };
+            let current = ForwardingTransitionSnapshot {
+                stop_generation: req_u64(meta, "current_stop_generation")?,
+                transition_generation: req_u64(meta, "current_transition_generation")?,
+                resolver_running: req_bool(meta, "current_resolver_running")?,
+                forwarding_enabled: req_bool(meta, "current_forwarding_enabled")?,
+            };
+            ForwardingTransitionOrchestrator::commit_readiness_check_step(captured, current)
+        }
+        "after_set_ready" => {
+            check_allowed_keys(meta, &["op", "phase", "ready_ok"])?;
+            ForwardingTransitionOrchestrator::commit_readiness_after_set_ready_step(req_bool(
+                meta, "ready_ok",
+            )?)
+        }
+        _ => {
+            return Err(ProtocolError::invalid_argument("invalid meta.phase"));
+        }
+    };
+    match step {
+        CommitReadinessStep::SetReady => Ok(json!({
+            "next_step": "set_ready",
+            "result": null,
+        })),
+        CommitReadinessStep::Publish => Ok(json!({
+            "next_step": "publish",
+            "result": null,
+        })),
+        CommitReadinessStep::Done(result) => Ok(json!({
+            "next_step": "done",
+            "result": result.wire_kind(),
+        })),
+    }
+}
+
+fn op_forwarding_orchestrate_finish_captive_resolution(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(meta, &["op", "commit_result"])?;
+    let result =
+        ForwardingReadinessCommitResult::from_wire_kind(req_str(meta, "commit_result")?, None)
+            .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.commit_result"))?;
+    let action = ForwardingTransitionOrchestrator::finish_captive_resolution_action(result);
+    Ok(json!({ "action": action.as_str() }))
+}
+
+fn op_forwarding_orchestrate_fail_safe_bypass_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    let phase = req_str(meta, "phase")?;
+    let step = match phase {
+        "opening_decision" => {
+            check_allowed_keys(meta, &["op", "phase", "decision"])?;
+            let decision = ForwardingFailSafeAction::from_wire(req_str(meta, "decision")?)
+                .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.decision"))?;
+            ForwardingTransitionOrchestrator::fail_safe_bypass_opening_step(decision)
+        }
+        "after_commit" => {
+            check_allowed_keys(
+                meta,
+                &["op", "phase", "commit_result", "must_restore_interception"],
+            )?;
+            let commit_result =
+                ForwardingFailSafeCommitResult::from_wire(req_str(meta, "commit_result")?)
+                    .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.commit_result"))?;
+            let must_restore = req_bool(meta, "must_restore_interception")?;
+            ForwardingTransitionOrchestrator::fail_safe_bypass_after_commit_step(
+                commit_result,
+                must_restore,
+            )
+        }
+        _ => {
+            return Err(ProtocolError::invalid_argument("invalid meta.phase"));
+        }
+    };
+    match step {
+        FailSafeBypassStep::PublishAndCommit => Ok(json!({
+            "next_step": "publish_and_commit",
+            "result": null,
+            "restore_interception": false,
+        })),
+        FailSafeBypassStep::Done {
+            result,
+            restore_interception,
+        } => Ok(json!({
+            "next_step": "done",
+            "result": result.as_str(),
+            "restore_interception": restore_interception,
+        })),
+    }
+}
+
+fn op_forwarding_orchestrate_enter_fail_safe_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(meta, &["op", "commit_result", "resolver_running"])?;
+    let commit = ForwardingFailSafeCommitResult::from_wire(req_str(meta, "commit_result")?)
+        .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.commit_result"))?;
+    let resolver_running = opt_bool(meta, "resolver_running")?;
+    match ForwardingTransitionOrchestrator::enter_fail_safe_step(commit, resolver_running) {
+        EnterFailSafeStep::CheckResolverRunning => Ok(json!({
+            "next_step": "check_resolver_running",
+            "stop_resolver": false,
+            "wake_proxy": false,
+        })),
+        EnterFailSafeStep::Done {
+            stop_resolver,
+            wake_proxy,
+        } => Ok(json!({
+            "next_step": "done",
+            "stop_resolver": stop_resolver,
+            "wake_proxy": wake_proxy,
+        })),
+    }
+}
+
+fn op_forwarding_orchestrate_direct_doh_recovery_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(meta, &["op", "phase", "ok", "was_bypassing"])?;
+    let phase = DirectDoHRecoveryPhase::from_wire(req_str(meta, "phase")?)
+        .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.phase"))?;
+    let ok = opt_bool(meta, "ok")?;
+    let was_bypassing = opt_bool(meta, "was_bypassing")?;
+    match ForwardingTransitionOrchestrator::direct_doh_recovery_step(phase, ok, was_bypassing) {
+        DirectDoHRecoveryStep::Next(next) => Ok(json!({
+            "next_step": next.as_str(),
+            "action": null,
+            "result": null,
+            "was_bypassing": null,
+        })),
+        DirectDoHRecoveryStep::Done { action, result } => Ok(json!({
+            "next_step": "done",
+            "action": action.as_str(),
+            "result": result.wire_kind(),
+            "was_bypassing": result.was_bypassing(),
+        })),
+    }
+}
+
+fn op_forwarding_orchestrate_disable_and_publish_step(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(meta, &["op", "disable_ok"])?;
+    let should_publish =
+        ForwardingTransitionOrchestrator::disable_and_publish_step(req_bool(meta, "disable_ok")?);
+    Ok(json!({ "should_publish": should_publish }))
 }

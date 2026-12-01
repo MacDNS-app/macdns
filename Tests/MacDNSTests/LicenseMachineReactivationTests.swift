@@ -1188,7 +1188,6 @@ final class LicenseMachineReactivationTests: XCTestCase {
 
         let info = await context.manager.getLicenseInfo()
 
-        XCTAssertFalse(pendingState.isActive)
         XCTAssertFalse(info.isServiceAllowed)
     }
 
@@ -1244,10 +1243,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testInitializeRestoresDurableFailClosedLatch() async throws {
         let context = try makeContext(initialState: paidState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(
+                LicenseTestFailClosedState(
                     reason: .networkGraceExpired,
                     engagedAt: Date()
                 )
@@ -1444,7 +1443,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         var withoutReceipt = paidState()
         withoutReceipt.validationReceipt = nil
         let unanswered = try XCTUnwrap(
-            LicenseBlockReason.message(latch: nil, clockTrusted: true, checkUnanswered: true)
+            LicenseTestOps.blockReasonMessage(latch: nil, clockTrusted: true, checkUnanswered: true)
         )
         for initialState in [withoutReceipt, nil] {
             let context = try makeContext(initialState: initialState)
@@ -1729,8 +1728,8 @@ final class LicenseMachineReactivationTests: XCTestCase {
     /// several times, a second apart.
     func testLocalWorkCoversTheSlowestHardwareReads() {
         let slowestRead =
-            TimeInterval(MachineFingerprintPolicy.serialAbsenceSamples - 1)
-            * MachineFingerprintPolicy.serialAbsenceSampleInterval
+            TimeInterval(LicenseTestOps.serialAbsenceSamples - 1)
+            * LicenseTestOps.serialAbsenceSampleInterval
 
         XCTAssertGreaterThan(
             LicenseRequestBudget.localWork,
@@ -2212,7 +2211,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testFailedLatchClearKeepsSuccessfulValidationFailClosed() async throws {
         let context = try makeContext(initialState: paidState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         try FileManager.default.createDirectory(
             at: store.failClosedPath,
             withIntermediateDirectories: true
@@ -2303,7 +2302,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertEqual(saved.status, .invalid)
         XCTAssertEqual(
             info.blockReason,
-            LicenseBlockReason.message(latch: .statePersistenceFailed, clockTrusted: true)
+            LicenseTestOps.blockReasonMessage(latch: .statePersistenceFailed, clockTrusted: true)
         )
     }
 
@@ -2324,7 +2323,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertFalse(blockedAllowed)
         XCTAssertEqual(
             blocked.blockReason,
-            LicenseBlockReason.message(latch: nil, clockTrusted: true, machineIdentityUnavailable: true)
+            LicenseTestOps.blockReasonMessage(latch: nil, clockTrusted: true, machineIdentityUnavailable: true)
         )
         // The next start finds the deactivation the user asked for still pending.
         var pendingState = paidState()
@@ -2342,9 +2341,8 @@ final class LicenseMachineReactivationTests: XCTestCase {
 
     // MARK: - Response provenance
 
-    private static func isFailClosedEngaged(_ store: LicenseStateFileStore) -> Bool {
-        if case .loaded = store.loadFailClosedState() { return true }
-        return false
+    private static func isFailClosedEngaged(_ store: LicenseTestStore) -> Bool {
+        store.isFailClosedEngaged()
     }
 
     /// A forged verdict must never reach durable state. Otherwise a trusted
@@ -2376,10 +2374,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testUnsignedApprovalCannotClearFailClosedLatch() async throws {
         let context = try makeContext(initialState: paidState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(reason: .networkGraceExpired, engagedAt: Date())
+                LicenseTestFailClosedState(reason: .networkGraceExpired, engagedAt: Date())
             )
         )
         let manager = makeManager(licensePath: context.licensePath)
@@ -2404,10 +2402,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testSignedApprovalClearsFailClosedLatch() async throws {
         let context = try makeContext(initialState: paidState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(reason: .networkGraceExpired, engagedAt: Date())
+                LicenseTestFailClosedState(reason: .networkGraceExpired, engagedAt: Date())
             )
         )
         let manager = makeManager(licensePath: context.licensePath)
@@ -2430,10 +2428,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testEmptyStateWithoutServerEvidenceCannotClearFailClosedLatch() async throws {
         let context = try makeContext(initialState: LicenseState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(reason: .stateLoadFailed, engagedAt: Date())
+                LicenseTestFailClosedState(reason: .stateLoadFailed, engagedAt: Date())
             )
         )
         let manager = makeManager(licensePath: context.licensePath)
@@ -2483,9 +2481,9 @@ final class LicenseMachineReactivationTests: XCTestCase {
             wallClock: { realNow.addingTimeInterval(-(30 * 24 * 60 * 60)) }
         )
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
-            store.saveTrustedTimeMark(LicenseTrustedTimeMark(serverTime: realNow))
+            store.saveTrustedTimeMark(LicenseTestTrustedTimeMark(serverTime: realNow))
         )
         LicenseURLProtocolStub.handler = { _ in
             throw URLError(.notConnectedToInternet)
@@ -2510,18 +2508,18 @@ final class LicenseMachineReactivationTests: XCTestCase {
             )
         )
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         // Verified server time already seen is far ahead of the wall clock.
         XCTAssertTrue(
             store.saveTrustedTimeMark(
-                LicenseTrustedTimeMark(
+                LicenseTestTrustedTimeMark(
                     serverTime: capturedAt.addingTimeInterval(30 * 24 * 60 * 60)
                 )
             )
         )
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(
+                LicenseTestFailClosedState(
                     reason: .networkGraceExpired,
                     engagedAt: capturedAt
                 )
@@ -2560,10 +2558,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testUnpersistableTrustedTimeKeepsFailClosedLatchEngaged() async throws {
         let context = try makeContext(initialState: paidState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
+        let store = LicenseTestStore(path: context.licensePath)
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(
+                LicenseTestFailClosedState(
                     reason: .networkGraceExpired,
                     engagedAt: Date()
                 )
@@ -2967,7 +2965,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertFalse(info.isServiceAllowed)
         XCTAssertEqual(
             info.blockReason,
-            LicenseBlockReason.message(latch: .stateLoadFailed, clockTrusted: true)
+            LicenseTestOps.blockReasonMessage(latch: .stateLoadFailed, clockTrusted: true)
         )
     }
 
@@ -2977,8 +2975,8 @@ final class LicenseMachineReactivationTests: XCTestCase {
     func testVerifiedTrialAdoptionFinishesAnInterruptedOperation() async throws {
         let context = try makeContext(initialState: LicenseState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
-        let store = LicenseStateFileStore(path: context.licensePath)
-        XCTAssertTrue(store.saveAdmissionJournal(LicenseAdmissionJournalEntry(armedAt: Date())))
+        let store = LicenseTestStore(path: context.licensePath)
+        XCTAssertTrue(store.saveAdmissionJournal(LicenseTestAdmissionJournalEntry(armedAt: Date())))
         LicenseURLProtocolStub.handler = { request in
             Self.response(for: request, statusCode: 200, body: Self.liveTrialLookupBody)
         }
@@ -2986,7 +2984,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let blocked = await context.manager.getLicenseInfo()
         XCTAssertEqual(
             blocked.blockReason,
-            LicenseBlockReason.message(
+            LicenseTestOps.blockReasonMessage(
                 latch: .statePersistenceFailed,
                 clockTrusted: true,
                 operationInterrupted: true
@@ -3030,7 +3028,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
             XCTAssertEqual(requests.currentValue(), 0, "\(initialState.status)")
             XCTAssertEqual(
                 info.blockReason,
-                LicenseBlockReason.message(
+                LicenseTestOps.blockReasonMessage(
                     latch: nil,
                     clockTrusted: true,
                     machineIdentityUnavailable: true
@@ -3145,12 +3143,10 @@ final class LicenseMachineReactivationTests: XCTestCase {
     ).map { String(format: "%02x", $0) }.joined()
 
     private static let versionOneHardwareFingerprint: @Sendable () async -> String? = {
-        MachineFingerprintPolicy.fingerprint(
-            for: HardwareIdentityReading(
-                platformUUID: "8F2C1A9E-0B3D-5E7F-9A1B-2C3D4E5F6A7B",
-                serial: .present("C02XG0FDJGH5"),
-                modelIdentifier: "MacBookPro16,1"
-            )
+        LicenseTestOps.fingerprint(
+            platformUUID: "8F2C1A9E-0B3D-5E7F-9A1B-2C3D4E5F6A7B",
+            serial: "C02XG0FDJGH5",
+            modelIdentifier: "MacBookPro16,1"
         )
     }
 
@@ -3246,7 +3242,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         XCTAssertFalse(allowed)
         XCTAssertEqual(
             info.blockReason,
-            LicenseBlockReason.message(
+            LicenseTestOps.blockReasonMessage(
                 latch: nil,
                 clockTrusted: true,
                 licenseFileExists: false,
@@ -3268,7 +3264,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
 
         XCTAssertEqual(
             info.blockReason,
-            LicenseBlockReason.message(
+            LicenseTestOps.blockReasonMessage(
                 latch: .stateLoadFailed,
                 clockTrusted: true,
                 licenseFileExists: false
@@ -3518,7 +3514,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
     /// grace deadline is requested while nothing may arm. Starting services
     /// must arm for that deadline, not for the far-off license expiry.
     func testServicesStartedAfterGraceValidationArmTheTimerForTheGraceDeadline() async throws {
-        let graceEndsSoon = Date().addingTimeInterval(-LicenseFailClosedPolicy.gracePeriod + 8)
+        let graceEndsSoon = Date().addingTimeInterval(-LicenseTestOps.gracePeriodSeconds + 8)
         let context = try makeContext(initialState: paidState(lastValidatedAt: graceEndsSoon))
         defer { try? FileManager.default.removeItem(at: context.directory) }
         let requestCount = LockedCounter()

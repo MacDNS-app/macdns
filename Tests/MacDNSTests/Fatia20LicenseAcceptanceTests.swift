@@ -30,7 +30,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let licensePath = dir.appendingPathComponent("license.json")
-        let store = LicenseStateFileStore(path: licensePath)
+        let store = LicenseTestStore(path: licensePath)
         let signer = LoopbackKeygenSigner()
         let trialCreated = LockedBox(false)
         let sawTrialAuthHeader = LockedBox(false)
@@ -131,7 +131,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let licensePath = dir.appendingPathComponent("license.json")
-        let store = LicenseStateFileStore(path: licensePath)
+        let store = LicenseTestStore(path: licensePath)
         let signer = LoopbackKeygenSigner()
         let fingerprint = Self.defaultFingerprint
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
@@ -524,7 +524,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         XCTAssertFalse(serviceAllowedAt73h)
         XCTAssertTrue(
             FileManager.default.fileExists(
-                atPath: LicenseStateFileStore(path: license73h).failClosedPath.path
+                atPath: LicenseTestStore(path: license73h).failClosedPath.path
             )
         )
 
@@ -568,7 +568,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         XCTAssertFalse(serviceAllowedTampered)
         XCTAssertTrue(
             FileManager.default.fileExists(
-                atPath: LicenseStateFileStore(path: tamperedLicensePath).failClosedPath.path
+                atPath: LicenseTestStore(path: tamperedLicensePath).failClosedPath.path
             )
         )
     }
@@ -580,7 +580,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let licensePath = dir.appendingPathComponent("license.json")
-        let store = LicenseStateFileStore(path: licensePath)
+        let store = LicenseTestStore(path: licensePath)
         let realSigner = LoopbackKeygenSigner()
         let rogueSigner = LoopbackKeygenSigner()
         let fingerprint = Self.defaultFingerprint
@@ -597,7 +597,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         XCTAssertTrue(store.save(seeded))
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(reason: .networkGraceExpired, engagedAt: t0)
+                LicenseTestFailClosedState(reason: .networkGraceExpired, engagedAt: t0)
             )
         )
 
@@ -721,7 +721,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: corruptDir) }
 
         let corruptLicensePath = corruptDir.appendingPathComponent("license.json")
-        let corruptStore = LicenseStateFileStore(path: corruptLicensePath)
+        let corruptStore = LicenseTestStore(path: corruptLicensePath)
         try Data("{ corrupt json".utf8).write(to: corruptLicensePath)
 
         let signer = LoopbackKeygenSigner()
@@ -764,7 +764,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         try Data(sentinelText.utf8).write(to: externalFile)
 
         let symlinkLicensePath = symlinkDir.appendingPathComponent("license.json")
-        let symlinkStore = LicenseStateFileStore(path: symlinkLicensePath)
+        let symlinkStore = LicenseTestStore(path: symlinkLicensePath)
         try FileManager.default.createSymbolicLink(
             at: symlinkLicensePath,
             withDestinationURL: externalFile
@@ -987,7 +987,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
 
         // 2. Active license persisted by real LicenseManager -> allowed.
         let licensePath = dir.appendingPathComponent("license.json")
-        let store = LicenseStateFileStore(path: licensePath)
+        let store = LicenseTestStore(path: licensePath)
         let signer = LoopbackKeygenSigner()
         let fingerprint = Self.defaultFingerprint
         let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
@@ -1031,7 +1031,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         // 3. .fail-closed sidecar blocks App fallback.
         XCTAssertTrue(
             store.saveFailClosedState(
-                LicenseFailClosedState(reason: .networkGraceExpired, engagedAt: now)
+                LicenseTestFailClosedState(reason: .networkGraceExpired, engagedAt: now)
             )
         )
         let failClosedOutcome = LicenseInfoFileFallback(path: licensePath).load()
@@ -1041,7 +1041,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
 
         // 4. .admission-journal sidecar blocks App fallback.
         XCTAssertTrue(
-            store.saveAdmissionJournal(LicenseAdmissionJournalEntry(armedAt: now))
+            store.saveAdmissionJournal(LicenseTestAdmissionJournalEntry(armedAt: now))
         )
         let journalOutcome = LicenseInfoFileFallback(path: licensePath).load()
         XCTAssertEqual(journalOutcome.info?.isServiceAllowed, false)

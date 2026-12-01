@@ -68,21 +68,6 @@ public struct LicenseState: Codable, Sendable {
         self.validationReceipt = validationReceipt
     }
 
-    /// Whether services may run: an unexpired trial or paid license with no
-    /// machine reactivation pending.
-    public var isActive: Bool {
-        guard machineReactivationPending != true else { return false }
-        switch status {
-        case .trial, .valid:
-            if let expires = expiresAt {
-                return Date() < expires
-            }
-            return true  // No expiration = perpetual
-        case .trialExpired, .expired, .invalid, .unknown:
-            return false
-        }
-    }
-
     public var trialDaysRemaining: Int? {
         guard status == .trial, let expires = expiresAt else { return nil }
         let remaining = Calendar.current.dateComponents([.day], from: Date(), to: expires).day ?? 0

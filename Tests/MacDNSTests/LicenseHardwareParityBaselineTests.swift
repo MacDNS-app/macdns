@@ -10,55 +10,46 @@ import XCTest
 
 @testable import MacDNSAgent
 
-/// Live-Mac hardware fingerprint baseline for Slice 2.0.
-///
-/// Captures the exact macOS IOKit (`IOPlatformUUID`, `IOPlatformSerialNumber`)
-/// and `sysctlbyname("hw.model")` derivation used by `LicenseManager` and
-/// `MachineFingerprintPolicy`. Slice 2C will assert byte-for-byte equality
-/// between this Swift baseline and Rust `hardware_macos.rs`.
+/// Live-Mac hardware fingerprint parity between macOS IOKit/sysctl in Swift and
+/// Rust `license_hardware_macos.rs` + `macdns-license::fingerprint`.
 final class LicenseHardwareParityBaselineTests: XCTestCase {
     private static let lowercaseHexCharset = CharacterSet(charactersIn: "0123456789abcdef")
 
-    func testLiveMacHardwareFingerprintMatchesPolicyAndIsDeterministic() async throws {
-        let initialReading = try XCTUnwrap(
+    private struct SwiftHardwareReading: Equatable {
+        let platformUUID: String
+        let serial: String?
+        let modelIdentifier: String
+    }
+
+    func testLiveMacHardwareFingerprintMatchesRustAndReachesKeygenWirePayload() async throws {
+        let swiftReading = try XCTUnwrap(
             Self.readLiveHardwareIdentity(),
             "Live Mac must expose IOPlatformUUID and hw.model"
         )
-        XCTAssertFalse(initialReading.platformUUID.isEmpty)
-        XCTAssertFalse(initialReading.modelIdentifier.isEmpty)
+        XCTAssertFalse(swiftReading.platformUUID.isEmpty)
+        XCTAssertFalse(swiftReading.modelIdentifier.isEmpty)
 
-        let expectedFromPolicy = try XCTUnwrap(
-            MachineFingerprintPolicy.fingerprint(for: initialReading),
-            "MachineFingerprintPolicy must derive a fingerprint from live Mac hardware"
+        let expectedReference = Self.referenceVersionOneSHA256(for: swiftReading)
+        let expectedFromRust = try XCTUnwrap(
+            LicenseTestOps.fingerprint(
+                platformUUID: swiftReading.platformUUID,
+                serial: swiftReading.serial,
+                modelIdentifier: swiftReading.modelIdentifier
+            ),
+            "Rust fingerprint_compute must derive a fingerprint from live Mac hardware"
         )
-        XCTAssertEqual(expectedFromPolicy.count, 64)
+        XCTAssertEqual(expectedFromRust.count, 64)
         XCTAssertTrue(
-            expectedFromPolicy.unicodeScalars.allSatisfy {
+            expectedFromRust.unicodeScalars.allSatisfy {
                 Self.lowercaseHexCharset.contains($0)
             },
             "Fingerprint must be 64 lowercase hexadecimal SHA-256 characters"
         )
         XCTAssertEqual(
-            expectedFromPolicy,
-            Self.referenceVersionOneSHA256(for: initialReading),
-            "Fingerprint must match the 1.x wire formula byte-for-byte"
+            expectedFromRust,
+            expectedReference,
+            "Rust fingerprint must match the 1.x wire formula byte-for-byte"
         )
-
-        // Repeated live reads through MachineFingerprintPolicy.resolve must be deterministic.
-        var observed: [String] = []
-        for _ in 0..<5 {
-            let resolution = await MachineFingerprintPolicy.resolve(
-                read: { Self.readLiveHardwareIdentity() },
-                sleep: { seconds in
-                    try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                }
-            )
-            guard case .fingerprint(let fingerprint) = resolution else {
-                return XCTFail("Expected deterministic .fingerprint resolution, got \(resolution)")
-            }
-            observed.append(fingerprint)
-        }
-        XCTAssertEqual(Set(observed), [expectedFromPolicy])
 
         // Verify LicenseManager transmits this exact live fingerprint to Keygen.
         let dir = FileManager.default.temporaryDirectory
@@ -86,25 +77,14 @@ final class LicenseHardwareParityBaselineTests: XCTestCase {
             session: session,
             licensePath: dir.appendingPathComponent("license.json"),
             validationWaitTimeout: 5,
-            fingerprintProvider: {
-                let resolution = await MachineFingerprintPolicy.resolve(
-                    read: { Self.readLiveHardwareIdentity() },
-                    sleep: { seconds in
-                        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                    }
-                )
-                if case .fingerprint(let fp) = resolution {
-                    return fp
-                }
-                return nil
-            },
+            fingerprintProvider: { expectedFromRust },
             verifier: signer.makeVerifier(),
             retryPolicy: LicenseRetryPolicy(maxAttempts: 0),
             trialToken: "test-trial-token"
         )
 
         _ = await manager.ensureValidLicense()
-        XCTAssertEqual(observedWireKey.get(), expectedFromPolicy)
+        XCTAssertEqual(observedWireKey.get(), expectedReference)
     }
 
     func testRustMacOSHardwareIdentityMatchesSwiftByteForByte() throws {
@@ -112,27 +92,33 @@ final class LicenseHardwareParityBaselineTests: XCTestCase {
             Self.readLiveHardwareIdentity(),
             "Live Mac must expose IOPlatformUUID and hw.model via Swift IOKit/sysctl"
         )
-        let rustReading = try XCTUnwrap(
-            MachineFingerprintPolicy.readMacOSHardwareIdentity(),
+        let rustRaw = try XCTUnwrap(
+            LicenseTestOps.readMacOSHardwareIdentity(),
             "Rust hardware_read_macos must read live Mac identity"
         )
+        let rustReading = SwiftHardwareReading(
+            platformUUID: rustRaw.platformUUID,
+            serial: rustRaw.serial,
+            modelIdentifier: rustRaw.modelIdentifier
+        )
 
-        XCTAssertEqual(rustReading.platformUUID, swiftReading.platformUUID)
-        XCTAssertEqual(rustReading.serial, swiftReading.serial)
-        XCTAssertEqual(rustReading.modelIdentifier, swiftReading.modelIdentifier)
         XCTAssertEqual(rustReading, swiftReading)
 
         let swiftReferenceFingerprint = Self.referenceVersionOneSHA256(for: swiftReading)
         let rustFingerprint = try XCTUnwrap(
-            MachineFingerprintPolicy.fingerprint(for: rustReading),
+            LicenseTestOps.fingerprint(
+                platformUUID: rustReading.platformUUID,
+                serial: rustReading.serial,
+                modelIdentifier: rustReading.modelIdentifier
+            ),
             "Rust fingerprint_compute must derive a fingerprint from Rust hardware reading"
         )
         XCTAssertEqual(rustFingerprint, swiftReferenceFingerprint)
     }
 
-    // MARK: - Live Hardware Reading (mirrors LicenseManager.readHardwareIdentity)
+    // MARK: - Live Hardware Reading (reference Swift IOKit/sysctl read)
 
-    private static func readLiveHardwareIdentity() -> HardwareIdentityReading? {
+    private static func readLiveHardwareIdentity() -> SwiftHardwareReading? {
         let platformExpert = IOServiceGetMatchingService(
             kIOMainPortDefault,
             IOServiceMatching("IOPlatformExpertDevice")
@@ -155,14 +141,8 @@ final class LicenseHardwareParityBaselineTests: XCTestCase {
             return nil
         }
 
-        let serial: HardwareIdentityReading.Serial
-        if let value = properties[kIOPlatformSerialNumberKey] as? String {
-            serial = .present(value)
-        } else {
-            serial = .absent
-        }
-
-        return HardwareIdentityReading(
+        let serial = properties[kIOPlatformSerialNumberKey] as? String
+        return SwiftHardwareReading(
             platformUUID: platformUUID,
             serial: serial,
             modelIdentifier: modelIdentifier
@@ -182,10 +162,10 @@ final class LicenseHardwareParityBaselineTests: XCTestCase {
     }
 
     private static func referenceVersionOneSHA256(
-        for reading: HardwareIdentityReading
+        for reading: SwiftHardwareReading
     ) -> String {
         var components = [reading.platformUUID]
-        if case .present(let serial) = reading.serial {
+        if let serial = reading.serial {
             components.append(serial)
         }
         components.append(reading.modelIdentifier)

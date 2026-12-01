@@ -209,27 +209,70 @@ enum ForwardingTransitionOrchestrator {
     static func restartIfCurrent(
         intent: ForwardingTransitionIntent,
         isCurrent: () -> Bool,
-        restart: (UInt64) -> Bool
+        restart: (UInt64) -> Bool,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        guard isCurrent() else { return false }
-        return restart(intent.stopGeneration)
+        let op = "forwarding_orchestrate_restart_step"
+        let meta: [String: Any] = [
+            "op": op,
+            "is_current": isCurrent(),
+            "stop_generation": NSNumber(value: intent.stopGeneration),
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let shouldRestart) = CaptiveOp.boolean(data, "should_restart", op: op),
+            shouldRestart,
+            case .success(let expectedStopGeneration) = CaptiveOp.nullableUInt64(
+                data, "expected_stop_generation", op: op
+            ),
+            let expectedStopGeneration
+        else {
+            return false
+        }
+        return restart(expectedStopGeneration)
     }
 
     static func commitReadiness(
         captured: ForwardingTransitionSnapshot,
         current: () -> ForwardingTransitionSnapshot,
         setReady: () -> Bool,
-        publish: () -> Bool
+        publish: () -> Bool,
+        dylib: CoreDylib = .shared
     ) -> ForwardingReadinessCommitResult {
+        let op = "forwarding_orchestrate_commit_readiness_step"
+        let currentSnap = current()
+        let checkMeta: [String: Any] = [
+            "op": op,
+            "phase": "check_publish",
+            "captured_stop_generation": NSNumber(value: captured.stopGeneration),
+            "captured_transition_generation": NSNumber(value: captured.transitionGeneration),
+            "captured_resolver_running": captured.resolverRunning,
+            "captured_forwarding_enabled": captured.forwardingEnabled,
+            "current_stop_generation": NSNumber(value: currentSnap.stopGeneration),
+            "current_transition_generation": NSNumber(value: currentSnap.transitionGeneration),
+            "current_resolver_running": currentSnap.resolverRunning,
+            "current_forwarding_enabled": currentSnap.forwardingEnabled,
+        ]
         guard
-            ForwardingTransitionPolicy.mayPublish(
-                captured: captured,
-                current: current()
-            )
+            case .success(let checkData) = CaptiveOp.run(checkMeta, dylib: dylib),
+            case .success(let nextAfterCheck) = CaptiveOp.string(checkData, "next_step", op: op)
         else {
+            return .readinessRejected
+        }
+        guard nextAfterCheck == "set_ready" else {
             return .stale
         }
-        guard setReady() else {
+
+        let readyMeta: [String: Any] = [
+            "op": op,
+            "phase": "after_set_ready",
+            "ready_ok": setReady(),
+        ]
+        guard
+            case .success(let readyData) = CaptiveOp.run(readyMeta, dylib: dylib),
+            case .success(let nextAfterReady) = CaptiveOp.string(readyData, "next_step", op: op),
+            nextAfterReady == "publish"
+        else {
             return .readinessRejected
         }
         return .committed(wasBypassing: publish())
@@ -242,51 +285,80 @@ enum ForwardingTransitionOrchestrator {
         commitReadiness: () -> ForwardingReadinessCommitResult,
         enterFailSafe: () -> Void,
         wakeReady: () -> Void,
-        republishNetworkProfile: () -> Void
+        republishNetworkProfile: () -> Void,
+        dylib: CoreDylib = .shared
     ) -> ForwardingReadinessCommitResult {
         let result = commitReadiness()
-        switch result {
-        case .committed:
+        let op = "forwarding_orchestrate_finish_captive_resolution"
+        let meta: [String: Any] = [
+            "op": op,
+            "commit_result": Self.wireReadinessResult(result),
+        ]
+        if case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let action) = CaptiveOp.string(data, "action", op: op),
+            action == "republish_and_wake"
+        {
             republishNetworkProfile()
             wakeReady()
-        case .stale, .readinessRejected:
+        } else {
             enterFailSafe()
         }
         return result
     }
 
-    /// Runs a fail-safe bypass commit as decide → publish → decide again.
-    ///
-    /// Publishing the bypass cannot hold the state lock, so between the two
-    /// decisions the approval can lapse and a newer transition can restore
-    /// interception. The verdict that commits must be the one taken *after*
-    /// the publish. Committing on the opening verdict lets a stale callback
-    /// re-establish a bypass nobody authorizes any more.
-    ///
-    /// `commit` reports whether the caller has to take the published bypass
-    /// back. That is true only when it published one and no other transition
-    /// owns an active bypass to inherit it.
+    /// Runs a fail-safe bypass commit as decide → publish → decide again,
+    /// driven by `macdns-captive`.
     static func commitFailSafeBypass(
         decide: () -> ForwardingFailSafeAuthorizationPolicy.Action,
         restoreInterception: () -> Void,
         publishBypass: () -> Bool,
-        commit: (_ bypassPublished: Bool) -> (ForwardingFailSafeCommitResult, Bool)
+        commit: (_ bypassPublished: Bool) -> (ForwardingFailSafeCommitResult, Bool),
+        dylib: CoreDylib = .shared
     ) -> ForwardingFailSafeCommitResult {
-        switch decide() {
-        case .discard:
+        let op = "forwarding_orchestrate_fail_safe_bypass_step"
+        let openMeta: [String: Any] = [
+            "op": op,
+            "phase": "opening_decision",
+            "decision": Self.wireFailSafeAction(decide()),
+        ]
+        guard
+            case .success(let openData) = CaptiveOp.run(openMeta, dylib: dylib),
+            case .success(let openNext) = CaptiveOp.string(openData, "next_step", op: op),
+            case .success(let openRestore) = CaptiveOp.boolean(
+                openData, "restore_interception", op: op
+            )
+        else {
             return .noLongerNeeded
-        case .keepProtectionClosed:
-            restoreInterception()
-            return .noLongerNeeded
-        case .claimFullBypass:
-            break
+        }
+        if openNext != "publish_and_commit" {
+            if openRestore {
+                restoreInterception()
+            }
+            return Self.decodeFailSafeCommitResult(openData["result"] as? String) ?? .noLongerNeeded
         }
 
-        let (result, mustRestoreInterception) = commit(publishBypass())
-        if mustRestoreInterception {
+        let (commitResult, mustRestoreInterception) = commit(publishBypass())
+        let afterMeta: [String: Any] = [
+            "op": op,
+            "phase": "after_commit",
+            "commit_result": Self.wireFailSafeCommitResult(commitResult),
+            "must_restore_interception": mustRestoreInterception,
+        ]
+        guard
+            case .success(let afterData) = CaptiveOp.run(afterMeta, dylib: dylib),
+            case .success(let afterRestore) = CaptiveOp.boolean(
+                afterData, "restore_interception", op: op
+            )
+        else {
+            if mustRestoreInterception {
+                restoreInterception()
+            }
+            return commitResult
+        }
+        if afterRestore {
             restoreInterception()
         }
-        return result
+        return Self.decodeFailSafeCommitResult(afterData["result"] as? String) ?? commitResult
     }
 
     @discardableResult
@@ -294,15 +366,56 @@ enum ForwardingTransitionOrchestrator {
         commitBypass: () -> ForwardingFailSafeCommitResult,
         resolverIsRunning: () -> Bool,
         stopResolver: () -> Void,
-        wakeProxy: () -> Void
+        wakeProxy: () -> Void,
+        dylib: CoreDylib = .shared
     ) -> ForwardingFailSafeCommitResult {
         let commit = commitBypass()
-        guard commit != .noLongerNeeded else { return commit }
+        let op = "forwarding_orchestrate_enter_fail_safe_step"
+        let firstMeta: [String: Any] = [
+            "op": op,
+            "commit_result": Self.wireFailSafeCommitResult(commit),
+            "resolver_running": NSNull(),
+        ]
+        let finalData: [String: Any]?
+        if case .success(let step1) = CaptiveOp.run(firstMeta, dylib: dylib),
+            case .success(let nextStep) = CaptiveOp.string(step1, "next_step", op: op)
+        {
+            if nextStep == "check_resolver_running" {
+                let secondMeta: [String: Any] = [
+                    "op": op,
+                    "commit_result": Self.wireFailSafeCommitResult(commit),
+                    "resolver_running": resolverIsRunning(),
+                ]
+                if case .success(let step2) = CaptiveOp.run(secondMeta, dylib: dylib) {
+                    finalData = step2
+                } else {
+                    finalData = nil
+                }
+            } else {
+                finalData = step1
+            }
+        } else {
+            finalData = nil
+        }
 
-        if commit == .bypassRejected && resolverIsRunning() {
+        guard let finalData,
+            case .success(let shouldStop) = CaptiveOp.boolean(finalData, "stop_resolver", op: op),
+            case .success(let shouldWake) = CaptiveOp.boolean(finalData, "wake_proxy", op: op)
+        else {
+            if commit == .bypassRejected && resolverIsRunning() {
+                stopResolver()
+            }
+            if commit != .noLongerNeeded {
+                wakeProxy()
+            }
+            return commit
+        }
+        if shouldStop {
             stopResolver()
         }
-        wakeProxy()
+        if shouldWake {
+            wakeProxy()
+        }
         return commit
     }
 
@@ -314,36 +427,140 @@ enum ForwardingTransitionOrchestrator {
         publishReadiness: () -> Bool,
         commitDisabledState: () -> Bool?,
         enterFailSafe: (_ forwardingEnabled: Bool) -> Void,
-        republishNetworkProfile: () -> Void
+        republishNetworkProfile: () -> Void,
+        dylib: CoreDylib = .shared
     ) -> DirectDoHRecoveryCompletionResult {
-        guard isCurrent() else {
-            enterFailSafe(true)
-            return .stale
+        var phase = "before_disable"
+        var okValue: Bool? = isCurrent()
+        var wasBypassingValue: Bool?
+        var forwardingStillEnabled = true
+
+        while true {
+            let op = "forwarding_orchestrate_direct_doh_recovery_step"
+            let meta: [String: Any] = [
+                "op": op,
+                "phase": phase,
+                "ok": okValue ?? NSNull(),
+                "was_bypassing": wasBypassingValue ?? NSNull(),
+            ]
+            guard
+                case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+                case .success(let nextStep) = CaptiveOp.string(data, "next_step", op: op)
+            else {
+                enterFailSafe(forwardingStillEnabled)
+                return .stale
+            }
+            switch nextStep {
+            case "disable_forwarding":
+                phase = "after_disable"
+                let disabled = disableForwarding()
+                if disabled {
+                    forwardingStillEnabled = false
+                }
+                okValue = disabled
+                wasBypassingValue = nil
+            case "check_current_after_disable":
+                phase = "after_disable_current"
+                okValue = isCurrent()
+                wasBypassingValue = nil
+            case "publish_readiness":
+                phase = "after_publish_readiness"
+                okValue = publishReadiness()
+                wasBypassingValue = nil
+            case "commit_disabled_state":
+                phase = "after_commit"
+                okValue = nil
+                wasBypassingValue = commitDisabledState()
+            case "done":
+                let action = data["action"] as? String
+                switch action {
+                case "enter_fail_safe_forwarding_enabled":
+                    enterFailSafe(true)
+                case "enter_fail_safe_forwarding_disabled":
+                    enterFailSafe(false)
+                case "republish_network_profile":
+                    republishNetworkProfile()
+                default:
+                    enterFailSafe(forwardingStillEnabled)
+                    return .stale
+                }
+                switch data["result"] as? String {
+                case "committed":
+                    let wasBypassing: Bool
+                    if case .success(let wb?) = CaptiveOp.nullableBoolean(
+                        data, "was_bypassing", op: op
+                    ) {
+                        wasBypassing = wb
+                    } else {
+                        wasBypassing = false
+                    }
+                    return .committed(wasBypassing: wasBypassing)
+                case "disable_rejected":
+                    return .disableRejected
+                case "readiness_rejected":
+                    return .readinessRejected
+                default:
+                    return .stale
+                }
+            default:
+                enterFailSafe(forwardingStillEnabled)
+                return .stale
+            }
         }
-        guard disableForwarding() else {
-            enterFailSafe(true)
-            return .disableRejected
-        }
-        guard isCurrent() else {
-            enterFailSafe(false)
-            return .stale
-        }
-        guard publishReadiness() else {
-            enterFailSafe(false)
-            return .readinessRejected
-        }
-        guard let wasBypassing = commitDisabledState() else {
-            enterFailSafe(false)
-            return .stale
-        }
-        republishNetworkProfile()
-        return .committed(wasBypassing: wasBypassing)
     }
 
     static func disableAndPublish(
         disableForwarding: () -> Bool,
-        publishDisabledState: () -> Bool
+        publishDisabledState: () -> Bool,
+        dylib: CoreDylib = .shared
     ) -> Bool {
-        disableForwarding() && publishDisabledState()
+        let op = "forwarding_orchestrate_disable_and_publish_step"
+        let meta: [String: Any] = [
+            "op": op,
+            "disable_ok": disableForwarding(),
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let shouldPublish) = CaptiveOp.boolean(data, "should_publish", op: op),
+            shouldPublish
+        else {
+            return false
+        }
+        return publishDisabledState()
+    }
+
+    private static func wireReadinessResult(_ result: ForwardingReadinessCommitResult) -> String {
+        switch result {
+        case .committed: return "committed"
+        case .stale: return "stale"
+        case .readinessRejected: return "readiness_rejected"
+        }
+    }
+
+    private static func wireFailSafeAction(
+        _ action: ForwardingFailSafeAuthorizationPolicy.Action
+    ) -> String {
+        switch action {
+        case .discard: return "discard"
+        case .claimFullBypass: return "claim_full_bypass"
+        case .keepProtectionClosed: return "keep_protection_closed"
+        }
+    }
+
+    private static func wireFailSafeCommitResult(_ result: ForwardingFailSafeCommitResult) -> String {
+        switch result {
+        case .published: return "published"
+        case .noLongerNeeded: return "no_longer_needed"
+        case .bypassRejected: return "bypass_rejected"
+        }
+    }
+
+    private static func decodeFailSafeCommitResult(_ raw: String?) -> ForwardingFailSafeCommitResult? {
+        switch raw {
+        case "published": return .published
+        case "no_longer_needed": return .noLongerNeeded
+        case "bypass_rejected": return .bypassRejected
+        default: return nil
+        }
     }
 }

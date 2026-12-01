@@ -220,6 +220,54 @@ private func licenseEngineRetrySleepCallback(ctx: UInt64, delaySeconds: Double) 
     semaphore.wait()
 }
 
+// MARK: - License Manager Configuration Types
+
+/// Configuration passed into the Rust `macdns-license` response verifier.
+/// Verification itself lives exclusively in `rust-resolver/crates/macdns-license`.
+struct LicenseResponseVerifier: Sendable {
+    static let expectedHost = "api.keygen.sh"
+    static let pinnedAccountPublicKeyHex =
+        "c75b0a46d210204b8d34284bebed270a90b2592daf930b530a53e47ccaeec7c1"
+
+    let accountId: String
+    let publicKeyHex: String
+    let host: String
+
+    init(
+        accountId: String,
+        publicKeyHex: String = LicenseResponseVerifier.pinnedAccountPublicKeyHex,
+        host: String = LicenseResponseVerifier.expectedHost
+    ) {
+        self.accountId = accountId
+        self.publicKeyHex = publicKeyHex
+        self.host = host
+    }
+}
+
+/// Configuration passed into the Rust `macdns-license` retry loop.
+/// Backoff calculation and retry execution live exclusively in `macdns-license`.
+struct LicenseRetryPolicy: Sendable {
+    var baseDelay: TimeInterval
+    var multiplier: Double
+    var maxDelay: TimeInterval
+    var maxAttempts: Int?
+    private(set) var customSleep: (@Sendable (TimeInterval) async -> Void)?
+
+    init(
+        baseDelay: TimeInterval = 30,
+        multiplier: Double = 2,
+        maxDelay: TimeInterval = 15 * 60,
+        maxAttempts: Int? = nil,
+        sleep: (@Sendable (TimeInterval) async -> Void)? = nil
+    ) {
+        self.baseDelay = baseDelay
+        self.multiplier = multiplier
+        self.maxDelay = maxDelay
+        self.maxAttempts = maxAttempts
+        self.customSleep = sleep
+    }
+}
+
 // MARK: - License Manager
 
 final class LicenseManager: Sendable {
@@ -339,7 +387,7 @@ final class LicenseManager: Sendable {
             requestTimeout: requestTimeout,
             validationWaitTimeout: validationWaitTimeout ?? LicenseRequestBudget.operation,
             verifier: verifier
-                ?? LicenseResponseVerifier(accountId: KeygenConfig.accountId, dylib: dylib),
+                ?? LicenseResponseVerifier(accountId: KeygenConfig.accountId),
             retryPolicy: retryPolicy,
             wallClock: wallClock,
             monotonicClock: monotonicClock,
@@ -564,190 +612,6 @@ final class LicenseManager: Sendable {
 
     func waitForPendingRetry() async {
         _ = await runCommandAsync(["op": "wait_for_pending_retry"])
-    }
-
-    // MARK: - Verdict & Offline Proof Parsers
-
-    enum KeyValidationVerdict: Equatable {
-        case valid(licenseId: String, expiresAt: Date?)
-        case machineActivationRequired(licenseId: String, expiresAt: Date?)
-        case invalid
-        case expired
-        case suspended
-        case protocolFailure(String)
-    }
-
-    enum TrialLookupVerdict: Equatable {
-        case notFound
-        case active(licenseId: String, expiresAt: Date?)
-        case expired(licenseId: String)
-        case revoked(licenseId: String)
-        case protocolFailure(String)
-    }
-
-    static func parseKeyValidationVerdict(
-        data: Data,
-        statusCode: Int,
-        now: Date,
-        key: String,
-        dylib: CoreDylib = .shared
-    ) -> KeyValidationVerdict {
-        let op = "parse_key_validation_verdict"
-        let meta: [String: Any] = [
-            "op": op,
-            "status_code": statusCode,
-            "body_b64": data.base64EncodedString(),
-            "is_trial": false,
-            "expected_key": key,
-            "trial_policy_id": KeygenConfig.trialPolicyId,
-            "now_epoch_secs": now.timeIntervalSince1970,
-        ]
-        guard case .success(let result) = LicenseOp.run(meta, dylib: dylib),
-            case .success(let kind) = LicenseOp.string(result, "kind", op: op)
-        else {
-            return .protocolFailure("Invalid response format")
-        }
-        let licenseId: String? =
-            if case .success(let value) = LicenseOp.nullableString(result, "license_id", op: op) {
-                value
-            } else {
-                nil
-            }
-        let expiresAt: Date? =
-            if case .success(let secs?) = LicenseOp.nullableDouble(
-                result, "expires_at_epoch_secs", op: op
-            ) {
-                Date(timeIntervalSince1970: secs)
-            } else {
-                nil
-            }
-        let reason: String? =
-            if case .success(let value) = LicenseOp.nullableString(result, "reason", op: op) {
-                value
-            } else {
-                nil
-            }
-
-        switch kind {
-        case "valid":
-            guard let licenseId, !licenseId.isEmpty else {
-                return .protocolFailure("Invalid response format")
-            }
-            return .valid(licenseId: licenseId, expiresAt: expiresAt)
-        case "needs_machine_activation":
-            guard let licenseId, !licenseId.isEmpty else {
-                return .protocolFailure("Invalid response format")
-            }
-            return .machineActivationRequired(licenseId: licenseId, expiresAt: expiresAt)
-        case "expired":
-            return .expired
-        case "suspended":
-            return .suspended
-        case "invalid":
-            return .invalid
-        default:
-            return .protocolFailure(reason ?? "Invalid response format")
-        }
-    }
-
-    static func parseTrialLookupVerdict(
-        data: Data,
-        statusCode: Int,
-        now: Date,
-        fingerprint: String,
-        policyId: String,
-        dylib: CoreDylib = .shared
-    ) -> TrialLookupVerdict {
-        let op = "parse_trial_lookup_verdict"
-        let meta: [String: Any] = [
-            "op": op,
-            "status_code": statusCode,
-            "body_b64": data.base64EncodedString(),
-            "expected_key": fingerprint,
-            "trial_policy_id": policyId,
-            "now_epoch_secs": now.timeIntervalSince1970,
-        ]
-        guard case .success(let result) = LicenseOp.run(meta, dylib: dylib),
-            case .success(let kind) = LicenseOp.string(result, "kind", op: op)
-        else {
-            return .protocolFailure("Invalid response format")
-        }
-        let licenseId: String? =
-            if case .success(let value) = LicenseOp.nullableString(result, "license_id", op: op) {
-                value
-            } else {
-                nil
-            }
-        let expiresAt: Date? =
-            if case .success(let secs?) = LicenseOp.nullableDouble(
-                result, "expires_at_epoch_secs", op: op
-            ) {
-                Date(timeIntervalSince1970: secs)
-            } else {
-                nil
-            }
-        let reason: String? =
-            if case .success(let value) = LicenseOp.nullableString(result, "reason", op: op) {
-                value
-            } else {
-                nil
-            }
-
-        switch kind {
-        case "not_found":
-            return .notFound
-        case "active":
-            guard let licenseId, !licenseId.isEmpty else {
-                return .protocolFailure("Invalid response format")
-            }
-            return .active(licenseId: licenseId, expiresAt: expiresAt)
-        case "expired":
-            guard let licenseId, !licenseId.isEmpty else {
-                return .protocolFailure("Invalid response format")
-            }
-            return .expired(licenseId: licenseId)
-        case "revoked":
-            guard let licenseId, !licenseId.isEmpty else {
-                return .protocolFailure("Invalid response format")
-            }
-            return .revoked(licenseId: licenseId)
-        default:
-            return .protocolFailure(reason ?? "Invalid response format")
-        }
-    }
-
-    static func offlineProof(
-        in body: Data,
-        validatedAt: Date,
-        licenseKey: String?,
-        fingerprint: String,
-        dylib: CoreDylib = .shared
-    ) -> LicenseOfflineProof? {
-        let op = "offline_proof_from_body"
-        let meta: [String: Any] = [
-            "op": op,
-            "body_b64": body.base64EncodedString(),
-            "validated_at_epoch_secs": validatedAt.timeIntervalSince1970,
-            "license_key": licenseKey ?? NSNull(),
-            "fingerprint": fingerprint,
-            "trial_policy_id": KeygenConfig.trialPolicyId,
-            "product_id": KeygenConfig.productId,
-        ]
-        guard case .success(let result) = LicenseOp.run(meta, dylib: dylib),
-            case .success(let valid) = LicenseOp.boolean(result, "valid", op: op),
-            valid
-        else {
-            return nil
-        }
-        let expiresAt: Date? =
-            if case .success(let secs?) = LicenseOp.nullableDouble(
-                result, "expires_at_epoch_secs", op: op
-            ) {
-                Date(timeIntervalSince1970: secs)
-            } else {
-                nil
-            }
-        return LicenseOfflineProof(validatedAt: validatedAt, expiresAt: expiresAt)
     }
 
     // MARK: - Internal Helpers

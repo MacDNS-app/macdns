@@ -31,3 +31,19 @@ impl LicenseRetryPolicy {
         raw.min(self.max_delay_secs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_starts_at_30s_and_caps_at_fifteen_minutes() {
+        let policy = LicenseRetryPolicy::default();
+        assert_eq!(policy.delay_for_attempt(0), 30.0);
+        assert_eq!(policy.delay_for_attempt(1), 30.0);
+        assert_eq!(policy.delay_for_attempt(2), 60.0);
+        assert_eq!(policy.delay_for_attempt(3), 120.0);
+        assert_eq!(policy.delay_for_attempt(100), 15.0 * 60.0);
+        assert_eq!(policy.max_attempts, None);
+    }
+}

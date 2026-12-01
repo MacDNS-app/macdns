@@ -3636,4 +3636,101 @@ mod tests {
         );
         manager.shutdown();
     }
+
+    #[tokio::test]
+    async fn retry_default_policy_keeps_retrying_until_verdict_then_rearms() {
+        let dir = TempDir::new().unwrap();
+        let signer = Arc::new(TestSigner::new());
+        let attempts = Arc::new(AtomicU64::new(0));
+        let attempts_c = Arc::clone(&attempts);
+        let signer_c = Arc::clone(&signer);
+        // Fail offline for the first 49 calls (initial + 48 retries), then
+        // return an ended trial on call 50 to terminate the retry loop.
+        let transport = Arc::new(MockTransport {
+            handler: Arc::new(move |req| {
+                let n = attempts_c.fetch_add(1, Ordering::SeqCst) + 1;
+                if n < 50 {
+                    return Err("offline".to_string());
+                }
+                let nonce = request_nonce(&req);
+                let body = json!({
+                    "meta": { "valid": false, "code": "EXPIRED", "nonce": nonce },
+                    "data": {
+                        "id": "trial-ended",
+                        "relationships": {
+                            "policy": { "data": { "type": "policies", "id": TRIAL_POLICY_ID } }
+                        },
+                        "attributes": { "key": FINGERPRINT, "expiry": "2020-01-01T00:00:00Z" }
+                    }
+                });
+                Ok(signer_c.sign_response(
+                    &req.method,
+                    &req.url,
+                    200,
+                    serde_json::to_vec(&body).unwrap(),
+                    DATE_HDR,
+                ))
+            }),
+        });
+
+        let mut cfg = make_config(&dir, &signer.public_key_hex);
+        cfg.retry_max_attempts = None;
+        cfg.retry_base_delay_secs = 0.0;
+        cfg.retry_max_delay_secs = 0.0;
+
+        let manager = LicenseManager::new(
+            cfg,
+            transport,
+            Arc::new(|| NOW_UNIX),
+            Arc::new(|| 0.0),
+            Arc::new(|| Some(FINGERPRINT.to_string())),
+            None,
+            Some(Arc::new(|_| {})),
+        );
+
+        assert!(!manager.ensure_valid_license().await);
+        manager.wait_for_pending_retry().await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 50);
+
+        // Finished loop is disarmed; a new offline check can run again.
+        assert!(!manager.ensure_valid_license().await);
+        manager.wait_for_pending_retry().await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 51);
+        manager.shutdown();
+    }
+
+    #[tokio::test]
+    async fn retry_attempt_budget_bounds_loop_when_set() {
+        let dir = TempDir::new().unwrap();
+        let signer = TestSigner::new();
+        let attempts = Arc::new(AtomicU64::new(0));
+        let attempts_c = Arc::clone(&attempts);
+        let transport = Arc::new(MockTransport {
+            handler: Arc::new(move |_| {
+                attempts_c.fetch_add(1, Ordering::SeqCst);
+                Err("offline".to_string())
+            }),
+        });
+
+        let mut cfg = make_config(&dir, &signer.public_key_hex);
+        cfg.retry_max_attempts = Some(3);
+        cfg.retry_base_delay_secs = 0.0;
+        cfg.retry_max_delay_secs = 0.0;
+
+        let manager = LicenseManager::new(
+            cfg,
+            transport,
+            Arc::new(|| NOW_UNIX),
+            Arc::new(|| 0.0),
+            Arc::new(|| Some(FINGERPRINT.to_string())),
+            None,
+            Some(Arc::new(|_| {})),
+        );
+
+        assert!(!manager.ensure_valid_license().await);
+        manager.wait_for_pending_retry().await;
+        // 1 initial attempt + 3 bounded retries = 4 total attempts.
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        manager.shutdown();
+    }
 }

@@ -264,6 +264,91 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
         }
     }
 
+    func testForwardingTransitionOrchestratorFailsClosedWhenCoreUnavailable() {
+        let intent = ForwardingTransitionIntent(stopGeneration: 1, transitionGeneration: 2)
+        var restarted = false
+        XCTAssertFalse(
+            ForwardingTransitionOrchestrator.restartIfCurrent(
+                intent: intent,
+                isCurrent: { true },
+                restart: { _ in
+                    restarted = true
+                    return true
+                },
+                dylib: unavailable
+            )
+        )
+        XCTAssertFalse(restarted)
+
+        let snap = ForwardingTransitionSnapshot(
+            stopGeneration: 1,
+            transitionGeneration: 2,
+            resolverRunning: true,
+            forwardingEnabled: false
+        )
+        XCTAssertEqual(
+            ForwardingTransitionOrchestrator.commitReadiness(
+                captured: snap,
+                current: { snap },
+                setReady: { true },
+                publish: { true },
+                dylib: unavailable
+            ),
+            .readinessRejected
+        )
+
+        var enteredFailSafe = false
+        var wokeReady = false
+        _ = ForwardingTransitionOrchestrator.finishCaptiveResolution(
+            commitReadiness: { .committed(wasBypassing: false) },
+            enterFailSafe: { enteredFailSafe = true },
+            wakeReady: { wokeReady = true },
+            republishNetworkProfile: {},
+            dylib: unavailable
+        )
+        XCTAssertTrue(enteredFailSafe)
+        XCTAssertFalse(wokeReady)
+
+        var publishedBypass = false
+        XCTAssertEqual(
+            ForwardingTransitionOrchestrator.commitFailSafeBypass(
+                decide: { .claimFullBypass },
+                restoreInterception: {},
+                publishBypass: {
+                    publishedBypass = true
+                    return true
+                },
+                commit: { _ in (.published, false) },
+                dylib: unavailable
+            ),
+            .noLongerNeeded
+        )
+        XCTAssertFalse(publishedBypass)
+
+        var recoveryFailSafe: Bool?
+        XCTAssertEqual(
+            ForwardingTransitionOrchestrator.completeDirectDoHRecovery(
+                isCurrent: { true },
+                disableForwarding: { true },
+                publishReadiness: { true },
+                commitDisabledState: { false },
+                enterFailSafe: { recoveryFailSafe = $0 },
+                republishNetworkProfile: {},
+                dylib: unavailable
+            ),
+            .stale
+        )
+        XCTAssertEqual(recoveryFailSafe, true)
+
+        XCTAssertFalse(
+            ForwardingTransitionOrchestrator.disableAndPublish(
+                disableForwarding: { true },
+                publishDisabledState: { true },
+                dylib: unavailable
+            )
+        )
+    }
+
     // MARK: - Polling phase & HTTP probe classification
 
     func testCaptivePollingPhaseFailsClosedWhenCoreUnavailable() {

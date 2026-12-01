@@ -12,7 +12,7 @@ They are the contract between today's Swift implementation, the Rust port, and t
 | `license-fail-closed.json` | `fail_closed_is_runnable_status`, `fail_closed_effective_deadline`, `fail_closed_grace_hours_remaining`, `fail_closed_allows_service`, `validation_schedule_next_interval`, `block_reason_message`, `keygen_api_error_parse`, `retry_policy_delay`, `request_budget_constants` | `LicenseFailClosedPolicy`, `LicenseValidationSchedule`, `LicenseBlockReason`, `KeygenAPIError`, `LicenseRetryPolicy`, `LicenseRequestBudget` |
 | `license-store-roundtrip.json` | `store_json_roundtrip`, `info_file_fallback` | `LicenseStateFileStore`, `LicenseState`, `LicenseFailClosedState`, `LicenseAdmissionJournalEntry`, `LicenseTrustedTimeMark`, `LicenseInfoFileFallback` |
 
-`LicenseABICharacterizationTests` runs every fixture against today's Swift code (Gate 2A). The Rust port runs the same files in `cargo test`.
+The Rust crate `macdns-license` runs every fixture file in `cargo test` (`tests/license_fixtures.rs`).
 
 ## Envelope
 
