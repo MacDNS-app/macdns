@@ -550,208 +550,11 @@ impl ForwardingTransitionOrchestrator {
     pub const fn disable_and_publish_step(disable_ok: bool) -> bool {
         disable_ok
     }
-
-    pub fn restart_if_current(
-        intent: ForwardingTransitionIntent,
-        is_current: impl FnOnce() -> bool,
-        restart: impl FnOnce(u64) -> bool,
-    ) -> bool {
-        match Self::restart_step(is_current(), intent.stop_generation) {
-            Some(stop_gen) => restart(stop_gen),
-            None => false,
-        }
-    }
-
-    pub fn commit_readiness(
-        captured: ForwardingTransitionSnapshot,
-        current: impl FnOnce() -> ForwardingTransitionSnapshot,
-        set_ready: impl FnOnce() -> bool,
-        publish: impl FnOnce() -> bool,
-    ) -> ForwardingReadinessCommitResult {
-        match Self::commit_readiness_check_step(captured, current()) {
-            CommitReadinessStep::Done(result) => result,
-            CommitReadinessStep::SetReady => {
-                match Self::commit_readiness_after_set_ready_step(set_ready()) {
-                    CommitReadinessStep::Publish => ForwardingReadinessCommitResult::Committed {
-                        was_bypassing: publish(),
-                    },
-                    CommitReadinessStep::Done(result) => result,
-                    CommitReadinessStep::SetReady => {
-                        ForwardingReadinessCommitResult::ReadinessRejected
-                    }
-                }
-            }
-            CommitReadinessStep::Publish => ForwardingReadinessCommitResult::ReadinessRejected,
-        }
-    }
-
-    pub fn finish_captive_resolution(
-        commit_readiness: impl FnOnce() -> ForwardingReadinessCommitResult,
-        enter_fail_safe: impl FnOnce(),
-        wake_ready: impl FnOnce(),
-        republish_network_profile: impl FnOnce(),
-    ) -> ForwardingReadinessCommitResult {
-        let result = commit_readiness();
-        match Self::finish_captive_resolution_action(result) {
-            FinishCaptiveResolutionAction::RepublishAndWake => {
-                republish_network_profile();
-                wake_ready();
-            }
-            FinishCaptiveResolutionAction::EnterFailSafe => enter_fail_safe(),
-        }
-        result
-    }
-
-    pub fn commit_fail_safe_bypass(
-        decide: impl FnOnce() -> ForwardingFailSafeAction,
-        mut restore_interception: impl FnMut(),
-        publish_bypass: impl FnOnce() -> bool,
-        commit: impl FnOnce(bool) -> (ForwardingFailSafeCommitResult, bool),
-    ) -> ForwardingFailSafeCommitResult {
-        match Self::fail_safe_bypass_opening_step(decide()) {
-            FailSafeBypassStep::Done {
-                result,
-                restore_interception: must_restore,
-            } => {
-                if must_restore {
-                    restore_interception();
-                }
-                result
-            }
-            FailSafeBypassStep::PublishAndCommit => {
-                let (result, must_restore) = commit(publish_bypass());
-                if let FailSafeBypassStep::Done {
-                    result,
-                    restore_interception: restore,
-                } = Self::fail_safe_bypass_after_commit_step(result, must_restore)
-                {
-                    if restore {
-                        restore_interception();
-                    }
-                    result
-                } else {
-                    ForwardingFailSafeCommitResult::NoLongerNeeded
-                }
-            }
-        }
-    }
-
-    pub fn enter_fail_safe(
-        commit_bypass: impl FnOnce() -> ForwardingFailSafeCommitResult,
-        resolver_is_running: impl FnOnce() -> bool,
-        stop_resolver: impl FnOnce(),
-        wake_proxy: impl FnOnce(),
-    ) -> ForwardingFailSafeCommitResult {
-        let commit = commit_bypass();
-        let final_step = match Self::enter_fail_safe_step(commit, None) {
-            EnterFailSafeStep::CheckResolverRunning => {
-                Self::enter_fail_safe_step(commit, Some(resolver_is_running()))
-            }
-            done => done,
-        };
-        if let EnterFailSafeStep::Done {
-            stop_resolver: should_stop,
-            wake_proxy: should_wake,
-        } = final_step
-        {
-            if should_stop {
-                stop_resolver();
-            }
-            if should_wake {
-                wake_proxy();
-            }
-        }
-        commit
-    }
-
-    pub fn complete_direct_doh_recovery(
-        mut is_current: impl FnMut() -> bool,
-        disable_forwarding: impl FnOnce() -> bool,
-        publish_readiness: impl FnOnce() -> bool,
-        commit_disabled_state: impl FnOnce() -> Option<bool>,
-        enter_fail_safe: impl FnOnce(bool),
-        republish_network_profile: impl FnOnce(),
-    ) -> DirectDoHRecoveryCompletionResult {
-        let step = Self::direct_doh_recovery_step(
-            DirectDoHRecoveryPhase::BeforeDisable,
-            Some(is_current()),
-            None,
-        );
-        let step = match step {
-            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::DisableForwarding) => {
-                Self::direct_doh_recovery_step(
-                    DirectDoHRecoveryPhase::AfterDisable,
-                    Some(disable_forwarding()),
-                    None,
-                )
-            }
-            done => done,
-        };
-        let step = match step {
-            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::CheckCurrentAfterDisable) => {
-                Self::direct_doh_recovery_step(
-                    DirectDoHRecoveryPhase::AfterDisableCurrent,
-                    Some(is_current()),
-                    None,
-                )
-            }
-            done => done,
-        };
-        let step = match step {
-            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::PublishReadiness) => {
-                Self::direct_doh_recovery_step(
-                    DirectDoHRecoveryPhase::AfterPublishReadiness,
-                    Some(publish_readiness()),
-                    None,
-                )
-            }
-            done => done,
-        };
-        let step = match step {
-            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::CommitDisabledState) => {
-                Self::direct_doh_recovery_step(
-                    DirectDoHRecoveryPhase::AfterCommit,
-                    None,
-                    commit_disabled_state(),
-                )
-            }
-            done => done,
-        };
-        match step {
-            DirectDoHRecoveryStep::Done { action, result } => {
-                match action {
-                    DirectDoHRecoveryAction::EnterFailSafe { forwarding_enabled } => {
-                        enter_fail_safe(forwarding_enabled);
-                    }
-                    DirectDoHRecoveryAction::RepublishNetworkProfile => {
-                        republish_network_profile();
-                    }
-                }
-                result
-            }
-            DirectDoHRecoveryStep::Next(_) => {
-                enter_fail_safe(false);
-                DirectDoHRecoveryCompletionResult::Stale
-            }
-        }
-    }
-
-    pub fn disable_and_publish(
-        disable_forwarding: impl FnOnce() -> bool,
-        publish_disabled_state: impl FnOnce() -> bool,
-    ) -> bool {
-        if Self::disable_and_publish_step(disable_forwarding()) {
-            publish_disabled_state()
-        } else {
-            false
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     fn snap(
         stop: u64,
@@ -768,349 +571,285 @@ mod tests {
     }
 
     #[test]
-    fn restart_if_current_short_circuits_when_stale() {
-        let intent = ForwardingTransitionIntent {
-            stop_generation: 7,
-            transition_generation: 11,
-        };
-        let mut called = false;
-        assert!(!ForwardingTransitionOrchestrator::restart_if_current(
-            intent,
-            || false,
-            |_| {
-                called = true;
-                true
-            }
-        ));
-        assert!(!called);
-
-        let mut seen_gen = None;
-        assert!(ForwardingTransitionOrchestrator::restart_if_current(
-            intent,
-            || true,
-            |g| {
-                seen_gen = Some(g);
-                true
-            }
-        ));
-        assert_eq!(seen_gen, Some(7));
+    fn restart_step_short_circuits_when_stale() {
+        assert_eq!(
+            ForwardingTransitionOrchestrator::restart_step(false, 7),
+            None
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::restart_step(true, 7),
+            Some(7)
+        );
     }
 
     #[test]
-    fn commit_readiness_checks_snapshot_then_sets_ready_then_publishes() {
-        let events = RefCell::new(Vec::new());
+    fn commit_readiness_steps_check_snapshot_then_ready_then_publish() {
         let s = snap(1, 2, true, false);
-        let stale = ForwardingTransitionOrchestrator::commit_readiness(
-            s,
-            || snap(1, 3, true, false),
-            || {
-                events.borrow_mut().push("ready");
-                true
-            },
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
+        assert_eq!(
+            ForwardingTransitionOrchestrator::commit_readiness_check_step(
+                s,
+                snap(1, 3, true, false)
+            ),
+            CommitReadinessStep::Done(ForwardingReadinessCommitResult::Stale)
         );
-        assert_eq!(stale, ForwardingReadinessCommitResult::Stale);
-        assert!(events.borrow().is_empty());
+        assert_eq!(
+            ForwardingTransitionOrchestrator::commit_readiness_check_step(s, s),
+            CommitReadinessStep::SetReady
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::commit_readiness_after_set_ready_step(false),
+            CommitReadinessStep::Done(ForwardingReadinessCommitResult::ReadinessRejected)
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::commit_readiness_after_set_ready_step(true),
+            CommitReadinessStep::Publish
+        );
+    }
 
-        let rejected = ForwardingTransitionOrchestrator::commit_readiness(
-            s,
-            || s,
-            || {
-                events.borrow_mut().push("ready");
+    #[test]
+    fn finish_captive_resolution_action_republishes_only_on_commit() {
+        assert_eq!(
+            ForwardingTransitionOrchestrator::finish_captive_resolution_action(
+                ForwardingReadinessCommitResult::Committed {
+                    was_bypassing: false
+                }
+            ),
+            FinishCaptiveResolutionAction::RepublishAndWake
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::finish_captive_resolution_action(
+                ForwardingReadinessCommitResult::Stale
+            ),
+            FinishCaptiveResolutionAction::EnterFailSafe
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::finish_captive_resolution_action(
+                ForwardingReadinessCommitResult::ReadinessRejected
+            ),
+            FinishCaptiveResolutionAction::EnterFailSafe
+        );
+    }
+
+    #[test]
+    fn fail_safe_bypass_steps_enforce_opening_decision_and_post_commit_rollback() {
+        assert_eq!(
+            ForwardingTransitionOrchestrator::fail_safe_bypass_opening_step(
+                ForwardingFailSafeAction::Discard
+            ),
+            FailSafeBypassStep::Done {
+                result: ForwardingFailSafeCommitResult::NoLongerNeeded,
+                restore_interception: false,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::fail_safe_bypass_opening_step(
+                ForwardingFailSafeAction::KeepProtectionClosed
+            ),
+            FailSafeBypassStep::Done {
+                result: ForwardingFailSafeCommitResult::NoLongerNeeded,
+                restore_interception: true,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::fail_safe_bypass_opening_step(
+                ForwardingFailSafeAction::ClaimFullBypass
+            ),
+            FailSafeBypassStep::PublishAndCommit
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::fail_safe_bypass_after_commit_step(
+                ForwardingFailSafeCommitResult::NoLongerNeeded,
+                true
+            ),
+            FailSafeBypassStep::Done {
+                result: ForwardingFailSafeCommitResult::NoLongerNeeded,
+                restore_interception: true,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::fail_safe_bypass_after_commit_step(
+                ForwardingFailSafeCommitResult::Published,
                 false
-            },
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
-        );
-        assert_eq!(rejected, ForwardingReadinessCommitResult::ReadinessRejected);
-        assert_eq!(*events.borrow(), vec!["ready"]);
-
-        events.borrow_mut().clear();
-        let committed = ForwardingTransitionOrchestrator::commit_readiness(
-            s,
-            || s,
-            || {
-                events.borrow_mut().push("ready");
-                true
-            },
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
-        );
-        assert_eq!(
-            committed,
-            ForwardingReadinessCommitResult::Committed {
-                was_bypassing: true
+            ),
+            FailSafeBypassStep::Done {
+                result: ForwardingFailSafeCommitResult::Published,
+                restore_interception: false,
             }
         );
-        assert_eq!(*events.borrow(), vec!["ready", "publish"]);
     }
 
     #[test]
-    fn finish_captive_resolution_republishes_before_waking_or_enters_fail_safe() {
-        let events = RefCell::new(Vec::new());
-        let committed = ForwardingTransitionOrchestrator::finish_captive_resolution(
-            || ForwardingReadinessCommitResult::Committed {
-                was_bypassing: false,
-            },
-            || events.borrow_mut().push("fail-safe"),
-            || events.borrow_mut().push("wake"),
-            || events.borrow_mut().push("profile"),
-        );
+    fn enter_fail_safe_step_short_circuits_resolver_check_unless_bypass_rejected() {
         assert_eq!(
-            committed,
-            ForwardingReadinessCommitResult::Committed {
-                was_bypassing: false
+            ForwardingTransitionOrchestrator::enter_fail_safe_step(
+                ForwardingFailSafeCommitResult::NoLongerNeeded,
+                None
+            ),
+            EnterFailSafeStep::Done {
+                stop_resolver: false,
+                wake_proxy: false,
             }
         );
-        assert_eq!(*events.borrow(), vec!["profile", "wake"]);
-
-        events.borrow_mut().clear();
-        let stale = ForwardingTransitionOrchestrator::finish_captive_resolution(
-            || ForwardingReadinessCommitResult::Stale,
-            || events.borrow_mut().push("fail-safe"),
-            || events.borrow_mut().push("wake"),
-            || events.borrow_mut().push("profile"),
+        assert_eq!(
+            ForwardingTransitionOrchestrator::enter_fail_safe_step(
+                ForwardingFailSafeCommitResult::Published,
+                None
+            ),
+            EnterFailSafeStep::Done {
+                stop_resolver: false,
+                wake_proxy: true,
+            }
         );
-        assert_eq!(stale, ForwardingReadinessCommitResult::Stale);
-        assert_eq!(*events.borrow(), vec!["fail-safe"]);
-    }
-
-    #[test]
-    fn commit_fail_safe_bypass_enforces_decide_publish_reverify_and_rollback() {
-        let events = RefCell::new(Vec::new());
-        let discarded = ForwardingTransitionOrchestrator::commit_fail_safe_bypass(
-            || ForwardingFailSafeAction::Discard,
-            || events.borrow_mut().push("restore"),
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
-            |_| {
-                events.borrow_mut().push("commit");
-                (ForwardingFailSafeCommitResult::Published, false)
-            },
+        assert_eq!(
+            ForwardingTransitionOrchestrator::enter_fail_safe_step(
+                ForwardingFailSafeCommitResult::BypassRejected,
+                None
+            ),
+            EnterFailSafeStep::CheckResolverRunning
         );
-        assert_eq!(discarded, ForwardingFailSafeCommitResult::NoLongerNeeded);
-        assert!(events.borrow().is_empty());
-
-        let closed = ForwardingTransitionOrchestrator::commit_fail_safe_bypass(
-            || ForwardingFailSafeAction::KeepProtectionClosed,
-            || events.borrow_mut().push("restore"),
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
-            |_| (ForwardingFailSafeCommitResult::Published, false),
-        );
-        assert_eq!(closed, ForwardingFailSafeCommitResult::NoLongerNeeded);
-        assert_eq!(*events.borrow(), vec!["restore"]);
-
-        events.borrow_mut().clear();
-        let rolled_back = ForwardingTransitionOrchestrator::commit_fail_safe_bypass(
-            || ForwardingFailSafeAction::ClaimFullBypass,
-            || events.borrow_mut().push("restore"),
-            || {
-                events.borrow_mut().push("publish");
-                true
-            },
-            |published| {
-                assert!(published);
-                events.borrow_mut().push("commit");
-                (ForwardingFailSafeCommitResult::NoLongerNeeded, true)
-            },
-        );
-        assert_eq!(rolled_back, ForwardingFailSafeCommitResult::NoLongerNeeded);
-        assert_eq!(*events.borrow(), vec!["publish", "commit", "restore"]);
-    }
-
-    #[test]
-    fn enter_fail_safe_short_circuits_resolver_check_unless_bypass_rejected() {
-        let events = RefCell::new(Vec::new());
-        let noop = ForwardingTransitionOrchestrator::enter_fail_safe(
-            || {
-                events.borrow_mut().push("commit");
-                ForwardingFailSafeCommitResult::NoLongerNeeded
-            },
-            || {
-                events.borrow_mut().push("running");
-                true
-            },
-            || events.borrow_mut().push("stop"),
-            || events.borrow_mut().push("wake"),
-        );
-        assert_eq!(noop, ForwardingFailSafeCommitResult::NoLongerNeeded);
-        assert_eq!(*events.borrow(), vec!["commit"]);
-
-        events.borrow_mut().clear();
-        let published = ForwardingTransitionOrchestrator::enter_fail_safe(
-            || {
-                events.borrow_mut().push("commit");
-                ForwardingFailSafeCommitResult::Published
-            },
-            || {
-                events.borrow_mut().push("running");
-                true
-            },
-            || events.borrow_mut().push("stop"),
-            || events.borrow_mut().push("wake"),
-        );
-        assert_eq!(published, ForwardingFailSafeCommitResult::Published);
-        assert_eq!(*events.borrow(), vec!["commit", "wake"]);
-
-        events.borrow_mut().clear();
-        let rejected = ForwardingTransitionOrchestrator::enter_fail_safe(
-            || {
-                events.borrow_mut().push("commit");
-                ForwardingFailSafeCommitResult::BypassRejected
-            },
-            || {
-                events.borrow_mut().push("running");
-                true
-            },
-            || events.borrow_mut().push("stop"),
-            || events.borrow_mut().push("wake"),
-        );
-        assert_eq!(rejected, ForwardingFailSafeCommitResult::BypassRejected);
-        assert_eq!(*events.borrow(), vec!["commit", "running", "stop", "wake"]);
-    }
-
-    #[test]
-    fn complete_direct_doh_recovery_covers_all_five_phases() {
-        let events = RefCell::new(Vec::new());
-        let ok = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || {
-                events.borrow_mut().push("current");
-                true
-            },
-            || {
-                events.borrow_mut().push("disable");
-                true
-            },
-            || {
-                events.borrow_mut().push("readiness");
-                true
-            },
-            || {
-                events.borrow_mut().push("commit");
+        assert_eq!(
+            ForwardingTransitionOrchestrator::enter_fail_safe_step(
+                ForwardingFailSafeCommitResult::BypassRejected,
                 Some(true)
-            },
-            |_| events.borrow_mut().push("fail-safe"),
-            || events.borrow_mut().push("profile"),
-        );
-        assert_eq!(
-            ok,
-            DirectDoHRecoveryCompletionResult::Committed {
-                was_bypassing: true
+            ),
+            EnterFailSafeStep::Done {
+                stop_resolver: true,
+                wake_proxy: true,
             }
         );
         assert_eq!(
-            *events.borrow(),
-            vec![
-                "current",
-                "disable",
-                "current",
-                "readiness",
-                "commit",
-                "profile"
-            ]
+            ForwardingTransitionOrchestrator::enter_fail_safe_step(
+                ForwardingFailSafeCommitResult::BypassRejected,
+                Some(false)
+            ),
+            EnterFailSafeStep::Done {
+                stop_resolver: false,
+                wake_proxy: true,
+            }
         );
-
-        let mut fs = None;
-        let stale1 = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || false,
-            || true,
-            || true,
-            || Some(false),
-            |enabled| fs = Some(enabled),
-            || {},
-        );
-        assert_eq!(stale1, DirectDoHRecoveryCompletionResult::Stale);
-        assert_eq!(fs, Some(true));
-
-        fs = None;
-        let dis = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || true,
-            || false,
-            || true,
-            || Some(false),
-            |enabled| fs = Some(enabled),
-            || {},
-        );
-        assert_eq!(dis, DirectDoHRecoveryCompletionResult::DisableRejected);
-        assert_eq!(fs, Some(true));
-
-        fs = None;
-        let mut calls = 0;
-        let stale2 = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || {
-                calls += 1;
-                calls == 1
-            },
-            || true,
-            || true,
-            || Some(false),
-            |enabled| fs = Some(enabled),
-            || {},
-        );
-        assert_eq!(stale2, DirectDoHRecoveryCompletionResult::Stale);
-        assert_eq!(fs, Some(false));
-
-        fs = None;
-        let rej = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || true,
-            || true,
-            || false,
-            || Some(false),
-            |enabled| fs = Some(enabled),
-            || {},
-        );
-        assert_eq!(rej, DirectDoHRecoveryCompletionResult::ReadinessRejected);
-        assert_eq!(fs, Some(false));
-
-        fs = None;
-        let stale3 = ForwardingTransitionOrchestrator::complete_direct_doh_recovery(
-            || true,
-            || true,
-            || true,
-            || None,
-            |enabled| fs = Some(enabled),
-            || {},
-        );
-        assert_eq!(stale3, DirectDoHRecoveryCompletionResult::Stale);
-        assert_eq!(fs, Some(false));
     }
 
     #[test]
-    fn disable_and_publish_publishes_only_when_disable_succeeds() {
-        let mut published = false;
-        assert!(!ForwardingTransitionOrchestrator::disable_and_publish(
-            || false,
-            || {
-                published = true;
-                true
+    fn direct_doh_recovery_step_covers_all_five_phases() {
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::BeforeDisable,
+                Some(false),
+                None
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::EnterFailSafe {
+                    forwarding_enabled: true
+                },
+                result: DirectDoHRecoveryCompletionResult::Stale,
             }
-        ));
-        assert!(!published);
-
-        assert!(!ForwardingTransitionOrchestrator::disable_and_publish(
-            || true,
-            || {
-                published = true;
-                false
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::BeforeDisable,
+                Some(true),
+                None
+            ),
+            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::DisableForwarding)
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterDisable,
+                Some(false),
+                None
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::EnterFailSafe {
+                    forwarding_enabled: true
+                },
+                result: DirectDoHRecoveryCompletionResult::DisableRejected,
             }
-        ));
-        assert!(published);
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterDisable,
+                Some(true),
+                None
+            ),
+            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::CheckCurrentAfterDisable)
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterDisableCurrent,
+                Some(false),
+                None
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::EnterFailSafe {
+                    forwarding_enabled: false
+                },
+                result: DirectDoHRecoveryCompletionResult::Stale,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterDisableCurrent,
+                Some(true),
+                None
+            ),
+            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::PublishReadiness)
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterPublishReadiness,
+                Some(false),
+                None
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::EnterFailSafe {
+                    forwarding_enabled: false
+                },
+                result: DirectDoHRecoveryCompletionResult::ReadinessRejected,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterPublishReadiness,
+                Some(true),
+                None
+            ),
+            DirectDoHRecoveryStep::Next(DirectDoHRecoveryNextStep::CommitDisabledState)
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterCommit,
+                None,
+                None
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::EnterFailSafe {
+                    forwarding_enabled: false
+                },
+                result: DirectDoHRecoveryCompletionResult::Stale,
+            }
+        );
+        assert_eq!(
+            ForwardingTransitionOrchestrator::direct_doh_recovery_step(
+                DirectDoHRecoveryPhase::AfterCommit,
+                None,
+                Some(true)
+            ),
+            DirectDoHRecoveryStep::Done {
+                action: DirectDoHRecoveryAction::RepublishNetworkProfile,
+                result: DirectDoHRecoveryCompletionResult::Committed {
+                    was_bypassing: true
+                },
+            }
+        );
+    }
 
-        assert!(ForwardingTransitionOrchestrator::disable_and_publish(
-            || true,
-            || true
+    #[test]
+    fn disable_and_publish_step_publishes_only_when_disable_succeeds() {
+        assert!(!ForwardingTransitionOrchestrator::disable_and_publish_step(
+            false
+        ));
+        assert!(ForwardingTransitionOrchestrator::disable_and_publish_step(
+            true
         ));
     }
 }

@@ -1888,14 +1888,42 @@ final class LicenseMachineReactivationTests: XCTestCase {
         }
     }
 
-    /// A request that has not finished within its share of the budget fails,
-    /// however slowly the bytes arrive.
-    func testLicenseSessionEndsEveryRequestWithinItsBudget() {
-        let configuration = LicenseManager.makeLicenseSession().configuration
+    /// Production `LicenseManager` without a verifier override uses the Rust
+    /// pinned account public key (`ACCOUNT_PUBLIC_KEY_HEX`) and rejects
+    /// responses signed by any foreign Ed25519 key.
+    func testDefaultProductionVerifierRejectsForeignSignatureEndToEnd() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macdns-default-key-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let licensePath = directory.appendingPathComponent("license.json")
 
-        XCTAssertEqual(configuration.timeoutIntervalForResource, LicenseRequestBudget.perRequest)
-        XCTAssertLessThanOrEqual(
-            configuration.timeoutIntervalForRequest, LicenseRequestBudget.perRequest)
+        let requestCount = LockedCounter()
+        LicenseURLProtocolStub.handler = { request in
+            _ = requestCount.increment()
+            return Self.response(
+                for: request,
+                statusCode: 200,
+                body:
+                    #"{"meta":{"valid":true,"code":"VALID"},"data":{"id":"lic-1","attributes":{"key":"test-fp","expiry":"2099-01-01T00:00:00Z"},"relationships":{"policy":{"data":{"id":"\#(LicenseManager.KeygenConfig.trialPolicyId)"}}}}}"#
+            )
+        }
+
+        let manager = LicenseManager(
+            session: bridgeServer.makeRedirectingURLSession(
+                timeout: LicenseRequestBudget.perRequest
+            ),
+            licensePath: licensePath,
+            fingerprintProvider: { "test-fp" },
+            verifier: nil,
+            retryPolicy: Self.disabledRetryPolicy,
+            trialToken: nil
+        )
+
+        let allowed = await manager.ensureValidLicense()
+        XCTAssertGreaterThanOrEqual(requestCount.currentValue(), 1)
+        XCTAssertFalse(allowed, "Production default pinned key must reject foreign Ed25519 signatures")
+        XCTAssertFalse(manager.cachedServiceAllowed())
     }
 
     /// Once the seat exists the key is validated again for a receipt. A signed
@@ -3476,7 +3504,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let context = try makeContext(initialState: activeTrialState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
 
-        await context.manager.setServicesRunning(true)?.value
+        context.manager.setServicesRunning(true)
         let armed = await context.manager.isValidationScheduled()
         XCTAssertTrue(armed)
 
@@ -3526,7 +3554,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let allowed = await context.manager.ensureValidLicense()
         XCTAssertTrue(allowed, "Validation inside grace must admit service")
         let requestsBeforeTimer = requestCount.currentValue()
-        await context.manager.setServicesRunning(true)?.value
+        context.manager.setServicesRunning(true)
         defer { context.manager.setServicesRunning(false) }
 
         let deadline = Date().addingTimeInterval(20)
@@ -3544,9 +3572,8 @@ final class LicenseMachineReactivationTests: XCTestCase {
         let context = try makeContext(initialState: activeTrialState())
         defer { try? FileManager.default.removeItem(at: context.directory) }
 
-        let arming = context.manager.setServicesRunning(true)
+        context.manager.setServicesRunning(true)
         context.manager.setServicesRunning(false)
-        await arming?.value
 
         let scheduled = await context.manager.isValidationScheduled()
         XCTAssertFalse(scheduled)

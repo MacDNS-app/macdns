@@ -222,21 +222,17 @@ private func licenseEngineRetrySleepCallback(ctx: UInt64, delaySeconds: Double) 
 
 // MARK: - License Manager Configuration Types
 
-/// Configuration passed into the Rust `macdns-license` response verifier.
-/// Verification itself lives exclusively in `rust-resolver/crates/macdns-license`.
+/// Optional test override passed into the Rust `macdns-license` response verifier.
+/// Production uses the pinned account key and expected host owned by `macdns-license`.
 struct LicenseResponseVerifier: Sendable {
-    static let expectedHost = "api.keygen.sh"
-    static let pinnedAccountPublicKeyHex =
-        "c75b0a46d210204b8d34284bebed270a90b2592daf930b530a53e47ccaeec7c1"
-
     let accountId: String
-    let publicKeyHex: String
-    let host: String
+    let publicKeyHex: String?
+    let host: String?
 
     init(
         accountId: String,
-        publicKeyHex: String = LicenseResponseVerifier.pinnedAccountPublicKeyHex,
-        host: String = LicenseResponseVerifier.expectedHost
+        publicKeyHex: String? = nil,
+        host: String? = nil
     ) {
         self.accountId = accountId
         self.publicKeyHex = publicKeyHex
@@ -244,19 +240,19 @@ struct LicenseResponseVerifier: Sendable {
     }
 }
 
-/// Configuration passed into the Rust `macdns-license` retry loop.
-/// Backoff calculation and retry execution live exclusively in `macdns-license`.
+/// Optional test override passed into the Rust `macdns-license` retry loop.
+/// Production retry defaults, backoff math, and execution live exclusively in `macdns-license`.
 struct LicenseRetryPolicy: Sendable {
-    var baseDelay: TimeInterval
-    var multiplier: Double
-    var maxDelay: TimeInterval
+    var baseDelay: TimeInterval?
+    var multiplier: Double?
+    var maxDelay: TimeInterval?
     var maxAttempts: Int?
     private(set) var customSleep: (@Sendable (TimeInterval) async -> Void)?
 
     init(
-        baseDelay: TimeInterval = 30,
-        multiplier: Double = 2,
-        maxDelay: TimeInterval = 15 * 60,
+        baseDelay: TimeInterval? = nil,
+        multiplier: Double? = nil,
+        maxDelay: TimeInterval? = nil,
         maxAttempts: Int? = nil,
         sleep: (@Sendable (TimeInterval) async -> Void)? = nil
     ) {
@@ -337,7 +333,7 @@ final class LicenseManager: Sendable {
             baseURLOverride: nil,
             requestTimeout: LicenseRequestBudget.perRequest,
             validationWaitTimeout: LicenseRequestBudget.operation,
-            verifier: LicenseResponseVerifier(accountId: KeygenConfig.accountId),
+            verifier: nil,
             retryPolicy: LicenseRetryPolicy(),
             wallClock: nil,
             monotonicClock: nil,
@@ -345,20 +341,6 @@ final class LicenseManager: Sendable {
             trialToken: KeygenConfig.trialToken,
             dylib: .shared
         )
-    }
-
-    /// Ephemeral, no-cache session. License traffic must never be served from a
-    /// cache, and every request ends within `LicenseRequestBudget.perRequest`,
-    /// because the XPC handlers reply from these requests.
-    static func makeLicenseSession() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.timeoutIntervalForRequest = LicenseRequestBudget.perRequest
-        configuration.timeoutIntervalForResource = LicenseRequestBudget.perRequest
-        return URLSession(configuration: configuration)
     }
 
     convenience init(
@@ -386,8 +368,7 @@ final class LicenseManager: Sendable {
             baseURLOverride: baseURLOverride,
             requestTimeout: requestTimeout,
             validationWaitTimeout: validationWaitTimeout ?? LicenseRequestBudget.operation,
-            verifier: verifier
-                ?? LicenseResponseVerifier(accountId: KeygenConfig.accountId),
+            verifier: verifier,
             retryPolicy: retryPolicy,
             wallClock: wallClock,
             monotonicClock: monotonicClock,
@@ -402,7 +383,7 @@ final class LicenseManager: Sendable {
         baseURLOverride: String?,
         requestTimeout: TimeInterval,
         validationWaitTimeout: TimeInterval,
-        verifier: LicenseResponseVerifier,
+        verifier: LicenseResponseVerifier?,
         retryPolicy: LicenseRetryPolicy,
         wallClock: (@Sendable () -> Date)?,
         monotonicClock: (@Sendable () -> TimeInterval)?,
@@ -420,28 +401,31 @@ final class LicenseManager: Sendable {
         )
         self.callbackCtx = ctx
 
-        let machineName = Host.current().localizedName ?? "Mac"
-        let username = NSUserName()
-        let hostname = ProcessInfo.processInfo.hostName
-
         var configDict: [String: Any] = [
             "license_path": licensePath.path,
-            "account_id": verifier.accountId,
-            "trial_policy_id": KeygenConfig.trialPolicyId,
-            "product_id": KeygenConfig.productId,
-            "public_key_hex": verifier.publicKeyHex,
-            "expected_host": verifier.host,
             "base_url_override": baseURLOverride ?? NSNull(),
             "request_timeout_secs": requestTimeout,
             "trial_token": trialToken ?? NSNull(),
-            "retry_base_delay_secs": retryPolicy.baseDelay,
-            "retry_multiplier": retryPolicy.multiplier,
-            "retry_max_delay_secs": retryPolicy.maxDelay,
             "validation_wait_timeout_secs": validationWaitTimeout,
-            "machine_name": machineName,
-            "username": username,
-            "hostname": hostname,
         ]
+        if let verifier {
+            configDict["account_id"] = verifier.accountId
+            if let publicKeyHex = verifier.publicKeyHex {
+                configDict["public_key_hex"] = publicKeyHex
+            }
+            if let host = verifier.host {
+                configDict["expected_host"] = host
+            }
+        }
+        if let baseDelay = retryPolicy.baseDelay {
+            configDict["retry_base_delay_secs"] = baseDelay
+        }
+        if let multiplier = retryPolicy.multiplier {
+            configDict["retry_multiplier"] = multiplier
+        }
+        if let maxDelay = retryPolicy.maxDelay {
+            configDict["retry_max_delay_secs"] = maxDelay
+        }
         if let maxAttempts = retryPolicy.maxAttempts {
             configDict["retry_max_attempts"] = maxAttempts
         }
@@ -581,8 +565,7 @@ final class LicenseManager: Sendable {
         return allowed
     }
 
-    @discardableResult
-    nonisolated func setServicesRunning(_ running: Bool) -> Task<Void, Never>? {
+    nonisolated func setServicesRunning(_ running: Bool) {
         let handle = ensureEngineHandle()
         let dylib = self.dylib
         guard handle != 0,
@@ -591,12 +574,11 @@ final class LicenseManager: Sendable {
                 "running": running,
             ])
         else {
-            return nil
+            return
         }
         serviceLifecycleLock.withLock {
             _ = LicenseBindings.engineCommand(handle: handle, cmd: cmdData, dylib: dylib)
         }
-        return running ? Task {} : nil
     }
 
     func isValidationScheduled() async -> Bool {
@@ -663,7 +645,7 @@ final class LicenseManager: Sendable {
             let jsonData = Data(base64Encoded: b64),
             let info = try? JSONCoding.decoder.decode(LicenseInfo.self, from: jsonData)
         else {
-            return LicenseInfo(from: LicenseState(), isServiceAllowed: false)
+            return LicenseInfo.unavailable
         }
         return info
     }

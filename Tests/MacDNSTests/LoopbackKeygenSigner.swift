@@ -32,7 +32,7 @@ struct LoopbackKeygenSigner: Sendable {
 
     func makeVerifier(
         accountId: String = LicenseManager.KeygenConfig.accountId,
-        host: String = LicenseResponseVerifier.expectedHost
+        host: String = LicenseTestOps.expectedHost
     ) -> LicenseResponseVerifier {
         LicenseResponseVerifier(
             accountId: accountId,
@@ -45,7 +45,7 @@ struct LoopbackKeygenSigner: Sendable {
         method: String,
         path: String,
         accountId: String = LicenseManager.KeygenConfig.accountId,
-        host: String = LicenseResponseVerifier.expectedHost,
+        host: String = LicenseTestOps.expectedHost,
         date: Date = Date(),
         body: Data,
         status: Int = 200,
@@ -94,7 +94,7 @@ struct LoopbackKeygenSigner: Sendable {
         path: String =
             "/v1/accounts/\(LicenseManager.KeygenConfig.accountId)/licenses/actions/validate-key",
         accountId: String = LicenseManager.KeygenConfig.accountId,
-        host: String = LicenseResponseVerifier.expectedHost,
+        host: String = LicenseTestOps.expectedHost,
         date: Date = Date(),
         body: Data
     ) -> LicenseValidationReceipt {

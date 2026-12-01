@@ -31,7 +31,8 @@ final class LicenseXPCNonBlockingTests: XCTestCase {
 
     private static func blockingInfo() -> LicenseInfo {
         LicenseInfo(
-            from: LicenseState(licenseId: "license-1", status: .valid),
+            status: .valid,
+            statusDescription: "Licensed",
             isServiceAllowed: true
         )
     }

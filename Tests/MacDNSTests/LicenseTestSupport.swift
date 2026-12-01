@@ -29,7 +29,7 @@ struct LicenseTestResponseSigner: @unchecked Sendable {
     }
 
     func makeVerifier(
-        host: String = LicenseResponseVerifier.expectedHost
+        host: String = LicenseTestOps.expectedHost
     ) -> LicenseResponseVerifier {
         LicenseResponseVerifier(
             accountId: accountId,
@@ -106,7 +106,7 @@ struct LicenseTestResponseSigner: @unchecked Sendable {
         signingKey: Curve25519.Signing.PrivateKey? = nil
     ) -> [String: String] {
         let url = request.url!
-        let host = url.host ?? LicenseResponseVerifier.expectedHost
+        let host = url.host ?? LicenseTestOps.expectedHost
         let target = Self.requestTarget(method: request.httpMethod, url: url) ?? ""
         let digest = Self.digest(of: body)
         let dateHeader = Self.httpDateString(for: date)
@@ -325,6 +325,7 @@ struct LicenseTestStore {
 }
 
 enum LicenseTestOps {
+    static let expectedHost = "api.keygen.sh"
     static let gracePeriodSeconds: TimeInterval = 72 * 60 * 60
     static let serialAbsenceSamples: Int = 3
     static let serialAbsenceSampleInterval: TimeInterval = 1
@@ -403,8 +404,8 @@ enum LicenseTestOps {
         let meta: [String: Any] = [
             "op": "verify_response",
             "account_id": verifier.accountId,
-            "public_key_hex": verifier.publicKeyHex,
-            "expected_host": verifier.host,
+            "public_key_hex": verifier.publicKeyHex ?? "",
+            "expected_host": verifier.host ?? LicenseTestOps.expectedHost,
             "freshness_tolerance_secs": 300.0,
             "method": request.httpMethod ?? NSNull(),
             "url": request.url?.absoluteString ?? NSNull(),
@@ -430,8 +431,8 @@ enum LicenseTestOps {
         let meta: [String: Any] = [
             "op": "verify_stored_receipt",
             "account_id": verifier.accountId,
-            "public_key_hex": verifier.publicKeyHex,
-            "expected_host": verifier.host,
+            "public_key_hex": verifier.publicKeyHex ?? "",
+            "expected_host": verifier.host ?? LicenseTestOps.expectedHost,
             "method": method,
             "url": url.absoluteString,
             "receipt_body_b64": receipt.body.base64EncodedString(),

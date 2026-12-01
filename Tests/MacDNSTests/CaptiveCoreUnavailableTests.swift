@@ -31,7 +31,7 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
             approval: activeApproval,
             now: now
         )
-        XCTAssertEqual(suspected.mode(dylib: unavailable), .scopedForwarding)
+        XCTAssertEqual(suspected.mode(dylib: unavailable), .none)
         XCTAssertNotEqual(suspected.mode(dylib: unavailable), .approvedFullBypass)
 
         let clear = CaptivePortalDecisionPolicy(
@@ -41,6 +41,31 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
             now: now
         )
         XCTAssertEqual(clear.mode(dylib: unavailable), .none)
+
+        XCTAssertEqual(
+            CaptivePortalCompatibilityMode.from(
+                fullBypassActive: true,
+                forwarding: true,
+                dylib: unavailable
+            ),
+            .approvedFullBypass
+        )
+        XCTAssertEqual(
+            CaptivePortalCompatibilityMode.from(
+                fullBypassActive: false,
+                forwarding: true,
+                dylib: unavailable
+            ),
+            .scopedForwarding
+        )
+        XCTAssertEqual(
+            CaptivePortalCompatibilityMode.from(
+                fullBypassActive: false,
+                forwarding: false,
+                dylib: unavailable
+            ),
+            .none
+        )
     }
 
     func testDecisionPolicyContinuationRevokesBypassAndDropsApprovalWhenCoreUnavailable() {
@@ -50,36 +75,18 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
             expiresAt: now.addingTimeInterval(600)
         )
 
-        XCTAssertEqual(
-            CaptivePortalDecisionPolicy.continuation(
-                fullBypassActive: true,
-                networkIdentity: "wifi-cafe",
-                approval: activeApproval,
-                now: now,
-                dylib: unavailable
-            ),
-            .revokeBypass
-        )
-        XCTAssertEqual(
-            CaptivePortalDecisionPolicy.continuation(
-                fullBypassActive: false,
-                networkIdentity: "wifi-cafe",
-                approval: activeApproval,
-                now: now,
-                dylib: unavailable
-            ),
-            .dropApproval
-        )
-        XCTAssertEqual(
-            CaptivePortalDecisionPolicy.continuation(
-                fullBypassActive: false,
-                networkIdentity: "wifi-cafe",
-                approval: nil,
-                now: now,
-                dylib: unavailable
-            ),
-            .none
-        )
+        for (bypass, approval) in [(true, activeApproval), (false, activeApproval), (false, nil)] as [(Bool, CaptivePortalFullBypassApproval?)] {
+            XCTAssertEqual(
+                CaptivePortalDecisionPolicy.continuation(
+                    fullBypassActive: bypass,
+                    networkIdentity: "wifi-cafe",
+                    approval: approval,
+                    now: now,
+                    dylib: unavailable
+                ),
+                .revokeBypass
+            )
+        }
     }
 
     func testApprovalGrantAndAuthorizesFailClosedWhenCoreUnavailable() {
@@ -121,51 +128,6 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
                 )
             )
         }
-    }
-
-    // MARK: - Connectivity policy & confirmation tracker
-
-    func testConnectivityPolicyFailsClosedWhenCoreUnavailable() {
-        XCTAssertEqual(
-            CaptiveConnectivityPolicy.decide(
-                http: .normal,
-                directDoH: .success,
-                networkDNS: .notRun,
-                resolver: .available(warmingUp: false),
-                dylib: unavailable
-            ),
-            .retry
-        )
-        XCTAssertEqual(
-            CaptiveConnectivityPolicy.decide(
-                http: .captive,
-                directDoH: .notRun,
-                networkDNS: .notRun,
-                resolver: .unavailable,
-                dylib: unavailable
-            ),
-            .retry
-        )
-        XCTAssertFalse(
-            CaptiveConnectivityPolicy.needsNetworkDNSProbe(
-                http: .normal,
-                directDoH: .failure,
-                resolver: .available(warmingUp: false),
-                dylib: unavailable
-            )
-        )
-    }
-
-    func testConnectivityTrackerFailsClosedWithoutMutatingConfirmedOutcome() {
-        var tracker = CaptiveConnectivityConfirmationTracker(
-            confirmationsRequired: 1,
-            dylib: unavailable
-        )
-        XCTAssertEqual(tracker.consume(.candidate(.healthy)), .retry)
-        XCTAssertNil(tracker.confirmedOutcome)
-
-        XCTAssertEqual(tracker.consume(.candidate(.captive)), .retry)
-        XCTAssertNil(tracker.confirmedOutcome)
     }
 
     // MARK: - Forwarding transition & compatibility policies
@@ -255,10 +217,7 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
                         dylib: unavailable
                     )
                     XCTAssertNotEqual(action, .keepApprovedBypass)
-                    XCTAssertEqual(
-                        action,
-                        forwarding ? .keepScopedForwarding : .establishScopedForwarding
-                    )
+                    XCTAssertEqual(action, .establishScopedForwarding)
                 }
             }
         }
@@ -299,13 +258,14 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
 
         var enteredFailSafe = false
         var wokeReady = false
-        _ = ForwardingTransitionOrchestrator.finishCaptiveResolution(
+        let finishResult = ForwardingTransitionOrchestrator.finishCaptiveResolution(
             commitReadiness: { .committed(wasBypassing: false) },
             enterFailSafe: { enteredFailSafe = true },
             wakeReady: { wokeReady = true },
             republishNetworkProfile: {},
             dylib: unavailable
         )
+        XCTAssertEqual(finishResult, .readinessRejected)
         XCTAssertTrue(enteredFailSafe)
         XCTAssertFalse(wokeReady)
 
@@ -324,6 +284,51 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
             .noLongerNeeded
         )
         XCTAssertFalse(publishedBypass)
+
+        var restoredOnKeepClosed = false
+        XCTAssertEqual(
+            ForwardingTransitionOrchestrator.commitFailSafeBypass(
+                decide: { .keepProtectionClosed },
+                restoreInterception: { restoredOnKeepClosed = true },
+                publishBypass: { true },
+                commit: { _ in (.published, false) },
+                dylib: unavailable
+            ),
+            .noLongerNeeded
+        )
+        XCTAssertTrue(
+            restoredOnKeepClosed,
+            "keepProtectionClosed must restore interception even when core is unavailable"
+        )
+
+        var stoppedResolver = false
+        var wokeProxy = false
+        _ = ForwardingTransitionOrchestrator.enterFailSafe(
+            commitBypass: { .bypassRejected },
+            resolverIsRunning: { true },
+            stopResolver: { stoppedResolver = true },
+            wakeProxy: { wokeProxy = true },
+            dylib: unavailable
+        )
+        XCTAssertTrue(stoppedResolver)
+        XCTAssertTrue(wokeProxy)
+
+        // When commitFailSafeBypass already restored interception (.noLongerNeeded),
+        // enterFailSafe must NOT stop the resolver or wake proxy bypass.
+        var stoppedOnNoOp = false
+        var wokeOnNoOp = false
+        XCTAssertEqual(
+            ForwardingTransitionOrchestrator.enterFailSafe(
+                commitBypass: { .noLongerNeeded },
+                resolverIsRunning: { true },
+                stopResolver: { stoppedOnNoOp = true },
+                wakeProxy: { wokeOnNoOp = true },
+                dylib: unavailable
+            ),
+            .noLongerNeeded
+        )
+        XCTAssertFalse(stoppedOnNoOp)
+        XCTAssertFalse(wokeOnNoOp)
 
         var recoveryFailSafe: Bool?
         XCTAssertEqual(
@@ -346,44 +351,6 @@ final class CaptiveCoreUnavailableTests: XCTestCase {
                 publishDisabledState: { true },
                 dylib: unavailable
             )
-        )
-    }
-
-    // MARK: - Polling phase & HTTP probe classification
-
-    func testCaptivePollingPhaseFailsClosedWhenCoreUnavailable() {
-        var polling = CaptivePollingPhase(maxAttempts: 5, dylib: unavailable)
-        XCTAssertEqual(
-            polling.confirmCaptive(statusChanged: true, isPolling: false),
-            .remainInHealthCheck
-        )
-        XCTAssertEqual(polling.attempts, 0)
-        XCTAssertFalse(polling.isExhausted)
-
-        XCTAssertFalse(polling.recordAttempt())
-        XCTAssertEqual(polling.attempts, 0)
-        XCTAssertFalse(polling.isExhausted)
-    }
-
-    func testHTTPProbeClassificationFailsClosedWhenCoreUnavailable() {
-        let successBody = Data("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>".utf8)
-        XCTAssertEqual(
-            CaptivePortalDetector.classifyHTTPProbe(
-                transportErrorKind: "none",
-                statusCode: 200,
-                body: successBody,
-                dylib: unavailable
-            ),
-            .error
-        )
-        XCTAssertEqual(
-            CaptivePortalDetector.classifyHTTPProbe(
-                transportErrorKind: "too_many_redirects",
-                statusCode: nil,
-                body: nil,
-                dylib: unavailable
-            ),
-            .error
         )
     }
 }

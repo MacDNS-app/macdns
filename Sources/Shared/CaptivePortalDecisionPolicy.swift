@@ -48,6 +48,7 @@ public enum CaptivePortalCompatibilityMode: String, Codable, Equatable, Sendable
         {
             return mode
         }
+        // Fail closed for presentation: never report active bypass or forwarding as normal.
         return fullBypassActive ? .approvedFullBypass : (forwarding ? .scopedForwarding : .none)
     }
 }
@@ -198,8 +199,8 @@ public struct CaptivePortalDecisionPolicy: Equatable {
         {
             return resolved
         }
-        // Fail closed: never authorize full bypass when the core is unavailable.
-        return portalSuspected ? .scopedForwarding : .none
+        // Fail closed: keep full protection when the core is unavailable.
+        return .none
     }
 
     /// Re-evaluates an authorization against the live bypass state.
@@ -228,10 +229,7 @@ public struct CaptivePortalDecisionPolicy: Equatable {
         {
             return resolved
         }
-        // Fail closed: revoke an active bypass or drop any lingering approval.
-        if fullBypassActive {
-            return .revokeBypass
-        }
-        return approval != nil ? .dropApproval : .none
+        // Fail closed: revoke any active bypass and clear any approval.
+        return .revokeBypass
     }
 }

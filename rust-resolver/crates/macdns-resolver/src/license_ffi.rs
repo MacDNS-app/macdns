@@ -409,16 +409,29 @@ pub unsafe extern "C" fn dns_license_engine_create(
                 as Arc<dyn Fn(f64) + Send + Sync>
         });
 
+        let proxy_resolver: Arc<dyn macdns_license::client::SystemProxyResolver> =
+            Arc::new(crate::macos_proxy::MacosLicenseProxyResolver);
+        #[cfg(target_os = "macos")]
+        let host_metadata_provider: Option<
+            Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
+        > = Some(Arc::new(crate::license_hardware_macos::read_host_metadata));
+        #[cfg(not(target_os = "macos"))]
+        let host_metadata_provider: Option<
+            Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
+        > = None;
+
         // Build within the persistent Tokio runtime context so reqwest / tasks
         // always see the right runtime handle.
         let _guard = license_runtime().enter();
-        let engine = match LicenseManager::from_config(
+        let engine = match LicenseManager::from_config_with_platform_hooks(
             engine_config,
             wall_clock,
             mono_clock,
             fingerprint_provider,
             on_status_change,
             retry_sleep,
+            Some(proxy_resolver),
+            host_metadata_provider,
         ) {
             Ok(engine) => engine,
             Err(error) => {

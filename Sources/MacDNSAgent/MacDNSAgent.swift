@@ -2057,6 +2057,19 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     ) {
         AgentLogger.shared.notice("Network status changed: connected=\(isConnected)")
 
+        // Reject stale callbacks before touching the active detector.
+        let callbackCurrent = lifecycleLock.withLock {
+            acceptsNetworkCallbacks
+                && !isStoppingServices
+                && lifecycleGeneration == callbackLifecycleGeneration
+        }
+        guard callbackCurrent else { return }
+
+        // Invalidate the detector synchronously before claiming the transition
+        // generation so an old-network probe result cannot slip in and cancel
+        // the queued network update.
+        environment.captivePortalDetector.invalidateForNetworkTransition()
+
         // Capture the intent before enqueuing. If stopAllServices() runs before
         // the block executes, the generation changes and the block aborts.
         guard
@@ -2080,7 +2093,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         // finish before a new probe starts or forwarding config goes stale.
         captivePortalQueue.async { [weak self] in
             guard let self = self else { return }
-            self.environment.captivePortalDetector.invalidateForNetworkTransition()
             guard let transition = self.forwardingSnapshot(ifCurrent: intent) else { return }
 
             var sequenceIntent = intent
@@ -2113,6 +2125,18 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         isConnected: Bool,
         callbackLifecycleGeneration: UInt64
     ) {
+        let callbackCurrent = lifecycleLock.withLock {
+            acceptsNetworkCallbacks
+                && !isStoppingServices
+                && lifecycleGeneration == callbackLifecycleGeneration
+        }
+        guard callbackCurrent else { return }
+
+        // Invalidate the detector before capturing the transition intent so an
+        // in-flight callback from the previous network cannot supersede `intent`
+        // before the queued configuration update runs.
+        environment.captivePortalDetector.invalidateForNetworkTransition()
+
         guard
             let intent = lifecycleLock.withLock({ () -> ForwardingTransitionIntent? in
                 guard
@@ -2133,9 +2157,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             guard let self else { return }
             NetworkConfigurationChangeOrchestrator.apply(
                 isCurrent: { self.forwardingIntentIsCurrent(intent) },
-                invalidateDetector: {
-                    self.environment.captivePortalDetector.invalidateForNetworkTransition()
-                },
+                invalidateDetector: {},
                 publishEphemeralRoutes: {
                     self.republishEphemeralRoutes()
                 },
@@ -2808,6 +2830,14 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 )
             })
         else {
+            if lifecycleLock.withLock({ captivePortalBypassEnabled && !isStoppingServices }) {
+                AgentLogger.shared.error(
+                    "Could not capture restoration intent after bypass approval lapsed; retrying"
+                )
+                startCaptiveApprovalExpiryTimer(
+                    firingIn: Self.captiveProtectionRestoreRetryInterval
+                )
+            }
             return
         }
         handleCaptivePortalResolved(intent: resolutionIntent)

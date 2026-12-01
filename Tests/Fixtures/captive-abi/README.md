@@ -2,15 +2,15 @@
 
 These fixtures pin the C-ABI for the captive portal, connectivity, decision, and forwarding-transition policies in Wave 2 (Slice 2.0). They are the contract between today's Swift implementation, the Rust port, and the Swift facade that will call the port.
 
-| File | Ops | Swift baseline |
+| File | Ops | Rust owner |
 | --- | --- | --- |
-| `captive-connectivity-decide.json` | `connectivity_decide`, `connectivity_needs_network_dns_probe`, `connectivity_tracker_sequence` | `CaptiveConnectivityPolicy`, `CaptiveConnectivityConfirmationTracker` |
-| `captive-polling-phase.json` | `polling_phase_sequence` | `CaptivePollingPhase` |
-| `captive-decision-policy.json` | `compatibility_mode_from_flags`, `approval_grant`, `approval_authorizes`, `decision_policy_mode`, `decision_policy_continuation`, `approval_activation_applies_immediately`, `approval_activation_needs_constrained_forwarding` | `CaptivePortalCompatibilityMode`, `CaptivePortalFullBypassApproval`, `CaptivePortalDecisionPolicy`, `CaptiveApprovalActivationPolicy` |
-| `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `CompatibilityTransitionPolicy`, `ForwardingTransitionPolicy`, `ForwardingFailSafeAuthorizationPolicy` |
-| `captive-http-probe-parse.json` | `http_probe_classify` | `CaptivePortalDetector.probeHTTP` |
+| `captive-connectivity-decide.json` | `connectivity_decide`, `connectivity_needs_network_dns_probe`, `connectivity_tracker_sequence` | `macdns_captive::connectivity` |
+| `captive-polling-phase.json` | `polling_phase_sequence` | `macdns_captive::polling` |
+| `captive-decision-policy.json` | `compatibility_mode_from_flags`, `approval_grant`, `approval_authorizes`, `decision_policy_mode`, `decision_policy_continuation`, `approval_activation_applies_immediately`, `approval_activation_needs_constrained_forwarding` | `macdns_captive::decision` (Swift facade: `CaptivePortalDecisionPolicy`) |
+| `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `macdns_captive::forwarding` (Swift facade: `ForwardingTransitionPolicy`) |
+| `captive-http-probe-parse.json` | `http_probe_classify` | `macdns_captive::http_parse` |
 
-`CaptiveABICharacterizationTests` runs every fixture against the Swift code (Gate 2A). The Rust port runs the same files in `cargo test`.
+The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`tests/captive_fixtures.rs`). `CaptiveABICharacterizationTests` verifies the live Swift facades (`captive-decision-policy.json` and `captive-forwarding-transition.json`).
 
 ## Envelope
 

@@ -67,18 +67,6 @@ public struct LicenseState: Codable, Sendable {
         self.machineReactivationPending = machineReactivationPending
         self.validationReceipt = validationReceipt
     }
-
-    public var trialDaysRemaining: Int? {
-        guard status == .trial, let expires = expiresAt else { return nil }
-        let remaining = Calendar.current.dateComponents([.day], from: Date(), to: expires).day ?? 0
-        return max(0, remaining)
-    }
-
-    public var trialHoursRemaining: Int? {
-        guard status == .trial, let expires = expiresAt else { return nil }
-        let remaining = Calendar.current.dateComponents([.hour], from: Date(), to: expires).hour ?? 0
-        return max(0, remaining)
-    }
 }
 
 // MARK: - License Info (XPC Transfer)
@@ -95,60 +83,36 @@ public struct LicenseInfo: Codable, Sendable {
     /// as an unreadable license file or a clock behind server time.
     public let blockReason: String?
 
-    public init(from state: LicenseState, isServiceAllowed: Bool, blockReason: String? = nil) {
-        self.status = state.status
-        self.expiresAt = state.expiresAt
-        self.trialDaysRemaining = state.trialDaysRemaining
-        self.trialHoursRemaining = state.trialHoursRemaining
-        self.licenseKey = state.licenseKey
+    /// Fail-closed snapshot returned when the Rust licensing core is unavailable.
+    public static let unavailable = LicenseInfo(
+        status: .unknown,
+        statusDescription: "Checking license...",
+        expiresAt: nil,
+        trialDaysRemaining: nil,
+        trialHoursRemaining: nil,
+        licenseKey: nil,
+        isServiceAllowed: false,
+        blockReason: nil
+    )
+
+    public init(
+        status: LicenseStatus,
+        statusDescription: String,
+        expiresAt: Date? = nil,
+        trialDaysRemaining: Int? = nil,
+        trialHoursRemaining: Int? = nil,
+        licenseKey: String? = nil,
+        isServiceAllowed: Bool,
+        blockReason: String? = nil
+    ) {
+        self.status = status
+        self.statusDescription = statusDescription
+        self.expiresAt = expiresAt
+        self.trialDaysRemaining = trialDaysRemaining
+        self.trialHoursRemaining = trialHoursRemaining
+        self.licenseKey = licenseKey
         self.isServiceAllowed = isServiceAllowed
         self.blockReason = blockReason
-
-        switch state.status {
-        case .trial:
-            if let days = state.trialDaysRemaining {
-                if days == 0 {
-                    if let hours = state.trialHoursRemaining {
-                        self.statusDescription = hours == 1 ? "Trial: 1 hour left" : "Trial: \(hours) hours left"
-                    } else {
-                        self.statusDescription = "Trial: expiring soon"
-                    }
-                } else {
-                    self.statusDescription = days == 1 ? "Trial: 1 day left" : "Trial: \(days) days left"
-                }
-            } else {
-                self.statusDescription = "Trial active"
-            }
-        case .trialExpired:
-            self.statusDescription = "Trial expired"
-        case .valid:
-            if let expires = state.expiresAt {
-                let now = Date()
-                if now >= expires {
-                    self.statusDescription = "License expired"
-                } else {
-                    let remaining = expires.timeIntervalSince(now)
-                    let days = Int(remaining / (24 * 60 * 60))
-                    let hours = Int(remaining / (60 * 60))
-
-                    if days > 0 {
-                        self.statusDescription = days == 1 ? "Licensed: 1 day left" : "Licensed: \(days) days left"
-                    } else if hours > 0 {
-                        self.statusDescription = hours == 1 ? "Licensed: 1 hour left" : "Licensed: \(hours) hours left"
-                    } else {
-                        self.statusDescription = "Licensed: expiring soon"
-                    }
-                }
-            } else {
-                self.statusDescription = "Licensed"
-            }
-        case .expired:
-            self.statusDescription = "License expired"
-        case .invalid:
-            self.statusDescription = "Invalid license"
-        case .unknown:
-            self.statusDescription = "Checking license..."
-        }
     }
 }
 

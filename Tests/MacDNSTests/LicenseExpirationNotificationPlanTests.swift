@@ -93,12 +93,10 @@ final class LicenseExpirationNotificationPlanTests: XCTestCase {
         expiresAt: Date?
     ) -> LicenseInfo {
         LicenseInfo(
-            from: LicenseState(
-                licenseKey: status == .valid ? "paid-key" : nil,
-                licenseId: "license-1",
-                status: status,
-                expiresAt: expiresAt
-            ),
+            status: status,
+            statusDescription: status.rawValue,
+            expiresAt: expiresAt,
+            licenseKey: status == .valid ? "paid-key" : nil,
             isServiceAllowed: true
         )
     }

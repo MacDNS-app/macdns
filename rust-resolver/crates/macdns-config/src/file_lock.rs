@@ -171,7 +171,20 @@ enum Wait<'a> {
 
 /// Blocks until this thread holds the lock for `state_path`.
 pub fn acquire(state_path: &Path) -> Result<StateLockGuard, LockError> {
-    acquire_with(state_path, Wait::Blocking).map_err(|error| match error {
+    acquire_with(state_path, Wait::Blocking, true).map_err(|error| match error {
+        CancelableLockError::Lock(error) => error,
+        CancelableLockError::Cancelled => unreachable!("a blocking wait is never cancelled"),
+    })
+}
+
+/// Blocks until this thread holds the sibling `.lock` file for `state_path`,
+/// even when `state_path` itself is a directory.
+///
+/// Auxiliary files that share `license.json.lock` (such as the fail-closed
+/// latch, trusted-time mark, and admission journal) must remain durable when
+/// `license.json` itself has been replaced by a directory.
+pub fn acquire_sibling_lock(state_path: &Path) -> Result<StateLockGuard, LockError> {
+    acquire_with(state_path, Wait::Blocking, false).map_err(|error| match error {
         CancelableLockError::Lock(error) => error,
         CancelableLockError::Cancelled => unreachable!("a blocking wait is never cancelled"),
     })
@@ -193,13 +206,17 @@ pub fn acquire_cancelable(
     cancelled: &dyn Fn() -> bool,
     poll: Duration,
 ) -> Result<StateLockGuard, CancelableLockError> {
-    acquire_with(state_path, Wait::Cancelable { cancelled, poll })
+    acquire_with(state_path, Wait::Cancelable { cancelled, poll }, true)
 }
 
-fn acquire_with(state_path: &Path, wait: Wait<'_>) -> Result<StateLockGuard, CancelableLockError> {
+fn acquire_with(
+    state_path: &Path,
+    wait: Wait<'_>,
+    reject_dir_target: bool,
+) -> Result<StateLockGuard, CancelableLockError> {
     let refused = CancelableLockError::Lock;
     let lock_path = lock_path_for(state_path).map_err(refused)?;
-    if std::fs::metadata(state_path).is_ok_and(|m| m.is_dir()) {
+    if reject_dir_target && std::fs::metadata(state_path).is_ok_and(|m| m.is_dir()) {
         return Err(refused(LockError::new(
             LockErrorKind::IsDirectory,
             format!("state path {} is a directory", state_path.display()),

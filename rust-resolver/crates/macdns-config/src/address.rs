@@ -105,5 +105,25 @@ pub fn server_addresses(global_servers: Option<&[String]>, option6: Option<&[u8]
     servers
 }
 
+/// Returns `true` when `url` targets a loopback host (`127.0.0.1`, `::1`,
+/// `localhost`, or `*.localhost`).
+pub fn is_loopback_url(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(after_open) = hostport.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    let trimmed = host.trim_end_matches('.');
+    trimmed == "127.0.0.1"
+        || trimmed == "::1"
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+}
+
 #[cfg(test)]
 mod tests;

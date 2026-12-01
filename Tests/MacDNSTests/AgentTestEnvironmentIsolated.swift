@@ -47,11 +47,12 @@ final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Send
 
     func getLicenseInfo() async -> LicenseInfo {
         let serviceAllowed = cachedServiceAllowed()
-        let state = LicenseState(
+        return LicenseInfo(
+            status: serviceAllowed ? .valid : .expired,
+            statusDescription: serviceAllowed ? "Licensed" : "License expired",
             licenseKey: "TEST-LICENSE",
-            status: serviceAllowed ? .valid : .expired
+            isServiceAllowed: serviceAllowed
         )
-        return LicenseInfo(from: state, isServiceAllowed: serviceAllowed)
     }
 
     func activateLicense(key _: String) async -> LicenseActivationResult {

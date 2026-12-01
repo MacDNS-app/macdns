@@ -34,7 +34,12 @@ final class FirstRunTrialStepTests: XCTestCase {
 
     private func info(_ status: LicenseStatus, allowed: Bool, expiresAt: Date? = nil) -> LicenseInfo {
         LicenseInfo(
-            from: LicenseState(status: status, expiresAt: expiresAt), isServiceAllowed: allowed, blockReason: nil)
+            status: status,
+            statusDescription: status.rawValue,
+            expiresAt: expiresAt,
+            isServiceAllowed: allowed,
+            blockReason: nil
+        )
     }
 
     private func makeStep(

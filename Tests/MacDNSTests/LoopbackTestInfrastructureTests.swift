@@ -113,7 +113,7 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
                     method: request.method,
                     path: request.path,
                     accountId: accountId,
-                    host: request.headers["host"] ?? LicenseResponseVerifier.expectedHost,
+                    host: request.headers["host"] ?? LicenseTestOps.expectedHost,
                     date: now,
                     body: body,
                     status: 200
@@ -130,7 +130,7 @@ final class LoopbackTestInfrastructureTests: XCTestCase {
                 method: request.method,
                 path: request.path,
                 accountId: accountId,
-                host: request.headers["host"] ?? LicenseResponseVerifier.expectedHost,
+                host: request.headers["host"] ?? LicenseTestOps.expectedHost,
                 date: now,
                 body: body,
                 status: 200

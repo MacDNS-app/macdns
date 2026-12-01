@@ -41,10 +41,7 @@ enum LicenseInfoLoadFailurePolicy {
     }
 
     static func failClosedInfo() -> LicenseInfo {
-        LicenseInfo(
-            from: LicenseState(status: .unknown),
-            isServiceAllowed: false
-        )
+        .unavailable
     }
 }
 

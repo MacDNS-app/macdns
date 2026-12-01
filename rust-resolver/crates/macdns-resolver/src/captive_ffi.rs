@@ -147,7 +147,12 @@ struct ResolverCaptiveRuntime {
 
 impl ResolverCaptiveRuntime {
     fn new(http_probe_timeout: Duration) -> Self {
-        let http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
+        let proxy_resolver: Arc<dyn macdns_captive::http_probe::SystemProxyResolver> =
+            Arc::new(crate::macos_proxy::MacosCaptiveProxyResolver);
+        let http_client = match ReqwestHttpProbeClient::with_proxy_resolver(
+            http_probe_timeout,
+            Some(proxy_resolver),
+        ) {
             Ok(client) => Some(client),
             Err(error) => {
                 log::error!("captive HTTP probe client init failed: {}", error);

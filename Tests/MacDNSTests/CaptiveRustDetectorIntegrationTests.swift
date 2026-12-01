@@ -672,4 +672,85 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
             "CompatibilityRequired must not release NetworkReadySignal"
         )
     }
+
+    func testInvalidationSerializesWithMainQueueEventDeliveryAndDropsStaleHealthyOutcome() throws {
+        let detector = CaptivePortalDetector.shared
+        defer {
+            detector.delegate = nil
+            detector.invalidateForNetworkTransition()
+        }
+
+        detector.invalidateForNetworkTransition()
+        let oldEpoch = detector.currentDispatchEpoch()
+        let oldProbeGen = CaptiveBindings.currentProbeGeneration()
+
+        let delegate = RecordingCaptiveDetectorDelegate()
+        detector.delegate = delegate
+
+        // Network invalidation completes before the queued main-thread event runs.
+        detector.invalidateForNetworkTransition()
+        detector.handleRustEvent(
+            eventKind: 1,
+            oldCode: -1,
+            newCode: 0,  // .healthy
+            probeGen: oldProbeGen,
+            lifecycleGen: 42,
+            diagnostics: 0,
+            capturedEpoch: oldEpoch
+        )
+        XCTAssertTrue(
+            delegate.confirmedEvents.isEmpty,
+            "Stale .healthy event queued before invalidation must be dropped"
+        )
+
+        // While a valid event is being accepted by the delegate, a concurrent
+        // invalidation on another thread must wait until delegate delivery completes.
+        let currentEpoch = detector.currentDispatchEpoch()
+        let currentProbeGen = CaptiveBindings.currentProbeGeneration()
+        let enteredDelegate = DispatchSemaphore(value: 0)
+        let watcherReady = DispatchSemaphore(value: 0)
+        let allowDelegateExit = DispatchSemaphore(value: 0)
+        let invalidationCompleted = AtomicIntBox(0)
+
+        delegate.onConfirmed = { _ in
+            enteredDelegate.signal()
+            watcherReady.signal()
+            _ = allowDelegateExit.wait(timeout: .now() + 2.0)
+        }
+
+        let bgDone = expectation(description: "invalidation finishes after delegate returns")
+        let watcherDone = expectation(description: "watcher observes invalidation blocked while delegate runs")
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = enteredDelegate.wait(timeout: .now() + 2.0)
+            detector.invalidateForNetworkTransition()
+            _ = invalidationCompleted.increment()
+            bgDone.fulfill()
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = watcherReady.wait(timeout: .now() + 2.0)
+            Thread.sleep(forTimeInterval: 0.05)
+            XCTAssertEqual(
+                invalidationCompleted.get(),
+                0,
+                "invalidateForNetworkTransition must serialize with handleRustEvent delegate delivery"
+            )
+            allowDelegateExit.signal()
+            watcherDone.fulfill()
+        }
+
+        detector.handleRustEvent(
+            eventKind: 1,
+            oldCode: -1,
+            newCode: 0,
+            probeGen: currentProbeGen,
+            lifecycleGen: 43,
+            diagnostics: 0,
+            capturedEpoch: currentEpoch
+        )
+
+        wait(for: [bgDone, watcherDone], timeout: 3.0)
+        XCTAssertEqual(delegate.confirmedEvents.count, 1)
+        XCTAssertEqual(delegate.confirmedEvents.first?.newOutcome, .healthy)
+    }
 }

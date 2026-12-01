@@ -47,7 +47,7 @@ final class LicenseCoreUnavailableTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let manager = LicenseManager(
-            session: LicenseManager.makeLicenseSession(),
+            session: URLSession(configuration: .ephemeral),
             licensePath: dir.appendingPathComponent("license.json"),
             fingerprintProvider: { "test-fp" },
             dylib: unavailable
@@ -79,9 +79,13 @@ final class LicenseCoreUnavailableTests: XCTestCase {
 
     // MARK: - Swift Codable wire compatibility
 
-    func testLicenseInfoDecodesWithoutABlockReasonAndPreservesBlockReason() throws {
+    func testLicenseInfoDecodesWithoutABlockReason() throws {
         let legacy = try JSONCoding.encoder.encode(
-            LicenseInfo(from: LicenseState(status: .trial), isServiceAllowed: true)
+            LicenseInfo(
+                status: .trial,
+                statusDescription: "Trial active",
+                isServiceAllowed: true
+            )
         )
         var object = try XCTUnwrap(
             JSONSerialization.jsonObject(with: legacy) as? [String: Any]
@@ -90,9 +94,12 @@ final class LicenseCoreUnavailableTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: object)
         let legacyDecoded = try JSONCoding.decoder.decode(LicenseInfo.self, from: data)
         XCTAssertNil(legacyDecoded.blockReason)
+    }
 
+    func testLicenseInfoCarriesTheBlockReason() throws {
         let withReason = LicenseInfo(
-            from: LicenseState(status: .valid),
+            status: .valid,
+            statusDescription: "Licensed",
             isServiceAllowed: false,
             blockReason: "reason"
         )

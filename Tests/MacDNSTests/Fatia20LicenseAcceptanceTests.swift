@@ -947,7 +947,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
             "Periodic validation must not arm while services are stopped"
         )
 
-        await manager.setServicesRunning(true)?.value
+        manager.setServicesRunning(true)
         let scheduledWhileRunning = await manager.isValidationScheduled()
         XCTAssertTrue(scheduledWhileRunning)
 
@@ -956,15 +956,9 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
         XCTAssertFalse(scheduledAfterStop)
 
         // Rapid toggling ending with false must leave no validation timer scheduled.
-        var armTasks: [Task<Void, Never>] = []
         for _ in 0..<20 {
-            if let task = manager.setServicesRunning(true) {
-                armTasks.append(task)
-            }
+            manager.setServicesRunning(true)
             manager.setServicesRunning(false)
-        }
-        for task in armTasks {
-            await task.value
         }
 
         let scheduledAfterRapidToggle = await manager.isValidationScheduled()

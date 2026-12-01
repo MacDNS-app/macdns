@@ -4,13 +4,6 @@
 import Foundation
 import Shared
 
-// MARK: - Configuration
-
-struct CaptivePortalConfig {
-    let confirmationsRequired = 2
-    let maxCaptivePollingAttempts = 30
-}
-
 // MARK: - Types
 
 enum CaptivePortalStatus: String, Equatable, CustomStringConvertible {
@@ -33,102 +26,6 @@ enum CaptivePortalRecheckTrigger: String, Equatable {
         case .wake: return 1
         case .networkConfiguration: return 2
         }
-    }
-}
-
-/// Attempt budget for the intensive captive-polling phase.
-///
-/// Re-confirming `.captive` while already polling must reschedule without
-/// resetting the budget, otherwise a stable portal never reaches the timeout
-/// and polls forever. Once the budget is exhausted the detector stays in
-/// health check until a real status change or an explicit recheck.
-struct CaptivePollingPhase: Equatable {
-    enum Decision: Equatable {
-        case enterIntensivePolling
-        case continueIntensivePolling
-        case remainInHealthCheck
-    }
-
-    let maxAttempts: Int
-    private let dylib: CoreDylib
-    private(set) var attempts = 0
-    private(set) var isExhausted = false
-
-    init(maxAttempts: Int, dylib: CoreDylib = .shared) {
-        self.maxAttempts = maxAttempts
-        self.dylib = dylib
-    }
-
-    static func == (lhs: CaptivePollingPhase, rhs: CaptivePollingPhase) -> Bool {
-        lhs.maxAttempts == rhs.maxAttempts
-            && lhs.attempts == rhs.attempts
-            && lhs.isExhausted == rhs.isExhausted
-    }
-
-    /// Decides how a confirmed `.captive` status is handled.
-    mutating func confirmCaptive(statusChanged: Bool, isPolling: Bool) -> Decision {
-        let op = "polling_confirm_captive_step"
-        let meta: [String: Any] = [
-            "op": op,
-            "max_attempts": maxAttempts,
-            "attempts": attempts,
-            "is_exhausted": isExhausted,
-            "status_changed": statusChanged,
-            "is_polling": isPolling,
-        ]
-        guard
-            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
-            case .success(let rawDecision) = CaptiveOp.string(data, "decision", op: op),
-            case .success(let nextAttempts) = CaptiveOp.integer(data, "attempts", op: op),
-            case .success(let nextExhausted) = CaptiveOp.boolean(data, "is_exhausted", op: op)
-        else {
-            return .remainInHealthCheck
-        }
-
-        let decision: Decision
-        switch rawDecision {
-        case "enter_intensive_polling":
-            decision = .enterIntensivePolling
-        case "continue_intensive_polling":
-            decision = .continueIntensivePolling
-        case "remain_in_health_check":
-            decision = .remainInHealthCheck
-        default:
-            return .remainInHealthCheck
-        }
-
-        attempts = nextAttempts
-        isExhausted = nextExhausted
-        return decision
-    }
-
-    /// Records one intensive-polling tick. Returns `false` once the budget is
-    /// exhausted and the caller must fall back to health check.
-    mutating func recordAttempt() -> Bool {
-        let op = "polling_record_attempt_step"
-        let meta: [String: Any] = [
-            "op": op,
-            "max_attempts": maxAttempts,
-            "attempts": attempts,
-            "is_exhausted": isExhausted,
-        ]
-        guard
-            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
-            case .success(let allowed) = CaptiveOp.boolean(data, "allowed", op: op),
-            case .success(let nextAttempts) = CaptiveOp.integer(data, "attempts", op: op),
-            case .success(let nextExhausted) = CaptiveOp.boolean(data, "is_exhausted", op: op)
-        else {
-            return false
-        }
-
-        attempts = nextAttempts
-        isExhausted = nextExhausted
-        return allowed
-    }
-
-    mutating func reset() {
-        attempts = 0
-        isExhausted = false
     }
 }
 
@@ -181,10 +78,10 @@ class CaptivePortalDetector {
     private let dhcpServersProviderLock = NSLock()
     private var dhcpServersProvider: (() -> [String])?
 
-    /// Incremented on every invalidation or recheck so main-queue callbacks
-    /// already queued before a transition are dropped instead of publishing
-    /// stale outcomes.
-    private let dispatchEpochLock = NSLock()
+    /// Serializes network invalidations, rechecks, and main-queue event delivery
+    /// so a stale outcome from the previous network can never race past
+    /// `invalidateForNetworkTransition()` into the delegate.
+    private let eventDeliveryLock = NSLock()
     private var dispatchEpoch: UInt64 = 0
     private var callbacksInstalled = false
 
@@ -203,29 +100,27 @@ class CaptivePortalDetector {
     }
 
     private func ensureCallbacksRegistered() {
-        let alreadyInstalled = dispatchEpochLock.withLock { callbacksInstalled }
+        let alreadyInstalled = eventDeliveryLock.withLock { callbacksInstalled }
         guard !alreadyInstalled else { return }
         let eventOK = CaptiveBindings.setEventCallback(captiveDetectorEventCallback)
         let dhcpOK = CaptiveBindings.setDHCPRefreshCallback(captiveDetectorDhcpRefreshCallback)
         if eventOK && dhcpOK {
-            dispatchEpochLock.withLock { callbacksInstalled = true }
+            eventDeliveryLock.withLock { callbacksInstalled = true }
         }
     }
 
-    fileprivate func currentDispatchEpoch() -> UInt64 {
-        dispatchEpochLock.withLock { dispatchEpoch }
-    }
-
-    private func advanceDispatchEpoch() {
-        dispatchEpochLock.withLock { dispatchEpoch &+= 1 }
+    func currentDispatchEpoch() -> UInt64 {
+        eventDeliveryLock.withLock { dispatchEpoch }
     }
 
     // MARK: - Public API
 
     func invalidateForNetworkTransition() {
-        advanceDispatchEpoch()
-        _ = CaptiveBindings.invalidateNetwork()
-        advanceDispatchEpoch()
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.invalidateNetwork()
+            dispatchEpoch &+= 1
+        }
     }
 
     func getCurrentStatus() -> CaptivePortalStatus {
@@ -242,12 +137,14 @@ class CaptivePortalDetector {
         callbackLifecycleGeneration: UInt64
     ) {
         ensureCallbacksRegistered()
-        advanceDispatchEpoch()
         refreshDHCPServersForProbe()
-        _ = CaptiveBindings.forceRecheck(
-            trigger: trigger.ffiCode,
-            lifecycleGeneration: callbackLifecycleGeneration
-        )
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.forceRecheck(
+                trigger: trigger.ffiCode,
+                lifecycleGeneration: callbackLifecycleGeneration
+            )
+        }
     }
 
     func scheduleRetryAfterResolverPreparationFailure(
@@ -256,42 +153,19 @@ class CaptivePortalDetector {
         maxFailures: Int
     ) {
         ensureCallbacksRegistered()
-        advanceDispatchEpoch()
-        _ = CaptiveBindings.schedulePrepRetry(
-            lifecycleGeneration: callbackLifecycleGeneration,
-            failureCount: Int32(clamping: failureCount),
-            maxFailures: Int32(clamping: maxFailures)
-        )
-    }
-
-    // MARK: - HTTP Probe Classification
-
-    static func classifyHTTPProbe(
-        transportErrorKind: String,
-        statusCode: Int?,
-        body: Data?,
-        dylib: CoreDylib = .shared
-    ) -> CaptiveHTTPProbeEvidence {
-        let op = "http_probe_classify"
-        let meta: [String: Any] = [
-            "op": op,
-            "transport_error_kind": transportErrorKind,
-            "status_code": statusCode ?? NSNull(),
-            "body_b64": body?.base64EncodedString() ?? NSNull(),
-        ]
-        guard
-            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
-            case .success(let raw) = CaptiveOp.string(data, "evidence", op: op),
-            let evidence = CaptiveHTTPProbeEvidence(rawValue: raw)
-        else {
-            return .error
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.schedulePrepRetry(
+                lifecycleGeneration: callbackLifecycleGeneration,
+                failureCount: Int32(clamping: failureCount),
+                maxFailures: Int32(clamping: maxFailures)
+            )
         }
-        return evidence
     }
 
     // MARK: - Event Dispatch
 
-    fileprivate func handleRustEvent(
+    func handleRustEvent(
         eventKind: Int32,
         oldCode: Int32,
         newCode: Int32,
@@ -300,41 +174,43 @@ class CaptivePortalDetector {
         diagnostics: UInt64,
         capturedEpoch: UInt64
     ) {
-        guard
-            currentDispatchEpoch() == capturedEpoch,
-            CaptiveBindings.currentProbeGeneration() == probeGen
-        else { return }
-        switch eventKind {
-        case 1:
-            guard let newOutcome = Self.decodeOutcome(newCode) else { return }
-            let oldOutcome = Self.decodeOutcome(oldCode)
-            let http = Self.decodeHTTP(diagnostics & 0x0F)
-            let directDoH = Self.decodeDirectDoH((diagnostics >> 4) & 0x0F)
-            let networkDNS = Self.decodeNetworkDNS((diagnostics >> 8) & 0x0F)
-            let warmingUp = ((diagnostics >> 12) & 0x01) != 0
-            let trigger = Self.decodeTrigger((diagnostics >> 13) & 0x0F)
-            let announcingPolling = ((diagnostics >> 17) & 0x01) != 0
-            let pollingIntervalSecs = Int((diagnostics >> 24) & 0xFFFF)
+        eventDeliveryLock.withLock {
+            guard
+                dispatchEpoch == capturedEpoch,
+                CaptiveBindings.currentProbeGeneration() == probeGen
+            else { return }
+            switch eventKind {
+            case 1:
+                guard let newOutcome = Self.decodeOutcome(newCode) else { return }
+                let oldOutcome = Self.decodeOutcome(oldCode)
+                let http = Self.decodeHTTP(diagnostics & 0x0F)
+                let directDoH = Self.decodeDirectDoH((diagnostics >> 4) & 0x0F)
+                let networkDNS = Self.decodeNetworkDNS((diagnostics >> 8) & 0x0F)
+                let warmingUp = ((diagnostics >> 12) & 0x01) != 0
+                let trigger = Self.decodeTrigger((diagnostics >> 13) & 0x0F)
+                let announcingPolling = ((diagnostics >> 17) & 0x01) != 0
+                let pollingIntervalSecs = Int((diagnostics >> 24) & 0xFFFF)
 
-            AgentLogger.shared.notice(
-                "Captive connectivity transition http=\(http.rawValue) direct-doh=\(directDoH.rawValue) network-dns=\(networkDNS.rawValue) warming=\(warmingUp) old=\(oldOutcome?.description ?? "unknown") new=\(newOutcome.description) status=\(newOutcome.status.rawValue) trigger=\(trigger.rawValue) generation=\(probeGen)"
-            )
-            if announcingPolling {
-                AgentLogger.shared.notice("Captive portal detected, polling every \(pollingIntervalSecs)s")
+                AgentLogger.shared.notice(
+                    "Captive connectivity transition http=\(http.rawValue) direct-doh=\(directDoH.rawValue) network-dns=\(networkDNS.rawValue) warming=\(warmingUp) old=\(oldOutcome?.description ?? "unknown") new=\(newOutcome.description) status=\(newOutcome.status.rawValue) trigger=\(trigger.rawValue) generation=\(probeGen)"
+                )
+                if announcingPolling {
+                    AgentLogger.shared.notice("Captive portal detected, polling every \(pollingIntervalSecs)s")
+                }
+
+                delegate?.captiveConnectivityOutcomeConfirmed(
+                    from: oldOutcome,
+                    to: newOutcome,
+                    callbackLifecycleGeneration: lifecycleGen
+                )
+            case 2:
+                delegate?.captivePortalResolverPreparationRequested(
+                    probeGeneration: probeGen,
+                    callbackLifecycleGeneration: lifecycleGen
+                )
+            default:
+                break
             }
-
-            delegate?.captiveConnectivityOutcomeConfirmed(
-                from: oldOutcome,
-                to: newOutcome,
-                callbackLifecycleGeneration: lifecycleGen
-            )
-        case 2:
-            delegate?.captivePortalResolverPreparationRequested(
-                probeGeneration: probeGen,
-                callbackLifecycleGeneration: lifecycleGen
-            )
-        default:
-            break
         }
     }
 

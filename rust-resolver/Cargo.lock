@@ -1153,6 +1153,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "log",
+ "macdns-config",
  "reqwest",
  "serde_json",
  "tokio",

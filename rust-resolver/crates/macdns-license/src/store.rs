@@ -132,7 +132,7 @@ impl LicenseStateFileStore {
         target: &Path,
         label: &str,
     ) -> RawValidatedLoadResult {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => return RawValidatedLoadResult::IoFailure(err.to_string()),
         };
@@ -158,7 +158,7 @@ impl LicenseStateFileStore {
             log::error!("Failed to decode {log_context} for save: {err}");
             return false;
         }
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to save {log_context}: {err}");
@@ -203,7 +203,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn load_fail_closed_state(&self) -> FailClosedStateLoadResult {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => return FailClosedStateLoadResult::IoFailure(err.to_string()),
         };
@@ -219,7 +219,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn save_fail_closed_state(&self, state: &LicenseFailClosedState) -> bool {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to save license fail-closed state: {err}");
@@ -241,7 +241,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn clear_fail_closed_state(&self) -> bool {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to clear license fail-closed state: {err}");
@@ -259,7 +259,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn load_admission_journal(&self) -> AdmissionJournalLoadResult {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => return AdmissionJournalLoadResult::IoFailure(err.to_string()),
         };
@@ -275,7 +275,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn save_admission_journal(&self, entry: &LicenseAdmissionJournalEntry) -> bool {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to save license admission journal: {err}");
@@ -297,7 +297,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn clear_admission_journal(&self) -> bool {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to clear license admission journal: {err}");
@@ -315,7 +315,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn load_trusted_time_mark(&self) -> TrustedTimeMarkLoadResult {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => return TrustedTimeMarkLoadResult::LockFailure(err.to_string()),
         };
@@ -341,7 +341,7 @@ impl LicenseStateFileStore {
     }
 
     pub fn save_trusted_time_mark(&self, mark: &LicenseTrustedTimeMark) -> bool {
-        let _guard = match file_lock::acquire(&self.path) {
+        let _guard = match file_lock::acquire_sibling_lock(&self.path) {
             Ok(guard) => guard,
             Err(err) => {
                 log::error!("Failed to save trusted license time: {err}");
@@ -655,5 +655,59 @@ fn remove_file_if_present(target: &Path, directory_error: &str) -> Result<(), St
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::LicenseFailClosedReason;
+    use tempfile::TempDir;
+
+    #[test]
+    fn auxiliary_files_remain_durable_when_license_json_is_a_directory() {
+        let dir = TempDir::new().expect("tempdir");
+        let license_path = dir.path().join("license.json");
+        std::fs::create_dir(&license_path).expect("create directory at license.json");
+
+        let store = LicenseStateFileStore::new(&license_path);
+        assert!(matches!(store.load(), LicenseStateLoadResult::IoFailure(_)));
+
+        let latch = LicenseFailClosedState {
+            reason: LicenseFailClosedReason::StateLoadFailed,
+            engaged_at: Some(1_700_000_000.0),
+        };
+        assert!(
+            store.save_fail_closed_state(&latch),
+            "fail-closed latch must persist even when license.json is a directory"
+        );
+        assert_eq!(
+            store.load_fail_closed_state(),
+            FailClosedStateLoadResult::Loaded(latch)
+        );
+        assert!(store.clear_fail_closed_state());
+        assert_eq!(
+            store.load_fail_closed_state(),
+            FailClosedStateLoadResult::Missing
+        );
+
+        let mark = LicenseTrustedTimeMark {
+            server_time: 1_700_000_000.0,
+        };
+        assert!(store.save_trusted_time_mark(&mark));
+        assert_eq!(
+            store.load_trusted_time_mark(),
+            TrustedTimeMarkLoadResult::Loaded(mark)
+        );
+
+        let entry = LicenseAdmissionJournalEntry {
+            armed_at: 1_700_000_000.0,
+        };
+        assert!(store.save_admission_journal(&entry));
+        assert_eq!(
+            store.load_admission_journal(),
+            AdmissionJournalLoadResult::Loaded(entry)
+        );
+        assert!(store.clear_admission_journal());
     }
 }

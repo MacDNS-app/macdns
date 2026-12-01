@@ -255,6 +255,85 @@ fn read_model_identifier() -> Option<String> {
     Some(model)
 }
 
+#[link(name = "SystemConfiguration", kind = "framework")]
+extern "C" {
+    fn SCDynamicStoreCopyComputerName(
+        store: *const c_void,
+        name_encoding: *mut CFStringEncoding,
+    ) -> CFStringRef;
+}
+
+/// Reads computer name, username, and hostname lazily for Keygen machine
+/// activation and trial registration, avoiding `Host.current()` main-thread
+/// stalls during Agent startup.
+pub fn read_host_metadata() -> macdns_license::client::MachineHostMetadata {
+    let machine_name = read_computer_name().unwrap_or_else(|| "Mac".to_string());
+    let hostname = read_hostname();
+    let username = read_username();
+    macdns_license::client::MachineHostMetadata {
+        machine_name,
+        username,
+        hostname,
+    }
+}
+
+fn read_computer_name() -> Option<String> {
+    // SAFETY: Passing NULL requests a temporary SystemConfiguration session.
+    let ptr = unsafe { SCDynamicStoreCopyComputerName(ptr::null(), ptr::null_mut()) };
+    if ptr.is_null() {
+        return None;
+    }
+    let _guard = CfGuard(ptr);
+    let name = cf_string_to_rust(ptr)?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn read_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is valid for writes of `buf.len()` bytes.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast::<c_char>(), buf.len()) } == 0 {
+        let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        if let Ok(name) = std::str::from_utf8(&buf[..nul]) {
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn read_username() -> String {
+    // SAFETY: `geteuid` and `getpwuid_r` operate on stack-local buffers.
+    unsafe {
+        let uid = libc::geteuid();
+        let mut pwd = std::mem::zeroed::<libc::passwd>();
+        let mut result: *mut libc::passwd = ptr::null_mut();
+        let mut buf = vec![0u8; 4096];
+        if libc::getpwuid_r(
+            uid,
+            &mut pwd,
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+            &mut result,
+        ) == 0
+            && !result.is_null()
+            && !pwd.pw_name.is_null()
+        {
+            if let Ok(name) = CStr::from_ptr(pwd.pw_name).to_str() {
+                if !name.is_empty() {
+                    return name.to_string();
+                }
+            }
+        }
+    }
+    std::env::var("USER").unwrap_or_default()
+}
+
 /// Live macOS hardware identity source backed by IOKit and `sysctlbyname`.
 pub struct MacosHardwareIdentitySource;
 
@@ -266,7 +345,7 @@ impl HardwareIdentitySource for MacosHardwareIdentitySource {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_hardware_identity, MacosHardwareIdentitySource};
+    use super::{read_hardware_identity, read_host_metadata, MacosHardwareIdentitySource};
     use macdns_license::fingerprint::{fingerprint, HardwareIdentitySource};
 
     #[test]
@@ -286,5 +365,13 @@ mod tests {
             .read()
             .expect("source read must succeed");
         assert_eq!(fingerprint(&from_source), Some(computed));
+    }
+
+    #[test]
+    fn live_macos_host_metadata_populates_machine_name_username_and_hostname() {
+        let meta = read_host_metadata();
+        assert!(!meta.machine_name.is_empty());
+        assert!(!meta.username.is_empty());
+        assert!(!meta.hostname.is_empty());
     }
 }

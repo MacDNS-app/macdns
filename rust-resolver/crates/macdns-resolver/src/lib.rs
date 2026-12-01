@@ -32,6 +32,7 @@ pub mod listener;
 pub mod lmdb;
 pub mod local_zones;
 pub mod log_hooks;
+mod macos_proxy;
 mod maintenance;
 pub mod network_profile;
 pub mod overrides;

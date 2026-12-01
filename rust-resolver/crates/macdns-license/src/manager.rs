@@ -9,7 +9,8 @@
 
 use crate::budget;
 use crate::client::{
-    make_nonce, KeygenClientConfig, KeygenHttpRequest, KeygenHttpTransport, ReqwestKeygenTransport,
+    make_nonce, KeygenClientConfig, KeygenHttpRequest, KeygenHttpTransport, MachineHostMetadata,
+    ReqwestKeygenTransport, SystemProxyResolver,
 };
 use crate::clock::{self, LicenseTrustedClock};
 use crate::fail_closed::{self, LicenseFailClosedLatch, LicenseOfflineProof};
@@ -58,20 +59,40 @@ pub const fn license_status_code(status: LicenseStatus) -> i32 {
     }
 }
 
+fn default_account_id() -> String {
+    verifier::ACCOUNT_ID.to_string()
+}
+
+fn default_trial_policy_id() -> String {
+    verifier::TRIAL_POLICY_ID.to_string()
+}
+
+fn default_product_id() -> String {
+    verifier::PRODUCT_ID.to_string()
+}
+
+fn default_public_key_hex() -> String {
+    verifier::ACCOUNT_PUBLIC_KEY_HEX.to_string()
+}
+
+fn default_expected_host() -> String {
+    verifier::EXPECTED_HOST.to_string()
+}
+
 fn default_request_timeout_secs() -> f64 {
     budget::PER_REQUEST_SECS
 }
 
 fn default_retry_base_delay_secs() -> f64 {
-    30.0
+    LicenseRetryPolicy::default().base_delay_secs
 }
 
 fn default_retry_multiplier() -> f64 {
-    2.0
+    LicenseRetryPolicy::default().multiplier
 }
 
 fn default_retry_max_delay_secs() -> f64 {
-    15.0 * 60.0
+    LicenseRetryPolicy::default().max_delay_secs
 }
 
 fn default_validation_wait_timeout_secs() -> f64 {
@@ -79,7 +100,7 @@ fn default_validation_wait_timeout_secs() -> f64 {
 }
 
 fn default_machine_name() -> String {
-    "Mac".to_string()
+    String::new()
 }
 
 /// Configuration passed to construct a [`LicenseManager`] (and decoded from
@@ -87,10 +108,15 @@ fn default_machine_name() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LicenseEngineConfig {
     pub license_path: String,
+    #[serde(default = "default_account_id")]
     pub account_id: String,
+    #[serde(default = "default_trial_policy_id")]
     pub trial_policy_id: String,
+    #[serde(default = "default_product_id")]
     pub product_id: String,
+    #[serde(default = "default_public_key_hex")]
     pub public_key_hex: String,
+    #[serde(default = "default_expected_host")]
     pub expected_host: String,
     #[serde(default)]
     pub base_url_override: Option<String>,
@@ -248,6 +274,7 @@ struct LicenseManagerInner {
     trusted_clock: LicenseTrustedClock,
     wall_clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     fingerprint_provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    host_metadata_provider: Option<Arc<dyn Fn() -> MachineHostMetadata + Send + Sync>>,
     retry_policy: LicenseRetryPolicy,
     retry_sleep: Option<Arc<dyn Fn(f64) + Send + Sync>>,
     validation_wait_timeout: Duration,
@@ -296,27 +323,38 @@ pub struct LicenseManager {
 }
 
 impl LicenseManager {
-    /// Constructs a [`LicenseManager`] using [`ReqwestKeygenTransport`].
-    pub fn from_config(
+    /// Constructs a [`LicenseManager`] using [`ReqwestKeygenTransport`] wired
+    /// with platform-specific system proxy and lazy host-metadata hooks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_config_with_platform_hooks(
         config: LicenseEngineConfig,
         wall_clock: Arc<dyn Fn() -> f64 + Send + Sync>,
         mono_clock: Arc<dyn Fn() -> f64 + Send + Sync>,
         fingerprint_provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
         on_status_change: Option<Arc<dyn Fn(LicenseStatus, bool) + Send + Sync>>,
         retry_sleep: Option<Arc<dyn Fn(f64) + Send + Sync>>,
+        proxy_resolver: Option<Arc<dyn SystemProxyResolver>>,
+        host_metadata_provider: Option<Arc<dyn Fn() -> MachineHostMetadata + Send + Sync>>,
     ) -> Result<Self, String> {
+        let expected_host = if config.expected_host.is_empty() {
+            verifier::EXPECTED_HOST.to_string()
+        } else {
+            config.expected_host.clone()
+        };
         let timeout = Duration::from_secs_f64(config.request_timeout_secs.max(0.1));
-        let transport = Arc::new(ReqwestKeygenTransport::new(
+        let transport = Arc::new(ReqwestKeygenTransport::with_proxy_resolver(
             timeout,
             config.base_url_override.clone(),
-            &config.expected_host,
+            expected_host,
+            proxy_resolver,
         )?);
-        Ok(Self::new(
+        Ok(Self::new_with_host_metadata(
             config,
             transport,
             wall_clock,
             mono_clock,
             fingerprint_provider,
+            host_metadata_provider,
             on_status_change,
             retry_sleep,
         ))
@@ -332,13 +370,61 @@ impl LicenseManager {
         on_status_change: Option<Arc<dyn Fn(LicenseStatus, bool) + Send + Sync>>,
         retry_sleep: Option<Arc<dyn Fn(f64) + Send + Sync>>,
     ) -> Self {
+        Self::new_with_host_metadata(
+            config,
+            transport,
+            wall_clock,
+            mono_clock,
+            fingerprint_provider,
+            None,
+            on_status_change,
+            retry_sleep,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_host_metadata(
+        config: LicenseEngineConfig,
+        transport: Arc<dyn KeygenHttpTransport>,
+        wall_clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+        mono_clock: Arc<dyn Fn() -> f64 + Send + Sync>,
+        fingerprint_provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+        host_metadata_provider: Option<Arc<dyn Fn() -> MachineHostMetadata + Send + Sync>>,
+        on_status_change: Option<Arc<dyn Fn(LicenseStatus, bool) + Send + Sync>>,
+        retry_sleep: Option<Arc<dyn Fn(f64) + Send + Sync>>,
+    ) -> Self {
         let license_path = PathBuf::from(&config.license_path);
+        let account_id = if config.account_id.is_empty() {
+            verifier::ACCOUNT_ID.to_string()
+        } else {
+            config.account_id
+        };
+        let trial_policy_id = if config.trial_policy_id.is_empty() {
+            verifier::TRIAL_POLICY_ID.to_string()
+        } else {
+            config.trial_policy_id
+        };
+        let product_id = if config.product_id.is_empty() {
+            verifier::PRODUCT_ID.to_string()
+        } else {
+            config.product_id
+        };
+        let public_key_hex = if config.public_key_hex.is_empty() {
+            verifier::ACCOUNT_PUBLIC_KEY_HEX.to_string()
+        } else {
+            config.public_key_hex
+        };
+        let expected_host = if config.expected_host.is_empty() {
+            verifier::EXPECTED_HOST.to_string()
+        } else {
+            config.expected_host
+        };
         let store = LicenseStateFileStore::new(&license_path);
         let fail_closed_latch = LicenseFailClosedLatch::new(store.clone());
         let verifier = LicenseResponseVerifier::new(
-            &config.account_id,
-            &config.public_key_hex,
-            &config.expected_host,
+            &account_id,
+            &public_key_hex,
+            &expected_host,
             verifier::DEFAULT_FRESHNESS_TOLERANCE_SECS,
         );
         let clock_wall = Arc::clone(&wall_clock);
@@ -351,10 +437,10 @@ impl LicenseManager {
         );
         let request_timeout = Duration::from_secs_f64(config.request_timeout_secs.max(0.1));
         let client_config = KeygenClientConfig {
-            account_id: config.account_id,
-            trial_policy_id: config.trial_policy_id,
-            product_id: config.product_id,
-            expected_host: config.expected_host,
+            account_id,
+            trial_policy_id,
+            product_id,
+            expected_host,
             request_timeout,
             machine_name: config.machine_name,
             username: config.username,
@@ -389,6 +475,7 @@ impl LicenseManager {
                 trusted_clock,
                 wall_clock,
                 fingerprint_provider,
+                host_metadata_provider,
                 retry_policy,
                 retry_sleep,
                 validation_wait_timeout,
@@ -2468,6 +2555,28 @@ impl LicenseManager {
         }
     }
 
+    async fn resolved_host_metadata(&self) -> MachineHostMetadata {
+        let cfg = &self.inner.client_config;
+        let has_override =
+            !cfg.machine_name.is_empty() || !cfg.username.is_empty() || !cfg.hostname.is_empty();
+        if !has_override {
+            if let Some(provider) = self.inner.host_metadata_provider.as_ref().map(Arc::clone) {
+                if let Ok(meta) = tokio::task::spawn_blocking(move || (provider)()).await {
+                    return meta;
+                }
+            }
+        }
+        MachineHostMetadata {
+            machine_name: if cfg.machine_name.is_empty() {
+                "Mac".to_string()
+            } else {
+                cfg.machine_name.clone()
+            },
+            username: cfg.username.clone(),
+            hostname: cfg.hostname.clone(),
+        }
+    }
+
     async fn activate_machine_with_api(
         &self,
         license_key: &str,
@@ -2478,11 +2587,16 @@ impl LicenseManager {
                 "Cannot activate: machine identity unavailable".to_string(),
             );
         };
-        let request = match self.inner.client_config.build_activate_machine_request(
-            license_key,
-            license_id,
-            &fingerprint,
-        ) {
+        let host_meta = self.resolved_host_metadata().await;
+        let request = match self
+            .inner
+            .client_config
+            .build_activate_machine_request_with_metadata(
+                license_key,
+                license_id,
+                &fingerprint,
+                &host_meta,
+            ) {
             Ok(req) => req,
             Err(err) => return MachineActivationResult::NetworkError(err),
         };
@@ -2658,10 +2772,11 @@ impl LicenseManager {
                 "this build has no Keygen trial token".to_string(),
             );
         };
+        let host_meta = self.resolved_host_metadata().await;
         let request = match self
             .inner
             .client_config
-            .build_register_trial_request(trial_token, fingerprint)
+            .build_register_trial_request_with_metadata(trial_token, fingerprint, &host_meta)
         {
             Ok(req) => req,
             Err(err) => return TrialRegistrationResult::Retryable(err),

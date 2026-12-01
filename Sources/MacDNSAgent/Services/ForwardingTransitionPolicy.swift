@@ -56,8 +56,7 @@ enum CompatibilityTransitionPolicy {
         portalCleared: Bool,
         dylib: CoreDylib = .shared
     ) -> CompatibilityTransitionAction {
-        let fallback: CompatibilityTransitionAction =
-            forwardingEnabled ? .keepScopedForwarding : .establishScopedForwarding
+        let fallback: CompatibilityTransitionAction = .establishScopedForwarding
         let op = "compatibility_transition_action"
         let meta: [String: Any] = [
             "op": op,
@@ -300,8 +299,11 @@ enum ForwardingTransitionOrchestrator {
         {
             republishNetworkProfile()
             wakeReady()
-        } else {
-            enterFailSafe()
+            return result
+        }
+        enterFailSafe()
+        if case .committed = result {
+            return .readinessRejected
         }
         return result
     }
@@ -315,11 +317,12 @@ enum ForwardingTransitionOrchestrator {
         commit: (_ bypassPublished: Bool) -> (ForwardingFailSafeCommitResult, Bool),
         dylib: CoreDylib = .shared
     ) -> ForwardingFailSafeCommitResult {
+        let openingDecision = decide()
         let op = "forwarding_orchestrate_fail_safe_bypass_step"
         let openMeta: [String: Any] = [
             "op": op,
             "phase": "opening_decision",
-            "decision": Self.wireFailSafeAction(decide()),
+            "decision": Self.wireFailSafeAction(openingDecision),
         ]
         guard
             case .success(let openData) = CaptiveOp.run(openMeta, dylib: dylib),
@@ -328,6 +331,9 @@ enum ForwardingTransitionOrchestrator {
                 openData, "restore_interception", op: op
             )
         else {
+            if openingDecision == .keepProtectionClosed {
+                restoreInterception()
+            }
             return .noLongerNeeded
         }
         if openNext != "publish_and_commit" {

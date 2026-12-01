@@ -9,7 +9,8 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Upper bound of Keygen validation nonces (IEEE-754 max safe integer).
 pub const MAX_VALIDATION_NONCE: i64 = 9_007_199_254_740_991;
@@ -62,13 +63,54 @@ pub trait KeygenHttpTransport: Send + Sync {
     ) -> BoxFuture<'a, Result<KeygenHttpResponse, String>>;
 }
 
-/// Production HTTP transport backed by `reqwest` (rustls, HTTP/2, macOS system
-/// proxy support, no redirects, no automatic transport retries).
-#[derive(Debug, Clone)]
+/// Resolved proxy route candidate in failover priority order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyRoute {
+    Direct,
+    /// HTTP, HTTPS-tunnel, or SOCKS5h proxy URI (`http://...`, `socks5h://...`).
+    Proxy(String),
+}
+
+/// Pluggable per-request system proxy resolver (live macOS `CFNetwork` settings,
+/// exceptions list, SOCKS5, and PAC scripts in production; mock in unit tests).
+///
+/// Returning `Err` or an empty list means the configured system proxy policy
+/// could not produce any usable route and the caller must fail closed instead
+/// of falling back to `Direct`.
+pub trait SystemProxyResolver: Send + Sync {
+    fn resolve_routes<'a>(
+        &'a self,
+        url: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<Vec<ProxyRoute>, String>>;
+}
+
+/// Minimum per-candidate connect timeout when splitting a global request budget
+/// across multiple failover proxy routes.
+const MIN_FAILOVER_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Production HTTP transport backed by `reqwest` (rustls, HTTP/2, live macOS
+/// system proxy, SOCKS5, & PAC resolution via [`SystemProxyResolver`], no
+/// redirects, no automatic transport retries).
+#[derive(Clone)]
 pub struct ReqwestKeygenTransport {
-    client: reqwest::Client,
+    direct_client: reqwest::Client,
+    proxied_client_cache: Arc<Mutex<Option<(String, reqwest::Client)>>>,
+    proxy_resolver: Option<Arc<dyn SystemProxyResolver>>,
+    request_timeout: Duration,
     base_url_override: Option<String>,
     expected_host: String,
+}
+
+impl std::fmt::Debug for ReqwestKeygenTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReqwestKeygenTransport")
+            .field("has_proxy_resolver", &self.proxy_resolver.is_some())
+            .field("request_timeout", &self.request_timeout)
+            .field("base_url_override", &self.base_url_override)
+            .field("expected_host", &self.expected_host)
+            .finish()
+    }
 }
 
 impl ReqwestKeygenTransport {
@@ -77,17 +119,87 @@ impl ReqwestKeygenTransport {
         base_url_override: Option<String>,
         expected_host: impl Into<String>,
     ) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
+        Self::with_proxy_resolver(request_timeout, base_url_override, expected_host, None)
+    }
+
+    pub fn with_proxy_resolver(
+        request_timeout: Duration,
+        base_url_override: Option<String>,
+        expected_host: impl Into<String>,
+        proxy_resolver: Option<Arc<dyn SystemProxyResolver>>,
+    ) -> Result<Self, String> {
+        let direct_client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(request_timeout)
             .build()
             .map_err(|err| format!("Failed to initialize HTTP client: {}", err.without_url()))?;
         Ok(Self {
-            client,
+            direct_client,
+            proxied_client_cache: Arc::new(Mutex::new(None)),
+            proxy_resolver,
+            request_timeout,
             base_url_override: base_url_override.filter(|s| !s.is_empty()),
             expected_host: expected_host.into(),
         })
+    }
+
+    fn build_client(
+        &self,
+        proxy_uri: Option<&str>,
+        connect_timeout: Option<Duration>,
+    ) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(self.request_timeout);
+        if let Some(uri) = proxy_uri {
+            let proxy = reqwest::Proxy::all(uri)
+                .map_err(|_| "Invalid system proxy configuration".to_string())?;
+            builder = builder.proxy(proxy);
+        }
+        if let Some(ct) = connect_timeout {
+            builder = builder.connect_timeout(ct);
+        }
+        builder
+            .build()
+            .map_err(|err| format!("Failed to initialize HTTP client: {}", err.without_url()))
+    }
+
+    fn client_for_route(
+        &self,
+        route: &ProxyRoute,
+        connect_timeout: Option<Duration>,
+    ) -> Result<reqwest::Client, String> {
+        match (route, connect_timeout) {
+            (ProxyRoute::Direct, None) => Ok(self.direct_client.clone()),
+            (ProxyRoute::Direct, Some(ct)) => self.build_client(None, Some(ct)),
+            (ProxyRoute::Proxy(proxy_uri), None) => {
+                {
+                    let cache = self
+                        .proxied_client_cache
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some((cached_uri, cached_client)) = cache.as_ref() {
+                        if cached_uri == proxy_uri {
+                            return Ok(cached_client.clone());
+                        }
+                    }
+                }
+                let built = self.build_client(Some(proxy_uri), None)?;
+                let mut cache = self
+                    .proxied_client_cache
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                *cache = Some((proxy_uri.clone(), built.clone()));
+                Ok(built)
+            }
+            (ProxyRoute::Proxy(proxy_uri), Some(ct)) => {
+                self.build_client(Some(proxy_uri), Some(ct))
+            }
+        }
     }
 }
 
@@ -123,46 +235,127 @@ impl KeygenHttpTransport for ReqwestKeygenTransport {
                 None => (request.url.clone(), false),
             };
 
-            let mut builder = self
-                .client
-                .request(method, &effective_url)
-                .timeout(request.timeout);
-
-            if attach_host_header {
-                builder = builder.header(reqwest::header::HOST, &self.expected_host);
-            }
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            if let Some(body) = request.body {
-                builder = builder.body(body);
-            }
-
-            let mut response = builder.send().await.map_err(format_transport_error)?;
-            let status_code = response.status().as_u16();
-            let mut headers = HashMap::new();
-            for (name, value) in response.headers() {
-                if let Ok(text) = value.to_str() {
-                    headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
+            let deadline = Instant::now() + request.timeout;
+            let routes = if macdns_config::address::is_loopback_url(&effective_url) {
+                vec![ProxyRoute::Direct]
+            } else if let Some(resolver) = &self.proxy_resolver {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("Request timed out".to_string());
                 }
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(format_transport_error)? {
-                if body.len().saturating_add(chunk.len()) > MAX_KEYGEN_RESPONSE_BYTES {
-                    return Err(format!(
-                        "License server response exceeded {MAX_KEYGEN_RESPONSE_BYTES} bytes"
-                    ));
+                match tokio::time::timeout(
+                    remaining,
+                    resolver.resolve_routes(&effective_url, remaining),
+                )
+                .await
+                {
+                    Ok(Ok(resolved)) if !resolved.is_empty() => resolved,
+                    Ok(Ok(_)) => {
+                        return Err("Configured system proxy cannot be used".to_string());
+                    }
+                    Ok(Err(message)) => return Err(message),
+                    Err(_) => return Err("Request timed out".to_string()),
                 }
-                body.extend_from_slice(&chunk);
+            } else {
+                vec![ProxyRoute::Direct]
+            };
+
+            let mut last_error: Option<String> = None;
+            let total_routes = routes.len();
+
+            for (idx, route) in routes.into_iter().enumerate() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err("Request timed out".to_string());
+                }
+
+                // When multiple failover candidates exist (e.g. PAC returning
+                // `PROXY a:8080; PROXY b:8080`), cap each non-final candidate's
+                // connect phase so a blackholed proxy cannot consume the entire
+                // request budget. `connect_timeout` only bounds TCP/proxy/TLS
+                // setup, so a transmitted POST is never retried.
+                let has_next = idx + 1 < total_routes;
+                let connect_timeout = if has_next {
+                    let remaining_candidates = (total_routes - idx) as u32;
+                    Some(
+                        (remaining / remaining_candidates)
+                            .max(MIN_FAILOVER_CONNECT_TIMEOUT)
+                            .min(remaining),
+                    )
+                } else {
+                    None
+                };
+
+                let client = match self.client_for_route(&route, connect_timeout) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        last_error = Some(err);
+                        continue;
+                    }
+                };
+
+                let mut builder = client
+                    .request(method.clone(), &effective_url)
+                    .timeout(remaining);
+
+                if attach_host_header {
+                    builder = builder.header(reqwest::header::HOST, &self.expected_host);
+                }
+                for (name, value) in &request.headers {
+                    builder = builder.header(name.as_str(), value.as_str());
+                }
+                if let Some(body) = request.body.as_ref() {
+                    builder = builder.body(body.clone());
+                }
+
+                let mut response = match builder.send().await {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        let can_failover = err.is_connect() && has_next;
+                        let formatted = format_transport_error(err);
+                        if can_failover {
+                            last_error = Some(formatted);
+                            continue;
+                        }
+                        return Err(formatted);
+                    }
+                };
+
+                let status_code = response.status().as_u16();
+                let mut headers = HashMap::new();
+                for (name, value) in response.headers() {
+                    if let Ok(text) = value.to_str() {
+                        headers.insert(name.as_str().to_ascii_lowercase(), text.to_string());
+                    }
+                }
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(format_transport_error)? {
+                    if body.len().saturating_add(chunk.len()) > MAX_KEYGEN_RESPONSE_BYTES {
+                        return Err(format!(
+                            "License server response exceeded {MAX_KEYGEN_RESPONSE_BYTES} bytes"
+                        ));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+
+                return Ok(KeygenHttpResponse {
+                    status_code,
+                    headers,
+                    body,
+                });
             }
 
-            Ok(KeygenHttpResponse {
-                status_code,
-                headers,
-                body,
-            })
+            Err(last_error.unwrap_or_else(|| "Could not connect to license server".to_string()))
         })
     }
+}
+
+/// Host metadata attached to Keygen trial creation and machine activation requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MachineHostMetadata {
+    pub machine_name: String,
+    pub username: String,
+    pub hostname: String,
 }
 
 /// Configuration for building Keygen API requests.
@@ -263,15 +456,36 @@ impl KeygenClientConfig {
         license_id: &str,
         fingerprint: &str,
     ) -> Result<KeygenHttpRequest, String> {
+        let metadata = MachineHostMetadata {
+            machine_name: self.machine_name.clone(),
+            username: self.username.clone(),
+            hostname: self.hostname.clone(),
+        };
+        self.build_activate_machine_request_with_metadata(
+            license_key,
+            license_id,
+            fingerprint,
+            &metadata,
+        )
+    }
+
+    /// `POST /v1/accounts/{account}/machines` with caller-supplied lazy host metadata.
+    pub fn build_activate_machine_request_with_metadata(
+        &self,
+        license_key: &str,
+        license_id: &str,
+        fingerprint: &str,
+        metadata: &MachineHostMetadata,
+    ) -> Result<KeygenHttpRequest, String> {
         let payload = json!({
             "data": {
                 "type": "machines",
                 "attributes": {
                     "fingerprint": fingerprint,
-                    "name": self.machine_name,
+                    "name": metadata.machine_name,
                     "metadata": {
-                        "username": self.username,
-                        "hostname": self.hostname,
+                        "username": metadata.username,
+                        "hostname": metadata.hostname,
                     }
                 },
                 "relationships": {
@@ -355,6 +569,21 @@ impl KeygenClientConfig {
         trial_token: &str,
         fingerprint: &str,
     ) -> Result<KeygenHttpRequest, String> {
+        let metadata = MachineHostMetadata {
+            machine_name: self.machine_name.clone(),
+            username: self.username.clone(),
+            hostname: self.hostname.clone(),
+        };
+        self.build_register_trial_request_with_metadata(trial_token, fingerprint, &metadata)
+    }
+
+    /// `POST /v1/accounts/{account}/licenses` with caller-supplied lazy host metadata.
+    pub fn build_register_trial_request_with_metadata(
+        &self,
+        trial_token: &str,
+        fingerprint: &str,
+        metadata: &MachineHostMetadata,
+    ) -> Result<KeygenHttpRequest, String> {
         let payload = json!({
             "data": {
                 "type": "licenses",
@@ -362,8 +591,8 @@ impl KeygenClientConfig {
                     "key": fingerprint,
                     "metadata": {
                         "type": "trial",
-                        "username": self.username,
-                        "hostname": self.hostname,
+                        "username": metadata.username,
+                        "hostname": metadata.hostname,
                     }
                 },
                 "relationships": {
@@ -564,5 +793,252 @@ mod tests {
         assert!(!err.contains("SECRET_LIC_VAL"), "leaked license id: {err}");
         assert!(!err.contains("127.0.0.1"), "leaked loopback URL: {err}");
         assert!(!err.contains("http://"), "leaked scheme: {err}");
+    }
+
+    struct FnProxyResolver<F>(F);
+
+    impl<F> SystemProxyResolver for FnProxyResolver<F>
+    where
+        F: Fn(&str) -> Result<Vec<ProxyRoute>, String> + Send + Sync,
+    {
+        fn resolve_routes<'a>(
+            &'a self,
+            url: &'a str,
+            _timeout: Duration,
+        ) -> BoxFuture<'a, Result<Vec<ProxyRoute>, String>> {
+            let routes = (self.0)(url);
+            Box::pin(async move { routes })
+        }
+    }
+
+    struct HangingProxyResolver;
+
+    impl SystemProxyResolver for HangingProxyResolver {
+        fn resolve_routes<'a>(
+            &'a self,
+            _url: &'a str,
+            _timeout: Duration,
+        ) -> BoxFuture<'a, Result<Vec<ProxyRoute>, String>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(vec![ProxyRoute::Direct])
+            })
+        }
+    }
+
+    async fn spawn_mock_http_proxy(response_body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+        let addr = listener.local_addr().expect("proxy addr");
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut req_buf = [0u8; 2048];
+            let _ = socket.read(&mut req_buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    async fn spawn_stalled_socks_proxy() -> String {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stalled proxy");
+        let addr = listener.local_addr().expect("stalled addr");
+        tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+        format!("socks5h://{addr}")
+    }
+
+    #[tokio::test]
+    async fn transport_follows_dynamic_proxy_changes_and_pac_failover() {
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind dead");
+        let dead_port = dead_listener.local_addr().expect("dead addr").port();
+        drop(dead_listener);
+
+        let proxy_a = spawn_mock_http_proxy("from-proxy-a").await;
+        let proxy_b = spawn_mock_http_proxy("from-proxy-b").await;
+        let call = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let call_c = Arc::clone(&call);
+        let proxy_a_c = proxy_a.clone();
+        let proxy_b_c = proxy_b.clone();
+
+        let resolver: Arc<dyn SystemProxyResolver> = Arc::new(FnProxyResolver(move |_: &str| {
+            let n = call_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 0 {
+                // First route dead, failover to proxy_a inside the same request.
+                Ok(vec![
+                    ProxyRoute::Proxy(format!("http://127.0.0.1:{dead_port}")),
+                    ProxyRoute::Proxy(proxy_a_c.clone()),
+                ])
+            } else {
+                // Second request dynamically sees proxy_b without rebuilding transport.
+                Ok(vec![ProxyRoute::Proxy(proxy_b_c.clone())])
+            }
+        }));
+
+        let transport = ReqwestKeygenTransport::with_proxy_resolver(
+            Duration::from_secs(5),
+            None,
+            "keygen.example.test",
+            Some(resolver),
+        )
+        .expect("transport");
+
+        let make_req = || KeygenHttpRequest {
+            method: "GET".to_string(),
+            url: "http://keygen.example.test/v1/accounts/acct/licenses".to_string(),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+        };
+
+        let first = transport
+            .send(make_req())
+            .await
+            .expect("first via failover");
+        assert_eq!(first.status_code, 200);
+        assert_eq!(first.body, b"from-proxy-a");
+
+        let second = transport
+            .send(make_req())
+            .await
+            .expect("second via new proxy");
+        assert_eq!(second.status_code, 200);
+        assert_eq!(second.body, b"from-proxy-b");
+    }
+
+    #[tokio::test]
+    async fn transport_fails_over_when_first_proxy_stalls_during_connect() {
+        let stalled_proxy = spawn_stalled_socks_proxy().await;
+        let healthy_proxy = spawn_mock_http_proxy("from-backup-proxy").await;
+
+        let resolver: Arc<dyn SystemProxyResolver> = Arc::new(FnProxyResolver(move |_: &str| {
+            Ok(vec![
+                ProxyRoute::Proxy(stalled_proxy.clone()),
+                ProxyRoute::Proxy(healthy_proxy.clone()),
+            ])
+        }));
+
+        let transport = ReqwestKeygenTransport::with_proxy_resolver(
+            Duration::from_secs(2),
+            None,
+            "keygen.example.test",
+            Some(resolver),
+        )
+        .expect("transport");
+
+        let started = Instant::now();
+        let resp = transport
+            .send(KeygenHttpRequest {
+                method: "POST".to_string(),
+                url: "http://keygen.example.test/v1/accounts/acct/licenses/actions/validate-key"
+                    .to_string(),
+                headers: Vec::new(),
+                body: Some(b"{}".to_vec()),
+                timeout: Duration::from_secs(2),
+            })
+            .await
+            .expect("must fail over past stalled first proxy within global budget");
+        assert_eq!(resp.status_code, 200);
+        assert_eq!(resp.body, b"from-backup-proxy");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn transport_times_out_within_budget_when_proxy_resolver_hangs() {
+        let transport = ReqwestKeygenTransport::with_proxy_resolver(
+            Duration::from_millis(300),
+            None,
+            "keygen.example.test",
+            Some(Arc::new(HangingProxyResolver)),
+        )
+        .expect("transport");
+
+        let started = Instant::now();
+        let err = transport
+            .send(KeygenHttpRequest {
+                method: "GET".to_string(),
+                url: "http://keygen.example.test/v1/accounts/acct/licenses".to_string(),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_millis(300),
+            })
+            .await
+            .expect_err("hanging proxy resolver must time out");
+        assert_eq!(err, "Request timed out");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn transport_fails_closed_when_configured_proxy_is_unusable() {
+        let resolver: Arc<dyn SystemProxyResolver> = Arc::new(FnProxyResolver(|_: &str| {
+            Err("Configured system proxy cannot be used".to_string())
+        }));
+        let transport = ReqwestKeygenTransport::with_proxy_resolver(
+            Duration::from_secs(2),
+            None,
+            "keygen.example.test",
+            Some(resolver),
+        )
+        .expect("transport");
+
+        let err = transport
+            .send(KeygenHttpRequest {
+                method: "GET".to_string(),
+                url: "http://keygen.example.test/v1/accounts/acct/licenses".to_string(),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(2),
+            })
+            .await
+            .expect_err("unusable proxy policy must fail closed instead of falling back to Direct");
+        assert_eq!(err, "Configured system proxy cannot be used");
+    }
+
+    #[tokio::test]
+    async fn transport_bypasses_proxy_resolver_for_loopback_urls() {
+        let invoked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let invoked_c = Arc::clone(&invoked);
+        let resolver: Arc<dyn SystemProxyResolver> = Arc::new(FnProxyResolver(move |_: &str| {
+            invoked_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![ProxyRoute::Proxy("http://127.0.0.1:1".to_string())])
+        }));
+
+        let server = spawn_mock_http_proxy("direct-loopback").await;
+        let transport = ReqwestKeygenTransport::with_proxy_resolver(
+            Duration::from_secs(2),
+            Some(server),
+            "api.keygen.sh",
+            Some(resolver),
+        )
+        .expect("transport");
+
+        let resp = transport
+            .send(KeygenHttpRequest {
+                method: "GET".to_string(),
+                url: "https://api.keygen.sh/v1/accounts/acct/licenses".to_string(),
+                headers: Vec::new(),
+                body: None,
+                timeout: Duration::from_secs(2),
+            })
+            .await
+            .expect("loopback response");
+        assert_eq!(resp.body, b"direct-loopback");
+        assert!(!invoked.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

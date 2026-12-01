@@ -58,7 +58,8 @@ final class LicenseEnableGatePolicyTests: XCTestCase {
         isServiceAllowed: Bool
     ) -> LicenseInfo {
         LicenseInfo(
-            from: LicenseState(status: status),
+            status: status,
+            statusDescription: status.rawValue,
             isServiceAllowed: isServiceAllowed
         )
     }

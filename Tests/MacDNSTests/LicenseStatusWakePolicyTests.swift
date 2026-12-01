@@ -120,14 +120,12 @@ final class LicenseStatusWakePolicyTests: XCTestCase {
         isServiceAllowed: Bool
     ) -> LicenseInfo {
         LicenseInfo(
-            from: LicenseState(
-                licenseKey: status == .valid ? "paid-key" : nil,
-                licenseId: "license-1",
-                status: status,
-                expiresAt: status == .valid
-                    ? Date().addingTimeInterval(3_600)
-                    : Date().addingTimeInterval(-3_600)
-            ),
+            status: status,
+            statusDescription: status.rawValue,
+            expiresAt: status == .valid
+                ? Date().addingTimeInterval(3_600)
+                : Date().addingTimeInterval(-3_600),
+            licenseKey: status == .valid ? "paid-key" : nil,
             isServiceAllowed: isServiceAllowed
         )
     }
