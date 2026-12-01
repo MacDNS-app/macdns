@@ -25,6 +25,7 @@ pub mod hedge;
 #[path = "../../../vendor/tests/transport.rs"]
 mod hickory_transport_tests;
 mod history;
+mod http_transport_ffi;
 mod license_ffi;
 #[cfg(target_os = "macos")]
 mod license_hardware_macos;
@@ -32,7 +33,6 @@ pub mod listener;
 pub mod lmdb;
 pub mod local_zones;
 pub mod log_hooks;
-mod macos_proxy;
 mod maintenance;
 pub mod network_profile;
 pub mod overrides;

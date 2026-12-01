@@ -12,7 +12,7 @@ private typealias CaptiveSetIntervalsMsFn = @convention(c) (UInt64, UInt64, UInt
 private typealias CaptiveSetNetworkDNSProbePortFn = @convention(c) (UInt16) -> Int32
 private typealias CaptiveSetWarmupMsFn = @convention(c) (UInt64) -> Int32
 
-private final class AtomicIntBox: @unchecked Sendable {
+final class AtomicIntBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Int
 
@@ -26,6 +26,10 @@ private final class AtomicIntBox: @unchecked Sendable {
             value += 1
             return value
         }
+    }
+
+    func set(_ newValue: Int) {
+        lock.withLock { value = newValue }
     }
 
     func get() -> Int {

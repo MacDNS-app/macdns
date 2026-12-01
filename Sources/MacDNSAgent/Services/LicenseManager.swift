@@ -56,13 +56,21 @@ private final class EngineHandleBox: @unchecked Sendable {
 }
 
 private final class LicenseEngineCallbackRegistry: @unchecked Sendable {
+    enum HttpSessionMode {
+        case unregistered
+        case production
+        case injected(URLSession)
+    }
+
     struct Entry {
         var onStatusChange: ((LicenseStatus, Bool) -> Void)?
         let wallClock: (@Sendable () -> Date)?
         let monotonicClock: (@Sendable () -> TimeInterval)?
         let fingerprintProvider: (@Sendable () async -> String?)?
         let retrySleep: (@Sendable (TimeInterval) async -> Void)?
+        let injectedSession: URLSession?
         var activeSleepTasks: [UUID: Task<Void, Never>] = [:]
+        var activeHttpSessions: [UUID: URLSession] = [:]
     }
 
     static let shared = LicenseEngineCallbackRegistry()
@@ -75,7 +83,8 @@ private final class LicenseEngineCallbackRegistry: @unchecked Sendable {
         wallClock: (@Sendable () -> Date)?,
         monotonicClock: (@Sendable () -> TimeInterval)?,
         fingerprintProvider: (@Sendable () async -> String?)?,
-        retrySleep: (@Sendable (TimeInterval) async -> Void)?
+        retrySleep: (@Sendable (TimeInterval) async -> Void)?,
+        injectedSession: URLSession?
     ) -> UInt64 {
         lock.withLock {
             let id = nextID
@@ -86,19 +95,50 @@ private final class LicenseEngineCallbackRegistry: @unchecked Sendable {
                 wallClock: wallClock,
                 monotonicClock: monotonicClock,
                 fingerprintProvider: fingerprintProvider,
-                retrySleep: retrySleep
+                retrySleep: retrySleep,
+                injectedSession: injectedSession
             )
             return id
         }
     }
 
     func unregister(_ id: UInt64) {
-        let tasksToCancel: [Task<Void, Never>] = lock.withLock {
-            guard let removed = entries.removeValue(forKey: id) else { return [] }
-            return Array(removed.activeSleepTasks.values)
+        let (tasksToCancel, sessionsToCancel): ([Task<Void, Never>], [URLSession]) = lock.withLock {
+            guard let removed = entries.removeValue(forKey: id) else { return ([], []) }
+            return (
+                Array(removed.activeSleepTasks.values),
+                Array(removed.activeHttpSessions.values)
+            )
         }
         for task in tasksToCancel {
             task.cancel()
+        }
+        for session in sessionsToCancel {
+            session.invalidateAndCancel()
+        }
+    }
+
+    func httpSessionMode(for id: UInt64) -> HttpSessionMode {
+        lock.withLock {
+            guard let entry = entries[id] else { return .unregistered }
+            if let session = entry.injectedSession {
+                return .injected(session)
+            }
+            return .production
+        }
+    }
+
+    func trackHttpSession(_ session: URLSession, token: UUID, for id: UInt64) -> Bool {
+        lock.withLock {
+            guard entries[id] != nil else { return false }
+            entries[id]?.activeHttpSessions[token] = session
+            return true
+        }
+    }
+
+    func finishHttpSession(token: UUID, for id: UInt64) {
+        lock.withLock {
+            _ = entries[id]?.activeHttpSessions.removeValue(forKey: token)
         }
     }
 
@@ -240,6 +280,64 @@ struct LicenseResponseVerifier: Sendable {
     }
 }
 
+private func licenseEngineHttpTransportCallback(
+    ctx: UInt64,
+    reqPtr: UnsafePointer<UInt8>?,
+    reqLen: Int,
+    replyCtx: UnsafeMutableRawPointer?,
+    replySink: LicenseBindings.PlatformHttpReplySinkFn
+) {
+    let replyData: Data
+    if let reqPtr, reqLen > 0 {
+        let requestData = Data(bytes: reqPtr, count: reqLen)
+        switch LicenseEngineCallbackRegistry.shared.httpSessionMode(for: ctx) {
+        case .unregistered:
+            replyData = MacOSURLSessionTransport.encodeReply(
+                .failure(kind: "cancelled", message: "License manager deallocated")
+            )
+        case .production:
+            let token = UUID()
+            replyData = MacOSURLSessionTransport.perform(
+                requestData: requestData,
+                baseSession: nil,
+                onSessionCreated: { session in
+                    LicenseEngineCallbackRegistry.shared.trackHttpSession(
+                        session, token: token, for: ctx
+                    )
+                },
+                onSessionFinished: {
+                    LicenseEngineCallbackRegistry.shared.finishHttpSession(token: token, for: ctx)
+                }
+            )
+        case .injected(let injectedSession):
+            let token = UUID()
+            replyData = MacOSURLSessionTransport.perform(
+                requestData: requestData,
+                baseSession: injectedSession,
+                onSessionCreated: { session in
+                    LicenseEngineCallbackRegistry.shared.trackHttpSession(
+                        session, token: token, for: ctx
+                    )
+                },
+                onSessionFinished: {
+                    LicenseEngineCallbackRegistry.shared.finishHttpSession(token: token, for: ctx)
+                }
+            )
+        }
+    } else {
+        replyData = MacOSURLSessionTransport.encodeReply(
+            .failure(kind: "invalid_request", message: "Empty HTTP request")
+        )
+    }
+
+    replyData.withUnsafeBytes { raw in
+        guard let base = raw.bindMemory(to: UInt8.self).baseAddress, !replyData.isEmpty else {
+            return
+        }
+        replySink(replyCtx, base, replyData.count)
+    }
+}
+
 /// Optional test override passed into the Rust `macdns-license` retry loop.
 /// Production retry defaults, backoff math, and execution live exclusively in `macdns-license`.
 struct LicenseRetryPolicy: Sendable {
@@ -306,8 +404,6 @@ final class LicenseManager: Sendable {
         attributes: .concurrent
     )
 
-    private static let loopbackBaseURLHeader = "X-MacDNS-Loopback-Base-URL"
-
     // MARK: - Properties
 
     private let dylib: CoreDylib
@@ -330,7 +426,7 @@ final class LicenseManager: Sendable {
     private convenience init() {
         self.init(
             licensePath: PathResolver.licenseFile,
-            baseURLOverride: nil,
+            injectedSession: nil,
             requestTimeout: LicenseRequestBudget.perRequest,
             validationWaitTimeout: LicenseRequestBudget.operation,
             verifier: nil,
@@ -357,15 +453,13 @@ final class LicenseManager: Sendable {
         trialToken: String? = KeygenConfig.trialToken,
         dylib: CoreDylib = .shared
     ) {
-        let headers = session.configuration.httpAdditionalHeaders
-        let baseURLOverride = headers?[Self.loopbackBaseURLHeader] as? String
         let rawTimeout = session.configuration.timeoutIntervalForRequest
         let requestTimeout =
             (rawTimeout > 0 && rawTimeout.isFinite)
             ? rawTimeout : LicenseRequestBudget.perRequest
         self.init(
             licensePath: licensePath,
-            baseURLOverride: baseURLOverride,
+            injectedSession: session,
             requestTimeout: requestTimeout,
             validationWaitTimeout: validationWaitTimeout ?? LicenseRequestBudget.operation,
             verifier: verifier,
@@ -380,7 +474,7 @@ final class LicenseManager: Sendable {
 
     private init(
         licensePath: URL,
-        baseURLOverride: String?,
+        injectedSession: URLSession?,
         requestTimeout: TimeInterval,
         validationWaitTimeout: TimeInterval,
         verifier: LicenseResponseVerifier?,
@@ -397,13 +491,14 @@ final class LicenseManager: Sendable {
             wallClock: wallClock,
             monotonicClock: monotonicClock,
             fingerprintProvider: fingerprintProvider,
-            retrySleep: customSleep
+            retrySleep: customSleep,
+            injectedSession: injectedSession
         )
         self.callbackCtx = ctx
 
         var configDict: [String: Any] = [
             "license_path": licensePath.path,
-            "base_url_override": baseURLOverride ?? NSNull(),
+            "base_url_override": NSNull(),
             "request_timeout_secs": requestTimeout,
             "trial_token": trialToken ?? NSNull(),
             "validation_wait_timeout_secs": validationWaitTimeout,
@@ -475,6 +570,7 @@ final class LicenseManager: Sendable {
                 monoClockCallback: monoClockFn,
                 fingerprintCallback: fingerprintFn,
                 retrySleepCallback: retrySleepFn,
+                httpTransportCallback: licenseEngineHttpTransportCallback,
                 dylib: dylib
             )
         }
@@ -572,6 +668,21 @@ final class LicenseManager: Sendable {
             let cmdData = try? JSONSerialization.data(withJSONObject: [
                 "op": "set_services_running",
                 "running": running,
+            ])
+        else {
+            return
+        }
+        serviceLifecycleLock.withLock {
+            _ = LicenseBindings.engineCommand(handle: handle, cmd: cmdData, dylib: dylib)
+        }
+    }
+
+    nonisolated func reconcileAfterWake() {
+        let handle = ensureEngineHandle()
+        let dylib = self.dylib
+        guard handle != 0,
+            let cmdData = try? JSONSerialization.data(withJSONObject: [
+                "op": "reconcile_after_wake"
             ])
         else {
             return

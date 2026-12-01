@@ -62,7 +62,8 @@ pub fn grace_hours_remaining(
 
 /// Whether the persisted state alone admits service at `now_unix`.
 pub fn allows_service(state: &LicenseState, now_unix: f64) -> bool {
-    if state.machine_reactivation_pending == Some(true) {
+    if state.deactivation_pending == Some(true) || state.machine_reactivation_pending == Some(true)
+    {
         return false;
     }
     match state.status {
@@ -210,5 +211,24 @@ impl LicenseFailClosedLatch {
         }
         *guard = None;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_service_denies_when_deactivation_is_pending() {
+        let mut state = LicenseState {
+            status: LicenseStatus::Valid,
+            expires_at: Some(2_000_000_000.0),
+            deactivation_pending: Some(true),
+            ..LicenseState::default()
+        };
+        assert!(!allows_service(&state, 1_700_000_000.0));
+
+        state.deactivation_pending = Some(false);
+        assert!(allows_service(&state, 1_700_000_000.0));
     }
 }

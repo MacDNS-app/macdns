@@ -1063,4 +1063,59 @@ final class ForwardingTransitionPolicyTests: XCTestCase {
         XCTAssertEqual(result, .noLongerNeeded)
         XCTAssertTrue(events.isEmpty)
     }
+
+    /// Regression test (Round 7 #3): if wake invalidates a direct-DoH recovery
+    /// after `disableForwarding()` already succeeded and no bypass is approved,
+    /// the fail-safe reports `forwardingEnabled == false` so reconciling
+    /// `isInForwardingMode = false` lets a subsequent post-wake compatibility
+    /// outcome re-establish scoped forwarding instead of choosing a no-op keep.
+    func testWakeAfterDisableForwardingReconcilesModeSoNextCompatibilityReestablishesTargets() {
+        var currentChecks = 0
+        var isInForwardingMode = true
+        var failSafeForwardingEnabled: Bool?
+
+        let result = ForwardingTransitionOrchestrator.completeDirectDoHRecovery(
+            isCurrent: {
+                currentChecks += 1
+                // Current before disable, invalidated by wake right after disable succeeds.
+                return currentChecks == 1
+            },
+            disableForwarding: { true },
+            publishReadiness: {
+                XCTFail("stale recovery after wake must not publish readiness")
+                return true
+            },
+            commitDisabledState: {
+                XCTFail("stale recovery after wake must not commit disabled state")
+                return false
+            },
+            enterFailSafe: { forwardingEnabled in
+                failSafeForwardingEnabled = forwardingEnabled
+                let commitResult = ForwardingTransitionOrchestrator.commitFailSafeBypass(
+                    decide: { .keepProtectionClosed },
+                    restoreInterception: {},
+                    publishBypass: { true },
+                    commit: { _ in (.published, false) }
+                )
+                XCTAssertEqual(commitResult, .noLongerNeeded)
+                if !forwardingEnabled {
+                    isInForwardingMode = false
+                }
+            },
+            republishNetworkProfile: {}
+        )
+
+        XCTAssertEqual(result, .stale)
+        XCTAssertEqual(failSafeForwardingEnabled, false)
+        XCTAssertFalse(isInForwardingMode)
+        XCTAssertEqual(
+            CompatibilityTransitionPolicy.action(
+                forwardingEnabled: isInForwardingMode,
+                fullBypassActive: false,
+                portalCleared: false
+            ),
+            .establishScopedForwarding,
+            "After reconciling isInForwardingMode=false, a post-wake portal must re-establish DHCP forwarding"
+        )
+    }
 }

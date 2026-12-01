@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! HTTP captive-portal probe client backed by `reqwest`.
+//! HTTP captive-portal probe client and pluggable transport abstraction.
+//!
+//! All policy decisions (target URL, debug override file, 64 KiB body cap,
+//! UTF-8 boundary handling, and HTTP status/body classification) stay inside
+//! this module. macOS production runs over the injected `URLSession` transport
+//! (gaining native system proxy, PAC, WPAD, SOCKS, and Keychain/407 handling),
+//! while Rust unit tests and loopback overrides use `ReqwestHttpProbeClient`.
 
 use crate::connectivity::CaptiveHttpProbeEvidence;
 use crate::http_parse::{classify_http_probe, TransportErrorKind, EXPECTED_SUCCESS_MARKER};
 use futures::StreamExt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Apple's standard captive-portal detection endpoint.
 pub const DEFAULT_APPLE_PROBE_URL: &str = "http://captive.apple.com/hotspot-detect.html";
@@ -19,71 +25,123 @@ pub const MAX_PROBE_BODY_BYTES: usize = 64 * 1024;
 
 const DEBUG_CAPTIVE_FILE: &str = "/tmp/macdns-captive";
 
-/// Resolved proxy route candidate in failover priority order.
+/// Raw HTTP response produced by a [`CaptiveHttpTransport`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProxyRoute {
-    Direct,
-    /// Proxy URL accepted by `reqwest::Proxy::all` (`http://`, `https://`,
-    /// `socks5h://`, etc.).
-    Proxy(String),
+pub struct CaptiveHttpRawResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub truncated_at_limit: bool,
 }
 
-/// Pluggable per-probe system proxy resolver (live macOS `CFNetwork` settings,
-/// exceptions list, SOCKS, and PAC scripts in production; mock in unit tests).
+/// Pluggable raw HTTP GET transport for captive-portal probing.
 ///
-/// Returning `Err(...)` or `Ok(vec![])` fails closed without falling back to
-/// a direct connection, so mandatory proxy policies are never bypassed.
-pub trait SystemProxyResolver: Send + Sync {
-    fn resolve_routes<'a>(
+/// The transport must not follow HTTP redirects and must cap response bodies
+/// at `max_body_bytes` (setting `truncated_at_limit = true` when truncated).
+pub trait CaptiveHttpTransport: Send + Sync {
+    fn get<'a>(
         &'a self,
         url: &'a str,
         timeout: Duration,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<ProxyRoute>, String>> + Send + 'a>>;
+        max_body_bytes: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<CaptiveHttpRawResponse, TransportErrorKind>> + Send + 'a>>;
 }
 
-fn candidate_connect_timeout(remaining: Duration, remaining_candidates: usize) -> Option<Duration> {
-    if remaining_candidates <= 1 {
-        return None;
+/// Classifies a raw HTTP probe response using `macdns-captive`'s canonical
+/// rules, including safe truncation across trailing multibyte UTF-8 sequences.
+pub fn classify_probe_response(
+    status: u16,
+    body: &[u8],
+    truncated_at_limit: bool,
+) -> CaptiveHttpProbeEvidence {
+    if (300..=399).contains(&status) || status != 200 {
+        return classify_http_probe(TransportErrorKind::None, Some(i64::from(status)), None);
     }
-    let share = remaining / u32::try_from(remaining_candidates).unwrap_or(u32::MAX);
-    Some(share.max(Duration::from_millis(250)).min(remaining))
+
+    if truncated_at_limit {
+        let prefix = match std::str::from_utf8(body) {
+            Ok(text) => text,
+            Err(err) => {
+                // Truncating at `MAX_PROBE_BODY_BYTES` can split a trailing
+                // multibyte UTF-8 sequence (`error_len() == None`). Reject
+                // genuine malformed UTF-8 earlier in the stream as inconclusive.
+                if err.error_len().is_some() {
+                    return CaptiveHttpProbeEvidence::Inconclusive;
+                }
+                std::str::from_utf8(&body[..err.valid_up_to()]).unwrap_or("")
+            }
+        };
+        return if prefix.contains(EXPECTED_SUCCESS_MARKER) {
+            CaptiveHttpProbeEvidence::Normal
+        } else {
+            CaptiveHttpProbeEvidence::Captive
+        };
+    }
+
+    classify_http_probe(TransportErrorKind::None, Some(200), Some(body))
 }
 
-/// HTTP client for captive-portal probing.
-///
-/// Configured with no redirect following, no idle connection pooling, and
-/// live system-proxy resolution (matching `URLSession` on macOS) so networks
-/// that reach Apple's endpoint only through a configured proxy still confirm
-/// recovery once direct DoH succeeds.
+/// Captive HTTP probe client wired with a caller-supplied [`CaptiveHttpTransport`].
 #[derive(Clone)]
-pub struct ReqwestHttpProbeClient {
-    direct_client: reqwest::Client,
-    proxied_client_cache: Arc<Mutex<Option<(String, reqwest::Client)>>>,
-    proxy_resolver: Option<Arc<dyn SystemProxyResolver>>,
+pub struct TransportHttpProbeClient {
+    transport: Arc<dyn CaptiveHttpTransport>,
     timeout: Duration,
     honor_debug_file: bool,
 }
 
-impl std::fmt::Debug for ReqwestHttpProbeClient {
+impl std::fmt::Debug for TransportHttpProbeClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReqwestHttpProbeClient")
-            .field("has_proxy_resolver", &self.proxy_resolver.is_some())
+        f.debug_struct("TransportHttpProbeClient")
             .field("timeout", &self.timeout)
             .field("honor_debug_file", &self.honor_debug_file)
             .finish()
     }
 }
 
-impl ReqwestHttpProbeClient {
-    pub fn new(timeout: Duration) -> Result<Self, String> {
-        Self::with_proxy_resolver(timeout, None)
+impl TransportHttpProbeClient {
+    pub fn new(transport: Arc<dyn CaptiveHttpTransport>, timeout: Duration) -> Self {
+        Self {
+            transport,
+            timeout,
+            honor_debug_file: cfg!(debug_assertions),
+        }
     }
 
-    pub fn with_proxy_resolver(
-        timeout: Duration,
-        proxy_resolver: Option<Arc<dyn SystemProxyResolver>>,
-    ) -> Result<Self, String> {
-        let direct_client = reqwest::Client::builder()
+    pub fn with_debug_file(mut self, honor: bool) -> Self {
+        self.honor_debug_file = honor;
+        self
+    }
+
+    pub async fn probe_url(&self, url: &str) -> CaptiveHttpProbeEvidence {
+        if cfg!(debug_assertions)
+            && self.honor_debug_file
+            && std::path::Path::new(DEBUG_CAPTIVE_FILE).exists()
+        {
+            log::warn!("Simulating captive portal ({DEBUG_CAPTIVE_FILE} exists)");
+            return CaptiveHttpProbeEvidence::Captive;
+        }
+
+        match self
+            .transport
+            .get(url, self.timeout, MAX_PROBE_BODY_BYTES)
+            .await
+        {
+            Ok(resp) => classify_probe_response(resp.status, &resp.body, resp.truncated_at_limit),
+            Err(kind) => classify_http_probe(kind, None, None),
+        }
+    }
+}
+
+/// Direct `reqwest` HTTP probe client used in pure-Rust unit tests and loopback
+/// test hooks (no redirect following, no idle connection pooling, no proxy).
+#[derive(Clone, Debug)]
+pub struct ReqwestHttpProbeClient {
+    client: reqwest::Client,
+    honor_debug_file: bool,
+}
+
+impl ReqwestHttpProbeClient {
+    pub fn new(timeout: Duration) -> Result<Self, String> {
+        let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)
@@ -91,10 +149,7 @@ impl ReqwestHttpProbeClient {
             .build()
             .map_err(|err| err.to_string())?;
         Ok(Self {
-            direct_client,
-            proxied_client_cache: Arc::new(Mutex::new(None)),
-            proxy_resolver,
-            timeout,
+            client,
             honor_debug_file: cfg!(debug_assertions),
         })
     }
@@ -108,60 +163,6 @@ impl ReqwestHttpProbeClient {
         self
     }
 
-    fn build_direct_client(
-        &self,
-        connect_timeout: Option<Duration>,
-    ) -> Result<reqwest::Client, String> {
-        let Some(ct) = connect_timeout else {
-            return Ok(self.direct_client.clone());
-        };
-        reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .pool_max_idle_per_host(0)
-            .connect_timeout(ct)
-            .timeout(self.timeout)
-            .build()
-            .map_err(|err| err.to_string())
-    }
-
-    fn client_for_proxy(
-        &self,
-        proxy_uri: &str,
-        connect_timeout: Option<Duration>,
-    ) -> Result<reqwest::Client, String> {
-        if connect_timeout.is_none() {
-            let cache = self
-                .proxied_client_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if let Some((cached_uri, cached_client)) = cache.as_ref() {
-                if cached_uri == proxy_uri {
-                    return Ok(cached_client.clone());
-                }
-            }
-        }
-        let proxy = reqwest::Proxy::all(proxy_uri).map_err(|err| err.to_string())?;
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .proxy(proxy)
-            .redirect(reqwest::redirect::Policy::none())
-            .pool_max_idle_per_host(0)
-            .timeout(self.timeout);
-        if let Some(ct) = connect_timeout {
-            builder = builder.connect_timeout(ct);
-        }
-        let built = builder.build().map_err(|err| err.to_string())?;
-        if connect_timeout.is_none() {
-            let mut cache = self
-                .proxied_client_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            *cache = Some((proxy_uri.to_string(), built.clone()));
-        }
-        Ok(built)
-    }
-
     pub async fn probe_url(&self, url: &str) -> CaptiveHttpProbeEvidence {
         if cfg!(debug_assertions)
             && self.honor_debug_file
@@ -171,68 +172,21 @@ impl ReqwestHttpProbeClient {
             return CaptiveHttpProbeEvidence::Captive;
         }
 
-        let deadline = Instant::now() + self.timeout;
-        let routes = if macdns_config::address::is_loopback_url(url) {
-            vec![ProxyRoute::Direct]
-        } else if let Some(resolver) = &self.proxy_resolver {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return CaptiveHttpProbeEvidence::Error;
+        let response = match self.client.get(url).send().await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let kind = if err.is_redirect() {
+                    TransportErrorKind::TooManyRedirects
+                } else {
+                    TransportErrorKind::Other
+                };
+                return classify_http_probe(kind, None, None);
             }
-            match tokio::time::timeout(remaining, resolver.resolve_routes(url, remaining)).await {
-                Ok(Ok(resolved)) if !resolved.is_empty() => resolved,
-                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => return CaptiveHttpProbeEvidence::Error,
-            }
-        } else {
-            vec![ProxyRoute::Direct]
-        };
-
-        let mut response_opt = None;
-        let total_routes = routes.len();
-        for (idx, route) in routes.into_iter().enumerate() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return CaptiveHttpProbeEvidence::Error;
-            }
-            let per_candidate_connect = candidate_connect_timeout(remaining, total_routes - idx);
-            let client = match route {
-                ProxyRoute::Direct => match self.build_direct_client(per_candidate_connect) {
-                    Ok(c) => c,
-                    Err(_) => continue,
-                },
-                ProxyRoute::Proxy(ref proxy_uri) => {
-                    match self.client_for_proxy(proxy_uri, per_candidate_connect) {
-                        Ok(c) => c,
-                        Err(_) => continue,
-                    }
-                }
-            };
-            match client.get(url).timeout(remaining).send().await {
-                Ok(resp) => {
-                    response_opt = Some(resp);
-                    break;
-                }
-                Err(err) => {
-                    if err.is_connect() && idx + 1 < total_routes {
-                        continue;
-                    }
-                    let kind = if err.is_redirect() {
-                        TransportErrorKind::TooManyRedirects
-                    } else {
-                        TransportErrorKind::Other
-                    };
-                    return classify_http_probe(kind, None, None);
-                }
-            }
-        }
-
-        let Some(response) = response_opt else {
-            return CaptiveHttpProbeEvidence::Error;
         };
 
         let status = response.status().as_u16();
         if (300..=399).contains(&status) || status != 200 {
-            return classify_http_probe(TransportErrorKind::None, Some(i64::from(status)), None);
+            return classify_probe_response(status, &[], false);
         }
 
         let mut stream = response.bytes_stream();
@@ -264,27 +218,7 @@ impl ReqwestHttpProbeClient {
             }
         }
 
-        if exceeded_limit {
-            let prefix = match std::str::from_utf8(&body) {
-                Ok(text) => text,
-                Err(err) => {
-                    // Truncating at `MAX_PROBE_BODY_BYTES + 1` can split a trailing
-                    // multibyte UTF-8 sequence (error_len == None). Reject genuine
-                    // malformed UTF-8 earlier in the stream as inconclusive.
-                    if err.error_len().is_some() {
-                        return CaptiveHttpProbeEvidence::Inconclusive;
-                    }
-                    std::str::from_utf8(&body[..err.valid_up_to()]).unwrap_or("")
-                }
-            };
-            return if prefix.contains(EXPECTED_SUCCESS_MARKER) {
-                CaptiveHttpProbeEvidence::Normal
-            } else {
-                CaptiveHttpProbeEvidence::Captive
-            };
-        }
-
-        classify_http_probe(TransportErrorKind::None, Some(200), Some(&body))
+        classify_probe_response(status, &body, exceeded_limit)
     }
 }
 
@@ -487,105 +421,92 @@ mod tests {
         );
     }
 
-    struct StaticProxyResolver(Result<Vec<ProxyRoute>, String>);
+    struct StubTransport(Result<CaptiveHttpRawResponse, TransportErrorKind>);
 
-    impl SystemProxyResolver for StaticProxyResolver {
-        fn resolve_routes<'a>(
+    impl CaptiveHttpTransport for StubTransport {
+        fn get<'a>(
             &'a self,
             _url: &'a str,
             _timeout: Duration,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<ProxyRoute>, String>> + Send + 'a>> {
-            let routes = self.0.clone();
-            Box::pin(async move { routes })
-        }
-    }
-
-    struct HangingProxyResolver;
-
-    impl SystemProxyResolver for HangingProxyResolver {
-        fn resolve_routes<'a>(
-            &'a self,
-            _url: &'a str,
-            _timeout: Duration,
-        ) -> Pin<Box<dyn Future<Output = Result<Vec<ProxyRoute>, String>> + Send + 'a>> {
-            Box::pin(async move {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                Ok(vec![ProxyRoute::Direct])
-            })
+            _max_body_bytes: usize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<CaptiveHttpRawResponse, TransportErrorKind>> + Send + 'a,
+            >,
+        > {
+            let res = self.0.clone();
+            Box::pin(async move { res })
         }
     }
 
     #[tokio::test]
-    async fn probe_uses_system_proxy_and_pac_failover_for_non_loopback_urls() {
-        let stalled_listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind stalled proxy");
-        let stalled_addr = stalled_listener.local_addr().expect("stalled addr");
-        tokio::spawn(async move {
-            if let Ok((_socket, _)) = stalled_listener.accept().await {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-            }
-        });
-
-        let body = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let proxy_url = spawn_one_shot_server(resp.into_bytes()).await;
-        let proxy_origin = proxy_url
-            .strip_suffix("/hotspot-detect.html")
-            .expect("origin")
-            .to_string();
-
-        let resolver: Arc<dyn SystemProxyResolver> = Arc::new(StaticProxyResolver(Ok(vec![
-            ProxyRoute::Proxy(format!("socks5h://{stalled_addr}")),
-            ProxyRoute::Proxy(proxy_origin),
-        ])));
-        let client =
-            ReqwestHttpProbeClient::with_proxy_resolver(Duration::from_secs(2), Some(resolver))
-                .expect("build client")
-                .with_debug_file(false);
-
+    async fn transport_probe_classifies_normal_captive_redirect_truncated_utf8_and_errors() {
+        let normal = TransportHttpProbeClient::new(
+            Arc::new(StubTransport(Ok(CaptiveHttpRawResponse {
+                status: 200,
+                body: b"<HTML><TITLE>Success</TITLE></HTML>".to_vec(),
+                truncated_at_limit: false,
+            }))),
+            Duration::from_secs(2),
+        )
+        .with_debug_file(false);
         assert_eq!(
-            client
-                .probe_url("http://captive.example.test/hotspot-detect.html")
-                .await,
+            normal.probe_url(DEFAULT_APPLE_PROBE_URL).await,
             CaptiveHttpProbeEvidence::Normal
         );
-    }
 
-    #[tokio::test]
-    async fn probe_fails_closed_when_proxy_resolver_errors_or_hangs() {
-        let err_client = ReqwestHttpProbeClient::with_proxy_resolver(
-            Duration::from_secs(1),
-            Some(Arc::new(StaticProxyResolver(Err(
-                "Configured system proxy cannot be used".to_string(),
-            )))),
+        let redirect = TransportHttpProbeClient::new(
+            Arc::new(StubTransport(Ok(CaptiveHttpRawResponse {
+                status: 302,
+                body: Vec::new(),
+                truncated_at_limit: false,
+            }))),
+            Duration::from_secs(2),
         )
-        .expect("build client")
         .with_debug_file(false);
         assert_eq!(
-            err_client
-                .probe_url("http://captive.example.test/hotspot-detect.html")
-                .await,
-            CaptiveHttpProbeEvidence::Error
+            redirect.probe_url(DEFAULT_APPLE_PROBE_URL).await,
+            CaptiveHttpProbeEvidence::Captive
         );
 
-        let hanging_client = ReqwestHttpProbeClient::with_proxy_resolver(
-            Duration::from_millis(250),
-            Some(Arc::new(HangingProxyResolver)),
+        let mut split_utf8 = b"<HTML>Portal ".to_vec();
+        split_utf8.push(0xC3); // Leading byte of 'é' split at cap boundary
+        let truncated_portal = TransportHttpProbeClient::new(
+            Arc::new(StubTransport(Ok(CaptiveHttpRawResponse {
+                status: 200,
+                body: split_utf8,
+                truncated_at_limit: true,
+            }))),
+            Duration::from_secs(2),
         )
-        .expect("build client")
         .with_debug_file(false);
-        let started = Instant::now();
         assert_eq!(
-            hanging_client
-                .probe_url("http://captive.example.test/hotspot-detect.html")
-                .await,
+            truncated_portal.probe_url(DEFAULT_APPLE_PROBE_URL).await,
+            CaptiveHttpProbeEvidence::Captive
+        );
+
+        let malformed = TransportHttpProbeClient::new(
+            Arc::new(StubTransport(Ok(CaptiveHttpRawResponse {
+                status: 200,
+                body: vec![0xFF, 0xFE, b'x'],
+                truncated_at_limit: true,
+            }))),
+            Duration::from_secs(2),
+        )
+        .with_debug_file(false);
+        assert_eq!(
+            malformed.probe_url(DEFAULT_APPLE_PROBE_URL).await,
+            CaptiveHttpProbeEvidence::Inconclusive
+        );
+
+        let net_err = TransportHttpProbeClient::new(
+            Arc::new(StubTransport(Err(TransportErrorKind::Other))),
+            Duration::from_secs(2),
+        )
+        .with_debug_file(false);
+        assert_eq!(
+            net_err.probe_url(DEFAULT_APPLE_PROBE_URL).await,
             CaptiveHttpProbeEvidence::Error
         );
-        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

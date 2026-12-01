@@ -92,6 +92,208 @@ pub fn parse_key_validation_verdict(
     parse_key_validation_verdict_inner(data, status_code, now_unix, false, expected_key, "")
 }
 
+/// Parses a paid `validate-key` response and enforces signed `meta.scope`
+/// binding to this machine's fingerprint and MacDNS product ID.
+///
+/// - Any response carrying an explicit `meta.scope` that disagrees with the
+///   requested product or fingerprint (including negative responses such as a
+///   cross-product `PRODUCT_SCOPE_MISMATCH` replay) is rejected as
+///   [`KeyValidationVerdict::ProtocolFailure`] so it cannot overwrite the
+///   installed license or receipt.
+/// - Authorizing verdicts (`Valid`, `MachineActivationRequired`) and
+///   `PRODUCT_SCOPE_MISMATCH` require the expected `meta.scope` fields to be
+///   present and matching.
+pub fn parse_scoped_key_validation_verdict(
+    data: &[u8],
+    status_code: i64,
+    now_unix: f64,
+    expected_key: Option<&str>,
+    expected_fingerprint: &str,
+    expected_product_id: &str,
+) -> KeyValidationVerdict {
+    let verdict = parse_key_validation_verdict(data, status_code, now_unix, expected_key);
+    if matches!(verdict, KeyValidationVerdict::ProtocolFailure(_)) {
+        return verdict;
+    }
+    let Ok(Value::Object(json)) = serde_json::from_slice::<Value>(data) else {
+        return KeyValidationVerdict::ProtocolFailure("Invalid response format".to_string());
+    };
+    let Some(meta) = json.get("meta").and_then(Value::as_object) else {
+        return KeyValidationVerdict::ProtocolFailure("Invalid response format".to_string());
+    };
+
+    let scope = match meta.get("scope") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(scope)) => {
+            for (key, value) in scope {
+                match key.as_str() {
+                    "product" => {
+                        if value.as_str() != Some(expected_product_id) {
+                            return KeyValidationVerdict::ProtocolFailure(
+                                "Validation response product scope mismatch".to_string(),
+                            );
+                        }
+                    }
+                    "fingerprint" => {
+                        if value.as_str() != Some(expected_fingerprint) {
+                            return KeyValidationVerdict::ProtocolFailure(
+                                "Validation response fingerprint scope mismatch".to_string(),
+                            );
+                        }
+                    }
+                    _ => {
+                        let is_unset =
+                            value.is_null() || matches!(value, Value::Array(arr) if arr.is_empty());
+                        if !is_unset {
+                            return KeyValidationVerdict::ProtocolFailure(
+                                "Validation response contains unrequested scope constraint"
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+            Some(scope)
+        }
+        Some(_) => {
+            return KeyValidationVerdict::ProtocolFailure(
+                "Validation response has invalid scope".to_string(),
+            );
+        }
+    };
+
+    let code = meta.get("code").and_then(Value::as_str).unwrap_or("");
+    if code == "PRODUCT_SCOPE_MISMATCH"
+        && scope.and_then(|s| s.get("product")).and_then(Value::as_str) != Some(expected_product_id)
+    {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response missing expected product scope".to_string(),
+        );
+    }
+    if (code.ends_with("_SCOPE_MISMATCH")
+        && code != "PRODUCT_SCOPE_MISMATCH"
+        && code != "FINGERPRINT_SCOPE_MISMATCH")
+        || code.ends_with("_SCOPE_EMPTY")
+        || code.ends_with("_SCOPE_REQUIRED")
+        || matches!(
+            code,
+            "ENTITLEMENTS_MISSING" | "COMPONENTS_MISSING" | "NO_ENTITLEMENTS" | "NO_COMPONENTS"
+        )
+    {
+        return KeyValidationVerdict::ProtocolFailure(format!(
+            "Validation response rejected unrequested scope: {code}"
+        ));
+    }
+
+    if !matches!(
+        verdict,
+        KeyValidationVerdict::Valid { .. } | KeyValidationVerdict::MachineActivationRequired { .. }
+    ) {
+        return verdict;
+    }
+
+    let Some(scope) = scope else {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response missing signed scope".to_string(),
+        );
+    };
+    if scope.get("product").and_then(Value::as_str) != Some(expected_product_id) {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response product scope mismatch".to_string(),
+        );
+    }
+    if scope.get("fingerprint").and_then(Value::as_str) != Some(expected_fingerprint) {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response fingerprint scope mismatch".to_string(),
+        );
+    }
+    verdict
+}
+
+/// Extracts the verified `license_id` from a signature-verified stored paid
+/// `validate-key` receipt body bound to `(expected_key, expected_fingerprint,
+/// expected_product_id)`.
+///
+/// Only a verified receipt proves which Keygen license ID belongs to an
+/// installed paid key; `licenseId` from the user-writable `license.json` must
+/// never override signed responses.
+pub fn verified_paid_license_id_from_receipt_body(
+    body: &[u8],
+    validated_at_unix: f64,
+    expected_key: &str,
+    expected_fingerprint: &str,
+    expected_product_id: &str,
+) -> Option<String> {
+    match parse_scoped_key_validation_verdict(
+        body,
+        200,
+        validated_at_unix,
+        Some(expected_key),
+        expected_fingerprint,
+        expected_product_id,
+    ) {
+        KeyValidationVerdict::Valid { license_id, .. } => Some(license_id),
+        _ => None,
+    }
+}
+
+/// Parses a `validate-key` response for an already-installed paid license.
+///
+/// In addition to [`parse_scoped_key_validation_verdict`]:
+/// - Every verdict (`Valid`, `MachineActivationRequired`, `Invalid`, `Expired`,
+///   `Suspended`) must carry a signed `data` object identifying this installed
+///   license: `data.id == expected_license_id` when a trusted ID (derived from
+///   a verified signed receipt or earlier verified Keygen response) is known,
+///   or `data.attributes.key == expected_key` when no trusted ID is available.
+/// - An unbound negative such as `NOT_FOUND` with `data: null` becomes
+///   `ProtocolFailure` so it cannot overwrite a valid installed receipt and drop
+///   DNS protection; retries keep checking and offline grace still expires
+///   fail-closed at 72 h.
+pub fn parse_installed_key_validation_verdict(
+    data: &[u8],
+    status_code: i64,
+    now_unix: f64,
+    expected_key: &str,
+    expected_license_id: Option<&str>,
+    expected_fingerprint: &str,
+    expected_product_id: &str,
+) -> KeyValidationVerdict {
+    let verdict = parse_scoped_key_validation_verdict(
+        data,
+        status_code,
+        now_unix,
+        Some(expected_key),
+        expected_fingerprint,
+        expected_product_id,
+    );
+    if matches!(verdict, KeyValidationVerdict::ProtocolFailure(_)) {
+        return verdict;
+    }
+    let Ok(Value::Object(json)) = serde_json::from_slice::<Value>(data) else {
+        return KeyValidationVerdict::ProtocolFailure("Invalid response format".to_string());
+    };
+    let Some(data_obj) = json.get("data").and_then(Value::as_object) else {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response does not identify installed license".to_string(),
+        );
+    };
+    let response_id = data_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    let response_key = signed_license_key(data_obj);
+    let matches_installed = match expected_license_id.filter(|id| !id.is_empty()) {
+        Some(expected_id) => response_id == Some(expected_id),
+        None => response_key == Some(expected_key),
+    };
+    if !matches_installed {
+        return KeyValidationVerdict::ProtocolFailure(
+            "Validation response does not match installed license".to_string(),
+        );
+    }
+    verdict
+}
+
 /// Parameterized variant supporting the ABI op's optional trial policy check.
 pub fn parse_key_validation_verdict_with_policy(
     data: &[u8],
@@ -620,6 +822,475 @@ mod tests {
                 validated_at: VALIDATED_AT,
                 expires_at: Some(EXPIRY_2030),
             })
+        );
+    }
+
+    #[test]
+    fn scoped_key_validation_requires_matching_fingerprint_and_product() {
+        let matching = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            parse_scoped_key_validation_verdict(
+                matching.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Valid {
+                license_id: "license-1".to_string(),
+                expires_at: Some(EXPIRY_2030),
+            }
+        );
+
+        let wrong_fingerprint = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"other-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                wrong_fingerprint.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let wrong_product = r#"{"meta":{"valid":true,"code":"VALID","scope":{"fingerprint":"this-mac","product":"other-product"}},"data":{"id":"license-1","attributes":{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}"#;
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                wrong_product.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let missing_scope = r#"{"meta":{"valid":true,"code":"VALID"},"data":{"id":"license-1","attributes":{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}"#;
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                missing_scope.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+    }
+
+    #[test]
+    fn scoped_key_validation_requires_scope_on_machine_activation_required() {
+        let matching = format!(
+            r#"{{"meta":{{"valid":false,"code":"NO_MACHINE","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            parse_scoped_key_validation_verdict(
+                matching.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::MachineActivationRequired {
+                license_id: "license-1".to_string(),
+                expires_at: Some(EXPIRY_2030),
+            }
+        );
+
+        let wrong_product = r#"{"meta":{"valid":false,"code":"NO_MACHINE","scope":{"fingerprint":"this-mac","product":"other-product"}},"data":{"id":"license-1","attributes":{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}"#;
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                wrong_product.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let wrong_fingerprint = format!(
+            r#"{{"meta":{{"valid":false,"code":"NO_MACHINE","scope":{{"fingerprint":"other-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                wrong_fingerprint.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+    }
+
+    #[test]
+    fn scoped_key_validation_rejects_cross_scope_negative_replays() {
+        // Replayed PRODUCT_SCOPE_MISMATCH from a query scoped to another product
+        // must be treated as ProtocolFailure so it cannot invalidate an installed license.
+        let cross_product_mismatch = r#"{"meta":{"valid":false,"code":"PRODUCT_SCOPE_MISMATCH","scope":{"fingerprint":"this-mac","product":"other-product"}},"data":{"id":"license-1","attributes":{"key":"paid-key"}}}"#;
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                cross_product_mismatch.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let unscoped_product_mismatch = r#"{"meta":{"valid":false,"code":"PRODUCT_SCOPE_MISMATCH"},"data":{"id":"license-1","attributes":{"key":"paid-key"}}}"#;
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                unscoped_product_mismatch.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        // Genuine PRODUCT_SCOPE_MISMATCH carrying this MacDNS product scope stays Invalid.
+        let genuine_product_mismatch = format!(
+            r#"{{"meta":{{"valid":false,"code":"PRODUCT_SCOPE_MISMATCH","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert_eq!(
+            parse_scoped_key_validation_verdict(
+                genuine_product_mismatch.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Invalid
+        );
+
+        // Explicit mismatched fingerprint on any negative verdict is also ProtocolFailure.
+        let wrong_fp_negative = format!(
+            r#"{{"meta":{{"valid":false,"code":"SUSPENDED","scope":{{"fingerprint":"other-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                wrong_fp_negative.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+    }
+
+    #[test]
+    fn installed_key_validation_rejects_unbound_not_found_with_null_data() {
+        let unbound_not_found = r#"{"meta":{"valid":false,"code":"NOT_FOUND"},"data":null}"#;
+        // Candidate key validation still reports Invalid so mistyped keys fail fast.
+        assert_eq!(
+            parse_scoped_key_validation_verdict(
+                unbound_not_found.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Invalid
+        );
+        // Already-installed paid license rejects unbound NOT_FOUND as ProtocolFailure.
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                unbound_not_found.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        // Negative verdict naming a different license ID is rejected.
+        let wrong_id = format!(
+            r#"{{"meta":{{"valid":false,"code":"SUSPENDED","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-other","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                wrong_id.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        // Negative verdict identifying the installed license ID is accepted.
+        let matching_id = format!(
+            r#"{{"meta":{{"valid":false,"code":"SUSPENDED","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert_eq!(
+            parse_installed_key_validation_verdict(
+                matching_id.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Suspended
+        );
+
+        // When no license ID is stored yet, matching signed key is required.
+        assert_eq!(
+            parse_installed_key_validation_verdict(
+                matching_id.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                None,
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Suspended
+        );
+        let missing_key_when_no_id = format!(
+            r#"{{"meta":{{"valid":false,"code":"EXPIRED","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{}}}}}}"#
+        );
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                missing_key_when_no_id.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                None,
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+    }
+
+    #[test]
+    fn scoped_key_validation_rejects_unrequested_scope_mismatches_and_extra_constraints() {
+        // POLICY_SCOPE_MISMATCH is never requested by paid validate-key and must be ProtocolFailure.
+        let policy_mismatch = format!(
+            r#"{{"meta":{{"valid":false,"code":"POLICY_SCOPE_MISMATCH","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                policy_mismatch.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let entitlements_missing = format!(
+            r#"{{"meta":{{"valid":false,"code":"ENTITLEMENTS_MISSING","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                entitlements_missing.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        for empty_code in ["ENTITLEMENTS_SCOPE_EMPTY", "COMPONENTS_SCOPE_EMPTY"] {
+            let empty_scope_resp = format!(
+                r#"{{"meta":{{"valid":false,"code":"{empty_code}","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}","entitlements":[],"components":[]}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+            );
+            assert!(
+                matches!(
+                    parse_scoped_key_validation_verdict(
+                        empty_scope_resp.as_bytes(),
+                        200,
+                        NOW,
+                        Some("paid-key"),
+                        "this-mac",
+                        PRODUCT_ID,
+                    ),
+                    KeyValidationVerdict::ProtocolFailure(_)
+                ),
+                "{empty_code} must be treated as ProtocolFailure"
+            );
+        }
+
+        // Non-null unrequested scope constraint on any verdict is rejected.
+        let extra_policy_scope = format!(
+            r#"{{"meta":{{"valid":false,"code":"SUSPENDED","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}","policy":"other-pol"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_scoped_key_validation_verdict(
+                extra_policy_scope.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        // Keygen's echoed null / empty-array placeholders for unrequested scope fields are accepted.
+        let with_unset_scope_fields = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}","policy":null,"entitlements":[]}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            parse_scoped_key_validation_verdict(
+                with_unset_scope_fields.as_bytes(),
+                200,
+                NOW,
+                Some("paid-key"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Valid {
+                license_id: "license-1".to_string(),
+                expires_at: Some(EXPIRY_2030),
+            }
+        );
+    }
+
+    #[test]
+    fn installed_key_validation_enforces_trusted_id_on_valid_and_activation_required() {
+        let legacy_other_activation = format!(
+            r#"{{"meta":{{"valid":false,"code":"NO_MACHINE","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-other","attributes":{{"expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                legacy_other_activation.as_bytes(),
+                200,
+                NOW,
+                "legacy-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let legacy_other_valid = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-other","attributes":{{"expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                legacy_other_valid.as_bytes(),
+                200,
+                NOW,
+                "legacy-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+
+        let legacy_same_activation = format!(
+            r#"{{"meta":{{"valid":false,"code":"NO_MACHINE","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            parse_installed_key_validation_verdict(
+                legacy_same_activation.as_bytes(),
+                200,
+                NOW,
+                "legacy-key",
+                Some("license-1"),
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::MachineActivationRequired {
+                license_id: "license-1".to_string(),
+                expires_at: Some(EXPIRY_2030),
+            }
+        );
+
+        let valid_receipt = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            verified_paid_license_id_from_receipt_body(
+                valid_receipt.as_bytes(),
+                NOW,
+                "legacy-key",
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            Some("license-1".to_string())
+        );
+
+        // Without a trusted expected_license_id, Valid and MachineActivationRequired
+        // must carry a matching signed attributes.key (rejecting keyless legacy replies).
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                legacy_same_activation.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                None,
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+        assert!(matches!(
+            parse_installed_key_validation_verdict(
+                valid_receipt.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                None,
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::ProtocolFailure(_)
+        ));
+        let keyed_valid = format!(
+            r#"{{"meta":{{"valid":true,"code":"VALID","scope":{{"fingerprint":"this-mac","product":"{PRODUCT_ID}"}}}},"data":{{"id":"license-1","attributes":{{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}}}}"#
+        );
+        assert_eq!(
+            parse_installed_key_validation_verdict(
+                keyed_valid.as_bytes(),
+                200,
+                NOW,
+                "paid-key",
+                None,
+                "this-mac",
+                PRODUCT_ID,
+            ),
+            KeyValidationVerdict::Valid {
+                license_id: "license-1".to_string(),
+                expires_at: Some(EXPIRY_2030),
+            }
         );
     }
 }

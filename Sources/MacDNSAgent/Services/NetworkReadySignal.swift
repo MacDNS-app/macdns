@@ -19,7 +19,7 @@ actor NetworkReadySignal {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var timeoutTask: Task<Void, Never>?
 
-    private init() {}
+    init() {}
 
     /// Never throws and never cancels individual waiters.
     func wait() async {
@@ -30,9 +30,17 @@ actor NetworkReadySignal {
     }
 
     /// Idempotent. Logs the release reason for post-mortem correlation with
-    /// other agent events.
-    func markReady(reason: String) {
+    /// other agent events. When `ifStillCurrent` is supplied, it is evaluated
+    /// immediately before releasing so a stale healthy outcome cannot unblock
+    /// deferred tasks after a newer network transition invalidated it.
+    func markReady(
+        reason: String,
+        ifStillCurrent: (@Sendable () -> Bool)? = nil
+    ) {
         guard !isReady else { return }
+        if let ifStillCurrent, !ifStillCurrent() {
+            return
+        }
         isReady = true
         let count = waiters.count
         AgentLogger.shared.info(

@@ -152,6 +152,9 @@ fn eval_inner(meta: Option<&[u8]>) -> Result<Value, ProtocolError> {
         }
         "compatibility_transition_action" => op_compatibility_transition_action(obj),
         "forwarding_next_intent" => op_forwarding_next_intent(obj),
+        "forwarding_next_approval_restoration_intent" => {
+            op_forwarding_next_approval_restoration_intent(obj)
+        }
         "forwarding_is_current_intent" => op_forwarding_is_current_intent(obj),
         "forwarding_may_publish" => op_forwarding_may_publish(obj),
         "forwarding_generation_after_fail_safe" => op_forwarding_generation_after_fail_safe(obj),
@@ -704,6 +707,45 @@ fn op_forwarding_next_intent(meta: &Map<String, Value>) -> Result<Value, Protoco
         req_u64(meta, "current_lifecycle_generation")?,
         req_u64(meta, "callback_lifecycle_generation")?,
         req_bool(meta, "accepting_callbacks")?,
+        req_bool(meta, "is_stopping")?,
+        req_bool(meta, "resolver_running")?,
+        req_bool(meta, "captive_bypass_enabled")?,
+    );
+    match intent {
+        Some(intent) => Ok(json!({
+            "accepted": true,
+            "stop_generation": intent.stop_generation,
+            "transition_generation": intent.transition_generation,
+        })),
+        None => Ok(json!({
+            "accepted": false,
+            "stop_generation": null,
+            "transition_generation": null,
+        })),
+    }
+}
+
+fn op_forwarding_next_approval_restoration_intent(
+    meta: &Map<String, Value>,
+) -> Result<Value, ProtocolError> {
+    check_allowed_keys(
+        meta,
+        &[
+            "op",
+            "current_stop_generation",
+            "current_transition_generation",
+            "current_lifecycle_generation",
+            "expected_lifecycle_generation",
+            "is_stopping",
+            "resolver_running",
+            "captive_bypass_enabled",
+        ],
+    )?;
+    let intent = ForwardingTransitionPolicy::next_approval_restoration_intent(
+        req_u64(meta, "current_stop_generation")?,
+        req_u64(meta, "current_transition_generation")?,
+        req_u64(meta, "current_lifecycle_generation")?,
+        req_u64(meta, "expected_lifecycle_generation")?,
         req_bool(meta, "is_stopping")?,
         req_bool(meta, "resolver_running")?,
         req_bool(meta, "captive_bypass_enabled")?,

@@ -22,14 +22,26 @@ public struct CaptiveBindings {
     public typealias CaptiveEventCallbackFn =
         @convention(c) (Int32, Int32, Int32, UInt64, UInt64, UInt64) -> Void
     public typealias CaptiveDHCPRefreshCallbackFn = @convention(c) () -> Void
+    public typealias PlatformHttpReplySinkFn =
+        @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void
+    public typealias PlatformHttpTransportCallbackFn =
+        @convention(c) (
+            UInt64,
+            UnsafePointer<UInt8>?,
+            Int,
+            UnsafeMutableRawPointer?,
+            PlatformHttpReplySinkFn
+        ) -> Void
 
     typealias DnsCaptiveEvalJsonFn =
         @convention(c) (UnsafePointer<UInt8>?, Int) -> UnsafeMutablePointer<CChar>?
     typealias DnsCaptiveFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
     typealias SetEventCallbackFn = @convention(c) (CaptiveEventCallbackFn?) -> Int32
     typealias SetDHCPRefreshCallbackFn = @convention(c) (CaptiveDHCPRefreshCallbackFn?) -> Int32
+    typealias SetHttpTransportFn = @convention(c) (PlatformHttpTransportCallbackFn?) -> Int32
     typealias SetDHCPServersFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> Int32
     typealias InvalidateNetworkFn = @convention(c) () -> Int32
+    typealias SupersedeProbesFn = @convention(c) () -> Int32
     typealias CurrentProbeGenerationFn = @convention(c) () -> UInt64
     typealias GetStatusFn = @convention(c) () -> Int32
     typealias ForceRecheckFn = @convention(c) (Int32, UInt64) -> Int32
@@ -39,8 +51,10 @@ public struct CaptiveBindings {
     let fnCaptiveFreeJson: DnsCaptiveFreeJsonFn
     let fnSetEventCallback: SetEventCallbackFn
     let fnSetDHCPRefreshCallback: SetDHCPRefreshCallbackFn
+    let fnSetHttpTransport: SetHttpTransportFn
     let fnSetDHCPServers: SetDHCPServersFn
     let fnInvalidateNetwork: InvalidateNetworkFn
+    let fnSupersedeProbes: SupersedeProbesFn
     let fnCurrentProbeGeneration: CurrentProbeGenerationFn
     let fnGetStatus: GetStatusFn
     let fnForceRecheck: ForceRecheckFn
@@ -73,11 +87,17 @@ public struct CaptiveBindings {
         else {
             return .failure(.symbolMissing("dns_captive_set_dhcp_refresh_callback"))
         }
+        guard let fnSetHttpTransport: SetHttpTransportFn = sym("dns_captive_set_http_transport_callback") else {
+            return .failure(.symbolMissing("dns_captive_set_http_transport_callback"))
+        }
         guard let fnSetDHCPServers: SetDHCPServersFn = sym("dns_captive_set_dhcp_servers") else {
             return .failure(.symbolMissing("dns_captive_set_dhcp_servers"))
         }
         guard let fnInvalidateNetwork: InvalidateNetworkFn = sym("dns_captive_invalidate_network") else {
             return .failure(.symbolMissing("dns_captive_invalidate_network"))
+        }
+        guard let fnSupersedeProbes: SupersedeProbesFn = sym("dns_captive_supersede_pending_probes") else {
+            return .failure(.symbolMissing("dns_captive_supersede_pending_probes"))
         }
         guard let fnCurrentProbeGeneration: CurrentProbeGenerationFn = sym("dns_captive_current_probe_generation")
         else {
@@ -98,8 +118,10 @@ public struct CaptiveBindings {
                 fnCaptiveFreeJson: fnCaptiveFreeJson,
                 fnSetEventCallback: fnSetEventCallback,
                 fnSetDHCPRefreshCallback: fnSetDHCPRefreshCallback,
+                fnSetHttpTransport: fnSetHttpTransport,
                 fnSetDHCPServers: fnSetDHCPServers,
                 fnInvalidateNetwork: fnInvalidateNetwork,
+                fnSupersedeProbes: fnSupersedeProbes,
                 fnCurrentProbeGeneration: fnCurrentProbeGeneration,
                 fnGetStatus: fnGetStatus,
                 fnForceRecheck: fnForceRecheck,
@@ -124,6 +146,14 @@ public struct CaptiveBindings {
         return bindings.fnSetDHCPRefreshCallback(callback) == 1
     }
 
+    public static func setHttpTransportCallback(
+        _ callback: PlatformHttpTransportCallbackFn?,
+        dylib: CoreDylib = .shared
+    ) -> Bool {
+        guard case .success(let bindings) = load(from: dylib) else { return false }
+        return bindings.fnSetHttpTransport(callback) == 1
+    }
+
     public static func setDHCPServers(
         _ servers: [String],
         dylib: CoreDylib = .shared
@@ -142,6 +172,11 @@ public struct CaptiveBindings {
     public static func invalidateNetwork(dylib: CoreDylib = .shared) -> Bool {
         guard case .success(let bindings) = load(from: dylib) else { return false }
         return bindings.fnInvalidateNetwork() == 1
+    }
+
+    public static func supersedePendingProbes(dylib: CoreDylib = .shared) -> Bool {
+        guard case .success(let bindings) = load(from: dylib) else { return false }
+        return bindings.fnSupersedeProbes() == 1
     }
 
     public static func currentProbeGeneration(dylib: CoreDylib = .shared) -> UInt64 {

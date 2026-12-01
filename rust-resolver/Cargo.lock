@@ -846,11 +846,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
- "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
- "windows-registry",
 ]
 
 [[package]]
@@ -1153,7 +1151,6 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "log",
- "macdns-config",
  "reqwest",
  "serde_json",
  "tokio",

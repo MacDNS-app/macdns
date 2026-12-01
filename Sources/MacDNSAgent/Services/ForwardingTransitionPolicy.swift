@@ -128,6 +128,46 @@ enum ForwardingTransitionPolicy {
         )
     }
 
+    static func nextApprovalRestorationIntent(
+        currentStopGeneration: UInt64,
+        currentTransitionGeneration: UInt64,
+        currentLifecycleGeneration: UInt64,
+        expectedLifecycleGeneration: UInt64,
+        isStopping: Bool,
+        resolverRunning: Bool,
+        captiveBypassEnabled: Bool,
+        dylib: CoreDylib = .shared
+    ) -> ForwardingTransitionIntent? {
+        let op = "forwarding_next_approval_restoration_intent"
+        let meta: [String: Any] = [
+            "op": op,
+            "current_stop_generation": NSNumber(value: currentStopGeneration),
+            "current_transition_generation": NSNumber(value: currentTransitionGeneration),
+            "current_lifecycle_generation": NSNumber(value: currentLifecycleGeneration),
+            "expected_lifecycle_generation": NSNumber(value: expectedLifecycleGeneration),
+            "is_stopping": isStopping,
+            "resolver_running": resolverRunning,
+            "captive_bypass_enabled": captiveBypassEnabled,
+        ]
+        guard
+            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
+            case .success(let accepted) = CaptiveOp.boolean(data, "accepted", op: op),
+            accepted,
+            case .success(let stopGeneration) = CaptiveOp.nullableUInt64(data, "stop_generation", op: op),
+            case .success(let transitionGeneration) = CaptiveOp.nullableUInt64(
+                data, "transition_generation", op: op
+            ),
+            let stopGeneration,
+            let transitionGeneration
+        else {
+            return nil
+        }
+        return ForwardingTransitionIntent(
+            stopGeneration: stopGeneration,
+            transitionGeneration: transitionGeneration
+        )
+    }
+
     static func isCurrentIntent(
         _ intent: ForwardingTransitionIntent,
         currentStopGeneration: UInt64,

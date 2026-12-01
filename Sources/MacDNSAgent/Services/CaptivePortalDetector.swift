@@ -64,6 +64,25 @@ private let captiveDetectorDhcpRefreshCallback: CaptiveBindings.CaptiveDHCPRefre
     CaptivePortalDetector.shared.refreshDHCPServersForProbe()
 }
 
+private let captiveDetectorHttpTransportCallback: CaptiveBindings.PlatformHttpTransportCallbackFn = {
+    _, reqPtr, reqLen, replyCtx, replySink in
+    let replyData: Data
+    if let reqPtr, reqLen > 0 {
+        let requestData = Data(bytes: reqPtr, count: reqLen)
+        replyData = MacOSURLSessionTransport.perform(requestData: requestData)
+    } else {
+        replyData = MacOSURLSessionTransport.encodeReply(
+            .failure(kind: "invalid_request", message: "Empty HTTP request")
+        )
+    }
+    replyData.withUnsafeBytes { raw in
+        guard let base = raw.bindMemory(to: UInt8.self).baseAddress, !replyData.isEmpty else {
+            return
+        }
+        replySink(replyCtx, base, replyData.count)
+    }
+}
+
 // MARK: - CaptivePortalDetector
 
 /// Thin Swift facade over the Rust captive-portal detector runtime in
@@ -104,7 +123,8 @@ class CaptivePortalDetector {
         guard !alreadyInstalled else { return }
         let eventOK = CaptiveBindings.setEventCallback(captiveDetectorEventCallback)
         let dhcpOK = CaptiveBindings.setDHCPRefreshCallback(captiveDetectorDhcpRefreshCallback)
-        if eventOK && dhcpOK {
+        let httpOK = CaptiveBindings.setHttpTransportCallback(captiveDetectorHttpTransportCallback)
+        if eventOK && dhcpOK && httpOK {
             eventDeliveryLock.withLock { callbacksInstalled = true }
         }
     }
@@ -119,6 +139,14 @@ class CaptivePortalDetector {
         eventDeliveryLock.withLock {
             dispatchEpoch &+= 1
             _ = CaptiveBindings.invalidateNetwork()
+            dispatchEpoch &+= 1
+        }
+    }
+
+    func supersedePendingCallbacks() {
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.supersedePendingProbes()
             dispatchEpoch &+= 1
         }
     }

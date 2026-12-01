@@ -11,9 +11,14 @@ protocol AgentLicenseControlling: AnyObject, Sendable {
     func cachedServiceAllowed() -> Bool
     func ensureValidLicense() async -> Bool
     func setServicesRunning(_ running: Bool)
+    func reconcileAfterWake()
     func getLicenseInfo() async -> LicenseInfo
     func activateLicense(key: String) async -> LicenseActivationResult
     func validateLicense() async -> LicenseInfo
+}
+
+extension AgentLicenseControlling {
+    func reconcileAfterWake() {}
 }
 
 final class LiveAgentLicenseController: AgentLicenseControlling, @unchecked Sendable {
@@ -34,6 +39,10 @@ final class LiveAgentLicenseController: AgentLicenseControlling, @unchecked Send
         LicenseManager.shared.setServicesRunning(running)
     }
 
+    func reconcileAfterWake() {
+        LicenseManager.shared.reconcileAfterWake()
+    }
+
     func getLicenseInfo() async -> LicenseInfo {
         await LicenseManager.shared.getLicenseInfo()
     }
@@ -50,6 +59,7 @@ final class LiveAgentLicenseController: AgentLicenseControlling, @unchecked Send
 protocol AgentCaptivePortalDetecting: AnyObject {
     var delegate: CaptivePortalDetectorDelegate? { get set }
     func invalidateForNetworkTransition()
+    func supersedePendingCallbacks()
     func getCurrentStatus() -> CaptivePortalStatus
     func forceRecheck(
         trigger: CaptivePortalRecheckTrigger,
@@ -60,6 +70,10 @@ protocol AgentCaptivePortalDetecting: AnyObject {
         failureCount: Int,
         maxFailures: Int
     )
+}
+
+extension AgentCaptivePortalDetecting {
+    func supersedePendingCallbacks() {}
 }
 
 extension CaptivePortalDetector: AgentCaptivePortalDetecting {}
@@ -167,6 +181,8 @@ struct AgentTestEnvironment {
     /// The configuration core behind admission and the runtime policy
     /// snapshot. Production uses `CoreDylib.shared`.
     let configCore: CoreDylib
+    /// Optional override for the approval-lapsed restoration retry delay in tests.
+    let captiveProtectionRestoreRetryInterval: TimeInterval?
 
     var resolverPaths: ResolverModule.Paths {
         ResolverModule.Paths(
@@ -217,7 +233,8 @@ struct AgentTestEnvironment {
             blocklistStore: StateFileBlocklistSettingsStore.shared,
             blocklistManager: BlocklistManager.shared,
             allowlistManager: AllowlistManager.shared,
-            configCore: .shared
+            configCore: .shared,
+            captiveProtectionRestoreRetryInterval: nil
         )
     }
 }

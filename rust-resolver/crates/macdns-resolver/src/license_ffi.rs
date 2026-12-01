@@ -9,6 +9,8 @@
 //! `dns_license_engine_command_json`). Every export catches panics and returns
 //! a sentinel so unwinding never crosses the C boundary.
 
+use crate::http_transport_ffi::{FfiKeygenHttpTransport, PlatformHttpTransportCallback};
+use macdns_license::client::KeygenHttpTransport;
 use macdns_license::manager::{
     license_status_code, system_wall_clock_secs, LicenseEngineConfig, LicenseManager,
 };
@@ -352,6 +354,7 @@ pub unsafe extern "C" fn dns_license_engine_create(
     mono_clock_cb: Option<LicenseClockCallback>,
     fingerprint_cb: Option<LicenseFingerprintCallback>,
     retry_sleep_cb: Option<LicenseRetrySleepCallback>,
+    http_transport_cb: Option<PlatformHttpTransportCallback>,
 ) -> u64 {
     catch_unwind(AssertUnwindSafe(|| -> u64 {
         if config_ptr.is_null() || config_len == 0 || config_len > MAX_HARDWARE_META_BYTES {
@@ -409,8 +412,19 @@ pub unsafe extern "C" fn dns_license_engine_create(
                 as Arc<dyn Fn(f64) + Send + Sync>
         });
 
-        let proxy_resolver: Arc<dyn macdns_license::client::SystemProxyResolver> =
-            Arc::new(crate::macos_proxy::MacosLicenseProxyResolver);
+        let expected_host = if engine_config.expected_host.is_empty() {
+            macdns_license::verifier::EXPECTED_HOST.to_string()
+        } else {
+            engine_config.expected_host.clone()
+        };
+        let transport: Option<Arc<dyn KeygenHttpTransport>> = http_transport_cb.map(|cb| {
+            Arc::new(FfiKeygenHttpTransport::new(
+                callback_ctx,
+                cb,
+                engine_config.base_url_override.clone(),
+                expected_host,
+            )) as Arc<dyn KeygenHttpTransport>
+        });
         #[cfg(target_os = "macos")]
         let host_metadata_provider: Option<
             Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
@@ -420,8 +434,8 @@ pub unsafe extern "C" fn dns_license_engine_create(
             Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
         > = None;
 
-        // Build within the persistent Tokio runtime context so reqwest / tasks
-        // always see the right runtime handle.
+        // Build within the persistent Tokio runtime context so tasks always see
+        // the right runtime handle.
         let _guard = license_runtime().enter();
         let engine = match LicenseManager::from_config_with_platform_hooks(
             engine_config,
@@ -430,7 +444,7 @@ pub unsafe extern "C" fn dns_license_engine_create(
             fingerprint_provider,
             on_status_change,
             retry_sleep,
-            Some(proxy_resolver),
+            transport,
             host_metadata_provider,
         ) {
             Ok(engine) => engine,
@@ -637,7 +651,17 @@ mod tests {
 
         // SAFETY: `cfg` bytes live for the call.
         let handle = unsafe {
-            dns_license_engine_create(1, cfg.as_ptr(), cfg.len(), None, None, None, None, None)
+            dns_license_engine_create(
+                1,
+                cfg.as_ptr(),
+                cfg.len(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         };
         assert_ne!(handle, 0);
 

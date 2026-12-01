@@ -151,7 +151,7 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
             "revocation must abort when the approval it evaluated is no longer current"
         )
         let restore = try XCTUnwrap(
-            revocation.range(of: "restoreProtectionAfterApprovalLapsed()")
+            revocation.range(of: "restoreProtectionAfterApprovalLapsed(")
         )
 
         XCTAssertTrue(
@@ -278,6 +278,46 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
         XCTAssertFalse(
             CaptivePortalFullBypassApproval.self is any Codable.Type,
             "the approval must stay memory-only"
+        )
+    }
+
+    /// Approval expiry must use wall-clock deadlines and wake must reconcile
+    /// both license admission and captive approval so macOS sleep cannot extend
+    /// either window past its deadline.
+    func testWakeAndApprovalExpiryUseWallClockAndReconcileOnWake() throws {
+        let timerBody = try methodBody(
+            of: "private func startCaptiveApprovalExpiryTimer",
+            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+        )
+        XCTAssertTrue(
+            timerBody.contains("wallDeadline:"),
+            "approval expiry timer must schedule against wall-clock time so macOS sleep does not extend the 900s bypass window"
+        )
+        XCTAssertFalse(
+            timerBody.contains("timer.schedule(deadline:"),
+            "approval expiry timer must not use monotonic DispatchTime"
+        )
+
+        let wakeBody = try methodBody(
+            of: "func systemDidWake",
+            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+        )
+        XCTAssertTrue(
+            wakeBody.contains("reconcileAfterWake()"),
+            "systemDidWake must ask license admission to reconcile deadlines elapsed during sleep"
+        )
+        XCTAssertTrue(
+            wakeBody.contains("enqueueCaptiveApprovalReconciliation()"),
+            "systemDidWake must reconcile captive bypass approval expiry on wake"
+        )
+
+        let recoveryBody = try methodBody(
+            of: "private func completeVerifiedDirectDoHRecovery",
+            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+        )
+        XCTAssertTrue(
+            recoveryBody.contains("reconcileEffectiveForwardingMode("),
+            "completeVerifiedDirectDoHRecovery must reconcile isInForwardingMode when invalidated after disableForwarding()"
         )
     }
 

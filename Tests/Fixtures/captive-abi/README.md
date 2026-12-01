@@ -7,7 +7,7 @@ These fixtures pin the C-ABI for the captive portal, connectivity, decision, and
 | `captive-connectivity-decide.json` | `connectivity_decide`, `connectivity_needs_network_dns_probe`, `connectivity_tracker_sequence` | `macdns_captive::connectivity` |
 | `captive-polling-phase.json` | `polling_phase_sequence` | `macdns_captive::polling` |
 | `captive-decision-policy.json` | `compatibility_mode_from_flags`, `approval_grant`, `approval_authorizes`, `decision_policy_mode`, `decision_policy_continuation`, `approval_activation_applies_immediately`, `approval_activation_needs_constrained_forwarding` | `macdns_captive::decision` (Swift facade: `CaptivePortalDecisionPolicy`) |
-| `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `macdns_captive::forwarding` (Swift facade: `ForwardingTransitionPolicy`) |
+| `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_next_approval_restoration_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `macdns_captive::forwarding` (Swift facade: `ForwardingTransitionPolicy`) |
 | `captive-http-probe-parse.json` | `http_probe_classify` | `macdns_captive::http_parse` |
 
 The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`tests/captive_fixtures.rs`). `CaptiveABICharacterizationTests` verifies the live Swift facades (`captive-decision-policy.json` and `captive-forwarding-transition.json`).
@@ -191,6 +191,14 @@ Step ops:
 | `meta` | `current_stop_generation: u64`, `current_transition_generation: u64`, `current_lifecycle_generation: u64`, `callback_lifecycle_generation: u64`, `accepting_callbacks: bool`, `is_stopping: bool`, `resolver_running: bool`, `captive_bypass_enabled: bool` |
 | `data` | `accepted: bool`, `stop_generation: u64 \| null`, `transition_generation: u64 \| null` |
 | Swift | `ForwardingTransitionPolicy.nextIntent(...)` |
+
+#### `forwarding_next_approval_restoration_intent`
+
+| | |
+| --- | --- |
+| `meta` | `current_stop_generation: u64`, `current_transition_generation: u64`, `current_lifecycle_generation: u64`, `expected_lifecycle_generation: u64`, `is_stopping: bool`, `resolver_running: bool`, `captive_bypass_enabled: bool` |
+| `data` | `accepted: bool`, `stop_generation: u64 \| null`, `transition_generation: u64 \| null` |
+| Swift | `ForwardingTransitionPolicy.nextApprovalRestorationIntent(...)` |
 
 #### `forwarding_is_current_intent`
 

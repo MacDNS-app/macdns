@@ -707,6 +707,630 @@ final class Fatia20CaptiveAcceptanceTests: XCTestCase {
         stopAgent(agent)
     }
 
+    /// Regression test (Round 4 #2): `ForwardingTransitionPolicy.nextApprovalRestorationIntent`
+    /// captures a valid restoration intent through FFI independent of `acceptsNetworkCallbacks`,
+    /// while still honoring stop and lifecycle generation guards.
+    func testApprovalRestorationIntentIgnoresNetworkMonitorFailureWhileEnforcingGuards() throws {
+        _ = try requireDebugDylibPath()
+        let allowed = ForwardingTransitionPolicy.nextApprovalRestorationIntent(
+            currentStopGeneration: 4,
+            currentTransitionGeneration: 9,
+            currentLifecycleGeneration: 2,
+            expectedLifecycleGeneration: 2,
+            isStopping: false,
+            resolverRunning: false,
+            captiveBypassEnabled: true
+        )
+        XCTAssertEqual(
+            allowed,
+            ForwardingTransitionIntent(stopGeneration: 4, transitionGeneration: 10)
+        )
+        XCTAssertNil(
+            ForwardingTransitionPolicy.nextApprovalRestorationIntent(
+                currentStopGeneration: 4,
+                currentTransitionGeneration: 9,
+                currentLifecycleGeneration: 3,
+                expectedLifecycleGeneration: 2,
+                isStopping: false,
+                resolverRunning: false,
+                captiveBypassEnabled: true
+            )
+        )
+        XCTAssertNil(
+            ForwardingTransitionPolicy.nextApprovalRestorationIntent(
+                currentStopGeneration: 4,
+                currentTransitionGeneration: 9,
+                currentLifecycleGeneration: 2,
+                expectedLifecycleGeneration: 2,
+                isStopping: true,
+                resolverRunning: false,
+                captiveBypassEnabled: true
+            )
+        )
+    }
+
+    /// Regression test (Round 4 #5): a network transition occurring after a `.healthy`
+    /// outcome is captured (during direct-DoH recovery or before `markReady` runs)
+    /// must prevent the stale `.healthy` outcome from releasing `NetworkReadySignal`.
+    func testNetworkChangeDuringHealthyRecoverySuppressesNetworkReadySignal() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "wifi-old",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+        let readyGate = IsolatedNetworkReadyGate(initiallyOpen: false)
+        let readyCount = AtomicIntBox(0)
+
+        let recoveryEntered = DispatchSemaphore(value: 0)
+        let allowProfileReturn = DispatchSemaphore(value: 0)
+        let interceptNextProfile = AtomicIntBox(0)
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            captivePortalDetector: detector,
+            networkReadyGate: readyGate.workGate,
+            onNetworkReady: { _ in
+                _ = readyCount.increment()
+            },
+            networkProfileProvider: {
+                if interceptNextProfile.get() == 1 {
+                    interceptNextProfile.set(0)
+                    recoveryEntered.signal()
+                    _ = allowProfileReturn.wait(timeout: .now() + 3.0)
+                }
+                return .disconnected
+            },
+            networkAndWakeMonitor: monitor
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // Move into scoped forwarding first so `.healthy` enters direct-DoH recovery.
+        detector.deliverOutcome(
+            from: nil,
+            to: .captive,
+            lifecycleGeneration: gen
+        )
+        XCTAssertTrue(
+            waitForCondition {
+                (try? self.readRuntimeState(agent).forwarding) == true
+            },
+            "agent must enter scoped forwarding before testing healthy recovery"
+        )
+
+        // Pause inside `republishNetworkProfile` during `.healthy` recovery, then
+        // simulate a network transition before recovery finishes and before
+        // `NetworkReadySignal` could be released.
+        interceptNextProfile.set(1)
+        detector.deliverOutcome(
+            from: .captive,
+            to: .healthy,
+            lifecycleGeneration: gen
+        )
+        XCTAssertEqual(
+            recoveryEntered.wait(timeout: .now() + 5.0),
+            .success,
+            "Direct-DoH recovery should reach republishNetworkProfile"
+        )
+
+        monitor.deliverNetworkStatusChanged(isConnected: true, generation: gen)
+        allowProfileReturn.signal()
+
+        // Allow any queued async tasks to settle and assert onNetworkReady never fired.
+        Thread.sleep(forTimeInterval: 0.25)
+        XCTAssertEqual(
+            readyCount.get(),
+            0,
+            "Stale .healthy outcome must not release NetworkReadySignal after network transition"
+        )
+    }
+
+    /// Regression test (Round 4 #5): `NetworkReadySignal.markReady(reason:ifStillCurrent:)`
+    /// skips release when the predicate reports the generation stale, and releases once current.
+    func testNetworkReadySignalIfStillCurrentBlocksStaleRelease() async {
+        let signal = NetworkReadySignal()
+        let unblocked = AtomicIntBox(0)
+
+        let waiter = Task {
+            await signal.wait()
+            _ = unblocked.increment()
+        }
+        // Let the waiter suspend on `signal.wait()`.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(unblocked.get(), 0)
+
+        // Stale network generation must not release the signal.
+        await signal.markReady(reason: "stale-network", ifStillCurrent: { false })
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(
+            unblocked.get(),
+            0,
+            "markReady must not unblock waiters when ifStillCurrent returns false"
+        )
+
+        // Fresh current generation releases the signal and unblocks waiters.
+        await signal.markReady(reason: "current-network", ifStillCurrent: { true })
+        await waiter.value
+        XCTAssertEqual(
+            unblocked.get(),
+            1,
+            "markReady must unblock waiters once ifStillCurrent returns true"
+        )
+    }
+
+    /// Regression test (Round 5 #4): `systemDidWake` synchronously supersedes
+    /// pre-sleep detector callbacks and advances forwarding/network-ready
+    /// generations without invalidating the detector, preventing a pre-sleep
+    /// `.healthy` callback from disabling forwarding or releasing
+    /// `NetworkReadySignal` after wake.
+    func testSystemDidWakeSupersedesPreSleepHealthyOutcomeWithoutInvalidatingDetector() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "wifi-hotel",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+        let readyGate = IsolatedNetworkReadyGate(initiallyOpen: false)
+        let readyCount = AtomicIntBox(0)
+
+        let recoveryEntered = DispatchSemaphore(value: 0)
+        let allowProfileReturn = DispatchSemaphore(value: 0)
+        let interceptNextProfile = AtomicIntBox(0)
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            captivePortalDetector: detector,
+            networkReadyGate: readyGate.workGate,
+            onNetworkReady: { _ in
+                _ = readyCount.increment()
+            },
+            networkProfileProvider: {
+                if interceptNextProfile.get() == 1 {
+                    interceptNextProfile.set(0)
+                    recoveryEntered.signal()
+                    _ = allowProfileReturn.wait(timeout: .now() + 3.0)
+                }
+                return .disconnected
+            },
+            networkAndWakeMonitor: monitor
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // Move into scoped forwarding so `.healthy` attempts direct-DoH recovery.
+        detector.deliverOutcome(
+            from: nil,
+            to: .captive,
+            lifecycleGeneration: gen
+        )
+        XCTAssertTrue(
+            waitForCondition {
+                (try? self.readRuntimeState(agent).forwarding) == true
+            },
+            "agent must enter scoped forwarding before wake test"
+        )
+
+        let invalidationsBefore = detector.invalidationCount
+
+        // Hold `captivePortalQueue` inside an earlier profile republish so a
+        // pre-sleep `.healthy` outcome is queued behind it when `systemDidWake`
+        // fires. Wake must synchronously call `supersedePendingCallbacks()`,
+        // advance forwarding and network-ready generations, discard the queued
+        // pre-sleep `.healthy` before it can disable forwarding or release
+        // `NetworkReadySignal`, and never invalidate the detector.
+        interceptNextProfile.set(1)
+        monitor.deliverSystemDidWake(generation: gen)
+        XCTAssertEqual(
+            recoveryEntered.wait(timeout: .now() + 5.0),
+            .success,
+            "captivePortalQueue should pause inside republishNetworkProfile"
+        )
+
+        let supersedesBefore = detector.supersededCount
+        let wakeRechecksBefore = detector.recheckHistory.filter { $0.trigger == .wake }.count
+
+        // Queue a pre-sleep `.healthy` callback while the serial queue is busy.
+        detector.deliverOutcome(
+            from: .captive,
+            to: .healthy,
+            lifecycleGeneration: gen
+        )
+
+        // Fire wake before the queued pre-sleep `.healthy` can execute.
+        monitor.deliverSystemDidWake(generation: gen)
+        XCTAssertEqual(
+            detector.supersededCount,
+            supersedesBefore + 1,
+            "systemDidWake must synchronously call supersedePendingCallbacks()"
+        )
+        XCTAssertEqual(
+            detector.invalidationCount,
+            invalidationsBefore,
+            "systemDidWake must not invalidate the detector"
+        )
+
+        allowProfileReturn.signal()
+
+        XCTAssertTrue(
+            waitForCondition {
+                detector.recheckHistory.filter { $0.trigger == .wake && $0.generation == gen }.count
+                    >= wakeRechecksBefore + 2
+            },
+            "systemDidWake must enqueue a fresh .wake recheck"
+        )
+        Thread.sleep(forTimeInterval: 0.2)
+
+        XCTAssertEqual(
+            readyCount.get(),
+            0,
+            "Pre-sleep .healthy must not release NetworkReadySignal after wake"
+        )
+        let stateAfterWake = try readRuntimeState(agent)
+        XCTAssertTrue(
+            stateAfterWake.forwarding,
+            "Pre-sleep .healthy must not disable forwarding after wake"
+        )
+        stopAgent(agent)
+    }
+
+    /// Regression test (Round 5 #3): if an approval-lapsed restoration fails
+    /// transiently during `startServices` (causing the internal rollback to
+    /// clear `captivePortalBypassEnabled` while leaving the resolver stopped),
+    /// the agent must preserve the pending restoration retry and recover
+    /// protection automatically; an explicit stop must cancel that retry.
+    func testApprovalLapsedRestorationRetriesAfterTransientStartFailureAndStopsOnExplicitDisable() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "hotel-wifi",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            captivePortalDetector: detector,
+            networkAndWakeMonitor: monitor,
+            captiveProtectionRestoreRetryInterval: 0.05
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        // Persist `isEnabled: true` as the user preference in state.json.
+        let rawState = try Data(contentsOf: env.stateFile)
+        var stateObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: rawState) as? [String: Any]
+        )
+        stateObj["isEnabled"] = true
+        let updatedState = try JSONSerialization.data(withJSONObject: stateObj)
+        try updatedState.write(to: env.stateFile, options: .atomic)
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // Enter approved full bypass on hotel-wifi.
+        detector.deliverOutcome(from: nil, to: .captive, lifecycleGeneration: gen)
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).forwarding) == true }
+        )
+        XCTAssertTrue(approveBypass(agent))
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).captivePortalDetected) == true }
+        )
+
+        // Simulate the resolver having stopped while approved full bypass stayed active.
+        XCTAssertTrue(ResolverModule.shared.stop())
+        XCTAssertFalse(ResolverModule.shared.isRunning())
+
+        // Inject one transient network-monitor start failure on the first restoration attempt.
+        monitor.setFailNextNetworkMonitorStarts(1)
+
+        // Switching networks revokes the hotel-wifi approval and triggers restoration.
+        monitor.setNetworkIdentity("home-wifi")
+        monitor.deliverNetworkStatusChanged(isConnected: true, generation: gen)
+
+        // Even though the first restart rolled back and cleared `captivePortalBypassEnabled`,
+        // the pending restoration retry must restart the resolver and restore protection.
+        XCTAssertTrue(
+            waitForCondition(timeout: 5.0) {
+                guard let state = try? self.readRuntimeState(agent) else { return false }
+                return state.servicesRunning
+                    && !state.captivePortalDetected
+                    && !state.transitionInProgress
+                    && monitor.lastNetworkLifecycleGeneration > gen
+            },
+            "Protection must recover automatically on retry after a transient approval-lapsed restart failure"
+        )
+        XCTAssertTrue(ResolverModule.shared.isRunning())
+
+        // Part B: An explicit stop must cancel a pending restoration retry.
+        let gen2 = monitor.lastNetworkLifecycleGeneration
+        detector.deliverOutcome(from: nil, to: .captive, lifecycleGeneration: gen2)
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).forwarding) == true }
+        )
+        XCTAssertTrue(approveBypass(agent))
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).captivePortalDetected) == true }
+        )
+        XCTAssertTrue(ResolverModule.shared.stop())
+
+        monitor.setFailNextNetworkMonitorStarts(100)
+        monitor.setNetworkIdentity("cafe-wifi")
+        monitor.deliverNetworkStatusChanged(isConnected: true, generation: gen2)
+
+        // Wait until at least one failed restoration attempt has run.
+        XCTAssertTrue(
+            waitForCondition(timeout: 5.0) {
+                monitor.networkStartFailureCount >= 2
+            },
+            "Pending restoration should retry while enabled"
+        )
+
+        // Explicit stop clears the pending restore and cancels the retry timer.
+        stopAgent(agent)
+        monitor.setFailNextNetworkMonitorStarts(0)
+        Thread.sleep(forTimeInterval: 0.25)
+
+        XCTAssertFalse(
+            ResolverModule.shared.isRunning(),
+            "Explicit stop must prevent pending captive restoration from restarting services"
+        )
+    }
+
+    /// Regression test (Round 6 #5): `systemDidWake` must supersede pre-sleep
+    /// detector outcomes without cancelling an already-queued
+    /// `networkConfigurationChanged` update (ephemeral routes and forwarding
+    /// targets must still be applied).
+    func testSystemDidWakePreservesQueuedNetworkConfigurationUpdate() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "wifi-corp",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+
+        let pauseEntered = DispatchSemaphore(value: 0)
+        let allowPauseReturn = DispatchSemaphore(value: 0)
+        let interceptNextProfile = AtomicIntBox(0)
+        let ephemeralRouteCalls = LockedCounter()
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            captivePortalDetector: detector,
+            networkProfileProvider: {
+                if interceptNextProfile.get() == 1 {
+                    interceptNextProfile.set(0)
+                    pauseEntered.signal()
+                    _ = allowPauseReturn.wait(timeout: .now() + 3.0)
+                }
+                return .disconnected
+            },
+            ephemeralRoutesProvider: {
+                ephemeralRouteCalls.increment()
+                return .empty
+            },
+            networkAndWakeMonitor: monitor
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // Pause `captivePortalQueue` inside an initial profile republish so a
+        // queued `networkConfigurationChanged` sits waiting when `systemDidWake` fires.
+        interceptNextProfile.set(1)
+        monitor.deliverSystemDidWake(generation: gen)
+        XCTAssertEqual(
+            pauseEntered.wait(timeout: .now() + 5.0),
+            .success,
+            "captivePortalQueue should pause inside republishNetworkProfile"
+        )
+
+        let ephemeralBefore = ephemeralRouteCalls.value
+
+        monitor.setDHCPDNSServers(["198.51.100.53"])
+        monitor.deliverNetworkConfigurationChanged(isConnected: true, generation: gen)
+
+        // Fire wake right after queuing the network configuration change.
+        monitor.deliverSystemDidWake(generation: gen)
+        allowPauseReturn.signal()
+
+        XCTAssertTrue(
+            waitForCondition(timeout: 5.0) {
+                ephemeralRouteCalls.value > ephemeralBefore
+                    && detector.recheckHistory.contains(where: {
+                        $0.trigger == .networkConfiguration && $0.generation == gen
+                    })
+            },
+            "systemDidWake must not cancel an already-queued networkConfigurationChanged update"
+        )
+        stopAgent(agent)
+    }
+
+    /// Regression test (Round 6 #3): a transient `state.json` read failure
+    /// during approval-lapsed restoration must not drop the pending retry;
+    /// once `state.json` is readable again (`isEnabled: true`), protection
+    /// must restart automatically.
+    func testApprovalLapsedRestorationPreservesRetryAcrossUnreadableStateFile() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "hotel-wifi",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            captivePortalDetector: detector,
+            networkAndWakeMonitor: monitor,
+            captiveProtectionRestoreRetryInterval: 0.05
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        let rawState = try Data(contentsOf: env.stateFile)
+        var stateObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: rawState) as? [String: Any]
+        )
+        stateObj["isEnabled"] = true
+        let validEnabledState = try JSONSerialization.data(withJSONObject: stateObj)
+        try validEnabledState.write(to: env.stateFile, options: .atomic)
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // Enter approved full bypass, then stop the resolver.
+        detector.deliverOutcome(from: nil, to: .captive, lifecycleGeneration: gen)
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).forwarding) == true }
+        )
+        XCTAssertTrue(approveBypass(agent))
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).captivePortalDetected) == true }
+        )
+        XCTAssertTrue(ResolverModule.shared.stop())
+
+        // Corrupt state.json temporarily while revoking approval so both
+        // initial restoration and early retry ticks observe an unreadable file.
+        try Data("{corrupt".utf8).write(to: env.stateFile, options: .atomic)
+        monitor.setNetworkIdentity("home-wifi")
+        monitor.deliverNetworkStatusChanged(isConnected: true, generation: gen)
+
+        // Wait across multiple 50 ms retry ticks while state.json is unreadable.
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertFalse(
+            ResolverModule.shared.isRunning(),
+            "Resolver must not start while state.json is unreadable"
+        )
+
+        // Restore valid state.json (`isEnabled: true`); the preserved retry must recover.
+        try validEnabledState.write(to: env.stateFile, options: .atomic)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5.0) {
+                guard let state = try? self.readRuntimeState(agent) else { return false }
+                return state.servicesRunning && !state.captivePortalDetected
+            },
+            "Preserved restoration retry must restart protection once state.json is readable again"
+        )
+        stopAgent(agent)
+    }
+
+    /// Regression test (Round 8 #2 + Round 7 #3): `systemDidWake` asks the
+    /// license engine to reconcile post-sleep deadlines, and reconciling
+    /// `MacDNSAgent.isInForwardingMode` after `disableForwarding()` lets a
+    /// subsequent captive/compatibility confirmation re-establish DHCP
+    /// forwarding targets on the live agent.
+    func testWakeNotifiesLicenseAndReconciledForwardingModeReestablishesOnPortal() throws {
+        _ = try requireDebugDylibPath()
+        let tempDir = try makeHermeticTempDir()
+
+        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+
+        let license = StubAgentLicenseController(allowed: true)
+        let monitor = ControllableNetworkAndWakeMonitor(
+            isConnected: true,
+            networkIdentity: "hotel-wifi",
+            dhcpDNSServers: ["192.0.2.53"]
+        )
+        let detector = ControllableCaptivePortalDetector()
+
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            licenseAdmission: license,
+            captivePortalDetector: detector,
+            networkAndWakeMonitor: monitor
+        )
+        let agent = MacDNSAgent(environment: env)
+        defer {
+            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
+        }
+
+        startAgent(agent)
+        let gen = monitor.lastNetworkLifecycleGeneration
+
+        // 1. Verify wake triggers license deadline reconciliation.
+        let wakeLicenseBefore = license.reconcileAfterWakeCount
+        monitor.deliverSystemDidWake(generation: gen)
+        XCTAssertEqual(
+            license.reconcileAfterWakeCount,
+            wakeLicenseBefore + 1,
+            "systemDidWake must call licenseAdmission.reconcileAfterWake()"
+        )
+
+        // 2. Enter scoped forwarding, then simulate disableForwarding() +
+        // reconciliation after a stale recovery; the next `.captive` outcome
+        // must re-establish forwarding instead of keeping a stale flag.
+        detector.deliverOutcome(from: nil, to: .captive, lifecycleGeneration: gen)
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).forwarding) == true }
+        )
+        XCTAssertTrue(ResolverModule.shared.disableForwarding())
+        agent.reconcileEffectiveForwardingMode(expectedStopGeneration: 0, forwardingEnabled: false)
+        XCTAssertFalse(try readRuntimeState(agent).forwarding)
+
+        detector.deliverOutcome(from: nil, to: .captive, lifecycleGeneration: gen)
+        XCTAssertTrue(
+            waitForCondition { (try? self.readRuntimeState(agent).forwarding) == true },
+            "Post-wake captive outcome must re-establish scoped forwarding after reconciliation"
+        )
+        stopAgent(agent)
+    }
+
     // MARK: - Private Helpers
 
     private var repositoryRoot: URL {
@@ -867,6 +1491,8 @@ private final class ControllableNetworkAndWakeMonitor: AgentNetworkAndWakeMonito
     private var _lastNetworkLifecycleGeneration: UInt64 = 0
     private var _lastWakeLifecycleGeneration: UInt64 = 0
     private var _networkStartCount = 0
+    private var _networkStartFailureCount = 0
+    private var _failNextNetworkMonitorStarts = 0
     private var _networkStopCount = 0
     private var _wakeStartCount = 0
     private var _wakeStopCount = 0
@@ -897,6 +1523,14 @@ private final class ControllableNetworkAndWakeMonitor: AgentNetworkAndWakeMonito
         lock.withLock { _networkStopCount }
     }
 
+    var networkStartFailureCount: Int {
+        lock.withLock { _networkStartFailureCount }
+    }
+
+    func setFailNextNetworkMonitorStarts(_ count: Int) {
+        lock.withLock { _failNextNetworkMonitorStarts = count }
+    }
+
     func setConnected(_ connected: Bool) {
         lock.withLock { _isConnected = connected }
     }
@@ -912,9 +1546,14 @@ private final class ControllableNetworkAndWakeMonitor: AgentNetworkAndWakeMonito
     func startNetworkMonitor(callbackLifecycleGeneration: UInt64) -> Bool {
         lock.withLock {
             _networkStartCount += 1
+            if _failNextNetworkMonitorStarts > 0 {
+                _failNextNetworkMonitorStarts -= 1
+                _networkStartFailureCount += 1
+                return false
+            }
             _lastNetworkLifecycleGeneration = callbackLifecycleGeneration
+            return true
         }
-        return true
     }
 
     func stopNetworkMonitor() {
@@ -948,6 +1587,14 @@ private final class ControllableNetworkAndWakeMonitor: AgentNetworkAndWakeMonito
         )
     }
 
+    func deliverNetworkStatusChanged(isConnected: Bool, generation: UInt64) {
+        lock.withLock { _isConnected = isConnected }
+        networkDelegate?.networkStatusChanged(
+            isConnected: isConnected,
+            callbackLifecycleGeneration: generation
+        )
+    }
+
     func deliverSystemDidWake(generation: UInt64) {
         wakeDelegate?.systemDidWake(callbackLifecycleGeneration: generation)
     }
@@ -963,10 +1610,15 @@ private final class ControllableCaptivePortalDetector: AgentCaptivePortalDetecti
     weak var delegate: CaptivePortalDetectorDelegate?
     private var _status: CaptivePortalStatus = .unknown
     private var _invalidationCount = 0
+    private var _supersededCount = 0
     private var _recheckHistory: [RecheckRecord] = []
 
     var invalidationCount: Int {
         lock.withLock { _invalidationCount }
+    }
+
+    var supersededCount: Int {
+        lock.withLock { _supersededCount }
     }
 
     var recheckHistory: [RecheckRecord] {
@@ -977,6 +1629,12 @@ private final class ControllableCaptivePortalDetector: AgentCaptivePortalDetecti
         lock.withLock {
             _invalidationCount += 1
             _status = .unknown
+        }
+    }
+
+    func supersedePendingCallbacks() {
+        lock.withLock {
+            _supersededCount += 1
         }
     }
 

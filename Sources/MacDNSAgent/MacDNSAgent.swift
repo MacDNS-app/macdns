@@ -49,8 +49,18 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// it at entry and aborts if it changes, which catches a stop that started
     /// AND finished between checkpoints.
     private var stopGeneration: UInt64 = 0
+    /// Incremented only on external stopAllServices() calls (user disable,
+    /// license revocation, shutdown, bounce), not on internal rollbacks inside
+    /// startServices(). Lets approval-expiry restoration tell a transient start
+    /// failure apart from an explicit stop.
+    private var explicitStopGeneration: UInt64 = 0
+    private var captiveProtectionRestorePending = false
     private var lifecycleGeneration: UInt64 = 0
     private var forwardingTransitionGeneration: UInt64 = 0
+    /// Incremented on wake and service teardown to discard pre-sleep detector
+    /// outcome callbacks without invalidating queued network-configuration updates.
+    private var captiveOutcomeGeneration: UInt64 = 0
+    private var networkReadyGeneration: UInt64 = 0
     private var acceptsNetworkCallbacks = false
     private var isPreparingCaptiveResolver = false
     private var captiveResolverPreparationGeneration: UInt64?
@@ -444,6 +454,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                         acceptingCallbacks: acceptsNetworkCallbacks
                     )
                 else {
+                    captiveProtectionRestorePending = false
                     // Published under the lock, so a stop that follows always clears it.
                     environment.licenseAdmission.setServicesRunning(true)
                     lifecycleLock.unlock()
@@ -470,7 +481,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             guard environment.licenseAdmission.cachedServiceAllowed() else {
                 AgentLogger.shared.debug("Cannot start: license not valid")
                 stopAllServices(
-                    preserveApprovedCaptiveBypass: keepProxyBypass
+                    preserveApprovedCaptiveBypass: keepProxyBypass,
+                    isInternalStartRollback: true
                 )
                 return false
             }
@@ -481,7 +493,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 "Cannot start: state.json is invalid or unreadable"
             )
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -491,7 +504,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 "Cannot start: persisted DNS policy is invalid — \(rejection)"
             )
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -502,7 +516,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     "Cannot reconcile running resolver after failed stop"
                 )
                 stopAllServices(
-                    preserveApprovedCaptiveBypass: keepProxyBypass
+                    preserveApprovedCaptiveBypass: keepProxyBypass,
+                    isInternalStartRollback: true
                 )
                 return false
             }
@@ -515,7 +530,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             } catch {
                 AgentLogger.shared.error("Error starting resolver module: \(error)")
                 stopAllServices(
-                    preserveApprovedCaptiveBypass: keepProxyBypass
+                    preserveApprovedCaptiveBypass: keepProxyBypass,
+                    isInternalStartRollback: true
                 )
                 return false
             }
@@ -529,7 +545,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         if !blocklistConfigResult.isApplied {
             AgentLogger.shared.error("Stopping services: the resolver rejected the blocklist configuration")
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -549,7 +566,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
 
         guard applyOverridesAndZonesToModule(from: startupConfig) else {
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -562,7 +580,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             lifecycleLock.unlock()
             AgentLogger.shared.info("Stop occurred during start — aborting")
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -576,7 +595,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         else {
             AgentLogger.shared.error("Cannot start network monitor")
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -594,7 +614,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             environment.networkAndWakeMonitor.stopNetworkMonitor()
             AgentLogger.shared.info("Stop occurred during start — aborting")
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -610,7 +631,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 "Resolver readiness publication failed — stopping services"
             )
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -630,6 +652,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 guard lifecycleGeneration == callbackLifecycleGeneration else { return false }
                 guard !isStoppingServices else { return false }
                 acceptsNetworkCallbacks = true
+                captiveProtectionRestorePending = false
                 // Published under the lock, so a stop that follows always clears it.
                 environment.licenseAdmission.setServicesRunning(true)
                 return true
@@ -637,7 +660,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         else {
             AgentLogger.shared.info("Stop occurred during start — cleaning up")
             stopAllServices(
-                preserveApprovedCaptiveBypass: keepProxyBypass
+                preserveApprovedCaptiveBypass: keepProxyBypass,
+                isInternalStartRollback: true
             )
             return false
         }
@@ -663,12 +687,17 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     private func stopAllServices(
         force: Bool = false,
         preserveApprovedCaptiveBypass: Bool = false,
-        deadline: DispatchTime? = nil
+        deadline: DispatchTime? = nil,
+        isInternalStartRollback: Bool = false
     ) -> Bool {
         // XPC and SIGTERM can both call this at the same time.
         lifecycleLock.lock()
         environment.licenseAdmission.setServicesRunning(false)
         stopGeneration &+= 1
+        if !isInternalStartRollback {
+            explicitStopGeneration &+= 1
+            captiveProtectionRestorePending = false
+        }
         acceptsNetworkCallbacks = false
         if isStoppingServices {
             let joinedLifecycleGeneration = lifecycleGeneration
@@ -682,10 +711,16 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 // and report only what this stop can confirm: an Enable bumps the
                 // generation before dns_init, so the resolver may still be Draining.
                 lifecycleLock.unlock()
+                if !isInternalStartRollback {
+                    stopCaptiveApprovalExpiryTimer()
+                }
                 return ResolverModule.shared.isStopped()
             }
             if isStoppingServices {
                 lifecycleLock.unlock()
+                if !isInternalStartRollback {
+                    stopCaptiveApprovalExpiryTimer()
+                }
                 return ResolverModule.shared.isStopped()
             }
             let captiveBypassStillActive =
@@ -694,16 +729,26 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 !resolverStopped || (!preserveApprovedCaptiveBypass && captiveBypassStillActive)
             guard needsRetry else {
                 lifecycleLock.unlock()
+                if !isInternalStartRollback {
+                    stopCaptiveApprovalExpiryTimer()
+                }
                 return resolverStopped
             }
             if let deadline, DispatchTime.now() >= deadline {
                 lifecycleLock.unlock()
+                if !isInternalStartRollback {
+                    stopCaptiveApprovalExpiryTimer()
+                }
                 return ResolverModule.shared.isStopped()
             }
             // Retry directly under this same lock hold so no newer Enable can
             // slip in between the generation check and claiming the stop.
             environment.licenseAdmission.setServicesRunning(false)
             stopGeneration &+= 1
+            if !isInternalStartRollback {
+                explicitStopGeneration &+= 1
+                captiveProtectionRestorePending = false
+            }
             acceptsNetworkCallbacks = false
         }
         let preserveCaptiveState =
@@ -718,6 +763,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         isInForwardingMode = false
         lifecycleGeneration &+= 1
         forwardingTransitionGeneration &+= 1
+        captiveOutcomeGeneration &+= 1
+        networkReadyGeneration &+= 1
         let stopGenerationAtEntry = stopGeneration
         let callbackLifecycleGeneration = lifecycleGeneration
         lifecycleLock.unlock()
@@ -2072,8 +2119,12 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
 
         // Capture the intent before enqueuing. If stopAllServices() runs before
         // the block executes, the generation changes and the block aborts.
+        // Advance `networkReadyGeneration` after `invalidateForNetworkTransition()`
+        // returns so any in-flight healthy delivery serialized by `eventDeliveryLock`
+        // cannot capture the new generation.
         guard
             let intent = lifecycleLock.withLock({ () -> ForwardingTransitionIntent? in
+                networkReadyGeneration &+= 1
                 guard
                     let intent = captureForwardingIntentLocked(
                         callbackLifecycleGeneration: callbackLifecycleGeneration
@@ -2107,7 +2158,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     )
                     self.enterForwardingFailSafe(
                         expectedIntent: intent,
-                        forwardingEnabled: true
+                        forwardingEnabled: self.lifecycleLock.withLock { self.isInForwardingMode }
                     )
                     return
                 }
@@ -2139,6 +2190,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
 
         guard
             let intent = lifecycleLock.withLock({ () -> ForwardingTransitionIntent? in
+                networkReadyGeneration &+= 1
                 guard
                     let intent = captureForwardingIntentLocked(
                         callbackLifecycleGeneration: callbackLifecycleGeneration
@@ -2225,11 +2277,18 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         callbackLifecycleGeneration: UInt64
     ) {
         guard
-            let intent = lifecycleLock.withLock({
-                captureForwardingIntentLocked(
-                    callbackLifecycleGeneration: callbackLifecycleGeneration
-                )
-            })
+            let (intent, capturedOutcomeGeneration, capturedNetworkReadyGeneration) =
+                lifecycleLock.withLock({
+                    () -> (ForwardingTransitionIntent, UInt64, UInt64)? in
+                    guard
+                        let intent = captureForwardingIntentLocked(
+                            callbackLifecycleGeneration: callbackLifecycleGeneration
+                        )
+                    else {
+                        return nil
+                    }
+                    return (intent, captiveOutcomeGeneration, networkReadyGeneration)
+                })
         else {
             return
         }
@@ -2238,7 +2297,14 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         // 30 s. The serial queue keeps transitions in order without overlap.
         captivePortalQueue.async { [weak self] in
             guard let self = self else { return }
-            guard self.forwardingIntentIsCurrent(intent) else { return }
+            guard
+                self.lifecycleLock.withLock({
+                    self.captiveOutcomeGeneration == capturedOutcomeGeneration
+                        && self.forwardingIntentIsCurrentLocked(intent)
+                })
+            else {
+                return
+            }
 
             switch newOutcome {
             case .captive:
@@ -2252,17 +2318,32 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     self.handleCaptivePortalResolved(intent: intent)
                 } else if state.1 {
                     self.completeVerifiedDirectDoHRecovery(
-                        expectedIntent: intent
+                        expectedIntent: intent,
+                        expectedOutcomeGeneration: capturedOutcomeGeneration
                     )
                 }
+                let isNetworkReadyStillCurrent: @Sendable () -> Bool = { [weak self] in
+                    guard let self else { return false }
+                    return self.lifecycleLock.withLock {
+                        !self.isStoppingServices
+                            && self.stopGeneration == intent.stopGeneration
+                            && self.captiveOutcomeGeneration == capturedOutcomeGeneration
+                            && self.networkReadyGeneration == capturedNetworkReadyGeneration
+                            && !self.captivePortalBypassEnabled
+                            && !self.isInForwardingMode
+                    }
+                }
+                guard isNetworkReadyStillCurrent() else { return }
                 if let onNetworkReady = self.environment.onNetworkReady {
                     Task {
+                        guard isNetworkReadyStillCurrent() else { return }
                         await onNetworkReady("direct-doh-healthy")
                     }
                 } else {
                     Task {
                         await NetworkReadySignal.shared.markReady(
-                            reason: "direct-doh-healthy"
+                            reason: "direct-doh-healthy",
+                            ifStillCurrent: isNetworkReadyStillCurrent
                         )
                     }
                 }
@@ -2299,6 +2380,34 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     }
 
     func systemDidWake(callbackLifecycleGeneration: UInt64) {
+        let callbackCurrent = lifecycleLock.withLock {
+            acceptsNetworkCallbacks
+                && !isStoppingServices
+                && lifecycleGeneration == callbackLifecycleGeneration
+        }
+        guard callbackCurrent else { return }
+
+        // Supersede any in-flight or queued pre-sleep detector probe before
+        // advancing the outcome and network-ready generations, while keeping
+        // the detector's last confirmed status intact and preserving queued
+        // network-configuration updates.
+        environment.captivePortalDetector.supersedePendingCallbacks()
+
+        let wakeCurrent = lifecycleLock.withLock { () -> Bool in
+            guard
+                acceptsNetworkCallbacks,
+                !isStoppingServices,
+                lifecycleGeneration == callbackLifecycleGeneration
+            else {
+                return false
+            }
+            captiveOutcomeGeneration &+= 1
+            networkReadyGeneration &+= 1
+            return true
+        }
+        guard wakeCurrent else { return }
+        environment.licenseAdmission.reconcileAfterWake()
+        enqueueCaptiveApprovalReconciliation()
         captivePortalQueue.async { [weak self] in
             guard let self else { return }
             let isCurrent = self.lifecycleLock.withLock {
@@ -2424,6 +2533,26 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 currentLifecycleGeneration: lifecycleGeneration,
                 callbackLifecycleGeneration: callbackLifecycleGeneration,
                 acceptingCallbacks: acceptsNetworkCallbacks,
+                isStopping: isStoppingServices,
+                resolverRunning: ResolverModule.shared.isRunning(),
+                captiveBypassEnabled: captivePortalBypassEnabled
+            )
+        else {
+            return nil
+        }
+        forwardingTransitionGeneration = intent.transitionGeneration
+        return intent
+    }
+
+    private func captureApprovalRestorationIntentLocked(
+        expectedLifecycleGeneration: UInt64
+    ) -> ForwardingTransitionIntent? {
+        guard
+            let intent = ForwardingTransitionPolicy.nextApprovalRestorationIntent(
+                currentStopGeneration: stopGeneration,
+                currentTransitionGeneration: forwardingTransitionGeneration,
+                currentLifecycleGeneration: lifecycleGeneration,
+                expectedLifecycleGeneration: expectedLifecycleGeneration,
                 isStopping: isStoppingServices,
                 resolverRunning: ResolverModule.shared.isRunning(),
                 captiveBypassEnabled: captivePortalBypassEnabled
@@ -2584,10 +2713,14 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     }
 
     private func commitDirectDoHRecoveryStateIfCurrent(
-        captured: ForwardingTransitionSnapshot
+        captured: ForwardingTransitionSnapshot,
+        expectedOutcomeGeneration: UInt64? = nil
     ) -> Bool? {
         let resolverRunning = ResolverModule.shared.isRunning()
         return lifecycleLock.withLock {
+            if let expectedOutcomeGeneration, captiveOutcomeGeneration != expectedOutcomeGeneration {
+                return nil
+            }
             guard
                 ForwardingTransitionPolicy.mayPublish(
                     captured: captured,
@@ -2754,9 +2887,15 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// answering `.captive` produces no change at all.
     private func reconcileCaptiveFullBypassAuthorization() {
         let networkIdentity = environment.networkAndWakeMonitor.currentNetworkIdentity()
-        let (fullBypassActive, approval) = lifecycleLock.withLock {
-            (captivePortalBypassEnabled, captiveFullBypassApproval)
-        }
+        let (fullBypassActive, approval, capturedLifecycleGeneration, capturedExplicitStopGeneration) =
+            lifecycleLock.withLock {
+                (
+                    captivePortalBypassEnabled,
+                    captiveFullBypassApproval,
+                    lifecycleGeneration,
+                    explicitStopGeneration
+                )
+            }
 
         switch CaptivePortalDecisionPolicy.continuation(
             fullBypassActive: fullBypassActive,
@@ -2765,7 +2904,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             now: Date()
         ) {
         case .none:
-            return
+            retryPendingCaptiveProtectionRestorationIfNeeded()
         case .keepBypass:
             rearmCaptiveApprovalExpiryTimer(for: approval)
         case .dropApproval:
@@ -2783,7 +2922,10 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     "Captive-portal bypass approval is no longer valid; returning to the constrained compatibility mode"
                 )
             }
-            restoreProtectionAfterApprovalLapsed()
+            restoreProtectionAfterApprovalLapsed(
+                expectedLifecycleGeneration: capturedLifecycleGeneration,
+                expectedExplicitStopGeneration: capturedExplicitStopGeneration
+            )
         }
     }
 
@@ -2822,11 +2964,14 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// Leaves the full bypass and re-enters scoped forwarding, so the DNS
     /// Proxy, the blocklist and the Content Filter are active again while a
     /// portal may still stand in front of the host.
-    private func restoreProtectionAfterApprovalLapsed() {
+    private func restoreProtectionAfterApprovalLapsed(
+        expectedLifecycleGeneration: UInt64,
+        expectedExplicitStopGeneration: UInt64
+    ) {
         guard
             let resolutionIntent = lifecycleLock.withLock({
-                captureForwardingIntentLocked(
-                    callbackLifecycleGeneration: lifecycleGeneration
+                captureApprovalRestorationIntentLocked(
+                    expectedLifecycleGeneration: expectedLifecycleGeneration
                 )
             })
         else {
@@ -2837,10 +2982,14 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 startCaptiveApprovalExpiryTimer(
                     firingIn: Self.captiveProtectionRestoreRetryInterval
                 )
+            } else {
+                schedulePendingCaptiveProtectionRestoreRetryIfNeeded(
+                    expectedExplicitStopGeneration: expectedExplicitStopGeneration
+                )
             }
             return
         }
-        handleCaptivePortalResolved(intent: resolutionIntent)
+        let restored = handleCaptivePortalResolved(intent: resolutionIntent)
 
         guard !lifecycleLock.withLock({ captivePortalBypassEnabled }) else {
             // Restoration failed, through a resolver restart or a stale transition.
@@ -2855,6 +3004,13 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             return
         }
 
+        if !restored && !ResolverModule.shared.isRunning() {
+            schedulePendingCaptiveProtectionRestoreRetryIfNeeded(
+                expectedExplicitStopGeneration: expectedExplicitStopGeneration
+            )
+            return
+        }
+
         guard
             CaptiveApprovalActivationPolicy.needsConstrainedForwarding(
                 environment.captivePortalDetector.getCurrentStatus()
@@ -2864,14 +3020,155 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
         guard
             let constrainedIntent = lifecycleLock.withLock({
-                captureForwardingIntentLocked(
-                    callbackLifecycleGeneration: lifecycleGeneration
+                captureApprovalRestorationIntentLocked(
+                    expectedLifecycleGeneration: lifecycleGeneration
                 )
             })
         else {
             return
         }
         handleNetworkCompatibilityRequired(expectedIntent: constrainedIntent)
+    }
+
+    private enum PersistedProtectionPreference {
+        case enabled
+        case disabled
+        case unreadable
+    }
+
+    private func persistedProtectionPreference() -> PersistedProtectionPreference {
+        switch loadRawFullConfig() {
+        case .valid(let state):
+            if case .incompatible = ConfigSchemaPolicy.compatibility(of: state) {
+                return .unreadable
+            }
+            guard let normalized = FullConfigNormalizationPolicy.normalized(state) else {
+                return .unreadable
+            }
+            return (normalized["isEnabled"] as? Bool ?? false) ? .enabled : .disabled
+        case .missing:
+            return .disabled
+        case .invalid, .ioFailure:
+            return .unreadable
+        }
+    }
+
+    private func schedulePendingCaptiveProtectionRestoreRetryIfNeeded(
+        expectedExplicitStopGeneration: UInt64
+    ) {
+        guard !ResolverModule.shared.isRunning() else { return }
+        switch persistedProtectionPreference() {
+        case .disabled:
+            return
+        case .enabled, .unreadable:
+            break
+        }
+        guard environment.licenseAdmission.cachedServiceAllowed() else { return }
+
+        let shouldSchedule = lifecycleLock.withLock { () -> Bool in
+            guard
+                !isStoppingServices,
+                explicitStopGeneration == expectedExplicitStopGeneration,
+                !captivePortalBypassEnabled,
+                captiveFullBypassApproval == nil,
+                !ResolverModule.shared.isRunning()
+            else {
+                return false
+            }
+            captiveProtectionRestorePending = true
+            return true
+        }
+        guard shouldSchedule else { return }
+
+        AgentLogger.shared.error(
+            "Failed to restart DNS protection after the bypass approval lapsed; retrying"
+        )
+        startCaptiveApprovalExpiryTimer(
+            firingIn: environment.captiveProtectionRestoreRetryInterval
+                ?? Self.captiveProtectionRestoreRetryInterval
+        )
+    }
+
+    private func retryPendingCaptiveProtectionRestorationIfNeeded() {
+        let pendingState = lifecycleLock.withLock {
+            () -> (inProgress: Bool, resolverRunning: Bool, stopGen: UInt64, explicitStopGen: UInt64)? in
+            guard
+                captiveProtectionRestorePending,
+                !isStoppingServices,
+                !captivePortalBypassEnabled,
+                captiveFullBypassApproval == nil
+            else {
+                return nil
+            }
+            return (
+                isStartingServices,
+                ResolverModule.shared.isRunning(),
+                stopGeneration,
+                explicitStopGeneration
+            )
+        }
+        guard let pendingState else { return }
+        if pendingState.inProgress {
+            startCaptiveApprovalExpiryTimer(
+                firingIn: environment.captiveProtectionRestoreRetryInterval
+                    ?? Self.captiveProtectionRestoreRetryInterval
+            )
+            return
+        }
+        if pendingState.resolverRunning {
+            lifecycleLock.withLock { captiveProtectionRestorePending = false }
+            return
+        }
+        switch persistedProtectionPreference() {
+        case .disabled:
+            lifecycleLock.withLock { captiveProtectionRestorePending = false }
+            return
+        case .unreadable:
+            AgentLogger.shared.warning(
+                "Deferring captive protection restoration retry: state.json is temporarily unreadable"
+            )
+            schedulePendingCaptiveProtectionRestoreRetryIfNeeded(
+                expectedExplicitStopGeneration: pendingState.explicitStopGen
+            )
+            return
+        case .enabled:
+            break
+        }
+        guard environment.licenseAdmission.cachedServiceAllowed() else {
+            lifecycleLock.withLock { captiveProtectionRestorePending = false }
+            return
+        }
+
+        let restarted = startServices(
+            expectedStopGeneration: pendingState.stopGen
+        )
+        if restarted && ResolverModule.shared.isRunning() {
+            lifecycleLock.withLock {
+                captiveProtectionRestorePending = false
+            }
+            guard
+                CaptiveApprovalActivationPolicy.needsConstrainedForwarding(
+                    environment.captivePortalDetector.getCurrentStatus()
+                )
+            else {
+                return
+            }
+            guard
+                let constrainedIntent = lifecycleLock.withLock({
+                    captureApprovalRestorationIntentLocked(
+                        expectedLifecycleGeneration: lifecycleGeneration
+                    )
+                })
+            else {
+                return
+            }
+            handleNetworkCompatibilityRequired(expectedIntent: constrainedIntent)
+            return
+        }
+
+        schedulePendingCaptiveProtectionRestoreRetryIfNeeded(
+            expectedExplicitStopGeneration: pendingState.explicitStopGen
+        )
     }
 
     /// Enqueues the authorization re-check behind the transition the caller
@@ -2893,7 +3190,9 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         firingIn seconds: TimeInterval
     ) {
         let timer = DispatchSource.makeTimerSource(queue: captivePortalQueue)
-        timer.schedule(deadline: .now() + max(seconds, 0))
+        // Wall-clock deadline: monotonic `DispatchTime` pauses while macOS
+        // sleeps, which would extend an approved full-bypass window past 900 s.
+        timer.schedule(wallDeadline: .now() + max(seconds, 0))
         timer.setEventHandler { [weak self] in
             self?.reconcileCaptiveFullBypassAuthorization()
         }
@@ -2959,15 +3258,16 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         notifyCaptivePortalDetected()
     }
 
+    @discardableResult
     private func handleCaptivePortalResolved(
         intent: ForwardingTransitionIntent
-    ) {
+    ) -> Bool {
         let state = lifecycleLock.withLock { () -> (Bool, Bool)? in
             guard forwardingIntentIsCurrentLocked(intent) else { return nil }
             return (captivePortalBypassEnabled, isInForwardingMode)
         }
-        guard let (wasBypassing, wasForwarding) = state else { return }
-        guard wasBypassing else { return }
+        guard let (wasBypassing, wasForwarding) = state else { return false }
+        guard wasBypassing else { return false }
 
         var sequenceIntent = intent
 
@@ -2985,9 +3285,9 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 }
                 enterForwardingFailSafe(
                     expectedIntent: intent,
-                    forwardingEnabled: true
+                    forwardingEnabled: lifecycleLock.withLock { isInForwardingMode }
                 )
-                return
+                return false
             }
             sequenceIntent = ForwardingTransitionIntent(
                 stopGeneration: intent.stopGeneration,
@@ -3011,7 +3311,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             )
             if !restarted {
                 AgentLogger.shared.error("Failed to restart services - keeping bypass enabled")
-                return
+                return false
             }
         }
 
@@ -3021,7 +3321,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 expectedIntent: intent,
                 forwardingEnabled: false
             )
-            return
+            return false
         }
         let result = ForwardingTransitionOrchestrator.finishCaptiveResolution(
             commitReadiness: {
@@ -3046,12 +3346,15 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             AgentLogger.shared.notice(
                 "Captive portal bypass disabled - DNS back to local backend"
             )
+            return true
         case .stale:
             AgentLogger.shared.info("Discarded stale captive-portal resolution")
+            return false
         case .readinessRejected:
             AgentLogger.shared.error(
                 "Failed to publish resolver readiness; keeping captive bypass enabled"
             )
+            return false
         }
     }
 
@@ -3163,6 +3466,10 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 expectedIntent: transition.intent,
                 forwardingEnabled: true
             )
+            reconcileEffectiveForwardingMode(
+                expectedStopGeneration: transition.stopGeneration,
+                forwardingEnabled: true
+            )
             AgentLogger.shared.info("Discarded stale forwarding enable")
             return
         case .readinessRejected:
@@ -3171,6 +3478,10 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             )
             enterForwardingFailSafe(
                 expectedIntent: transition.intent,
+                forwardingEnabled: true
+            )
+            reconcileEffectiveForwardingMode(
+                expectedStopGeneration: transition.stopGeneration,
                 forwardingEnabled: true
             )
             return
@@ -3211,9 +3522,11 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             return stateCleared ? transition : nil
         }
 
+        var resolverDisabled = false
         let disabled = ForwardingTransitionOrchestrator.disableAndPublish(
             disableForwarding: {
-                ResolverModule.shared.disableForwarding()
+                resolverDisabled = ResolverModule.shared.disableForwarding()
+                return resolverDisabled
             },
             publishDisabledState: {
                 publishForwardingModeIfCurrent(
@@ -3223,9 +3536,32 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             }
         )
         if !disabled {
+            if resolverDisabled {
+                reconcileEffectiveForwardingMode(
+                    expectedStopGeneration: transition.stopGeneration,
+                    forwardingEnabled: false
+                )
+            }
             AgentLogger.shared.info("Discarded stale forwarding disable result")
         }
         return disabled ? transition : nil
+    }
+
+    /// Reconciles `isInForwardingMode` with an FFI mutation that already ran on
+    /// the resolver before its transition became stale, as long as no stop ran
+    /// after `expectedStopGeneration`.
+    func reconcileEffectiveForwardingMode(
+        expectedStopGeneration: UInt64,
+        forwardingEnabled: Bool
+    ) {
+        lifecycleLock.withLock {
+            if stopGeneration == expectedStopGeneration,
+                !isStoppingServices,
+                !forwardingEnabled || ResolverModule.shared.isRunning()
+            {
+                isInForwardingMode = forwardingEnabled
+            }
+        }
     }
 
     private func refreshForwardingTargets(
@@ -3258,7 +3594,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     }
 
     private func completeVerifiedDirectDoHRecovery(
-        expectedIntent: ForwardingTransitionIntent
+        expectedIntent: ForwardingTransitionIntent,
+        expectedOutcomeGeneration: UInt64? = nil
     ) {
         guard
             let transition = beginForwardingTransition(
@@ -3271,7 +3608,11 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
 
         let completion = ForwardingTransitionOrchestrator.completeDirectDoHRecovery(
             isCurrent: {
-                forwardingTransitionIsCurrent(transition)
+                let outcomeCurrent =
+                    expectedOutcomeGeneration.map { expected in
+                        lifecycleLock.withLock { captiveOutcomeGeneration == expected }
+                    } ?? true
+                return outcomeCurrent && forwardingTransitionIsCurrent(transition)
             },
             disableForwarding: {
                 ResolverModule.shared.disableForwarding()
@@ -3281,7 +3622,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             },
             commitDisabledState: {
                 commitDirectDoHRecoveryStateIfCurrent(
-                    captured: transition
+                    captured: transition,
+                    expectedOutcomeGeneration: expectedOutcomeGeneration
                 )
             },
             enterFailSafe: { forwardingEnabled in
@@ -3289,6 +3631,17 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     expectedIntent: transition.intent,
                     forwardingEnabled: forwardingEnabled
                 )
+                if !forwardingEnabled {
+                    // `disableForwarding()` already moved the resolver back to
+                    // direct DoH before this recovery became stale (e.g. across
+                    // wake). Keep `isInForwardingMode` synchronized with the
+                    // resolver so a post-wake compatibility outcome reinstalls
+                    // DHCP forwarding targets instead of choosing a no-op keep.
+                    reconcileEffectiveForwardingMode(
+                        expectedStopGeneration: transition.stopGeneration,
+                        forwardingEnabled: false
+                    )
+                }
             },
             republishNetworkProfile: {
                 republishNetworkProfile()
@@ -3381,6 +3734,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         )
         lifecycleLock.withLock {
             captiveFullBypassApproval = approval
+            captiveProtectionRestorePending = false
         }
         let duration = max(0, approval.expiresAt.timeIntervalSince(now))
         startCaptiveApprovalExpiryTimer(

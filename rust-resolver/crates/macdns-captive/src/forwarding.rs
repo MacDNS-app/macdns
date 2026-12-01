@@ -99,6 +99,33 @@ impl ForwardingTransitionPolicy {
         })
     }
 
+    /// Captures a transition intent for internal approval-expiry restoration.
+    ///
+    /// Unlike external network callbacks, revoking an expired bypass must run
+    /// even when network monitoring failed to restart (`accepting_callbacks == false`),
+    /// while still honoring stop and lifecycle generation guards.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn next_approval_restoration_intent(
+        current_stop_generation: u64,
+        current_transition_generation: u64,
+        current_lifecycle_generation: u64,
+        expected_lifecycle_generation: u64,
+        is_stopping: bool,
+        resolver_running: bool,
+        captive_bypass_enabled: bool,
+    ) -> Option<ForwardingTransitionIntent> {
+        if !(!is_stopping
+            && current_lifecycle_generation == expected_lifecycle_generation
+            && (resolver_running || captive_bypass_enabled))
+        {
+            return None;
+        }
+        Some(ForwardingTransitionIntent {
+            stop_generation: current_stop_generation,
+            transition_generation: current_transition_generation.wrapping_add(1),
+        })
+    }
+
     pub const fn is_current_intent(
         intent: ForwardingTransitionIntent,
         current_stop_generation: u64,
@@ -851,5 +878,40 @@ mod tests {
         assert!(ForwardingTransitionOrchestrator::disable_and_publish_step(
             true
         ));
+    }
+
+    #[test]
+    fn next_approval_restoration_intent_works_without_network_callbacks_and_enforces_guards() {
+        // Succeeds during active bypass even when external network callbacks are disabled.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                3, 7, 11, 11, false, false, true
+            ),
+            Some(ForwardingTransitionIntent {
+                stop_generation: 3,
+                transition_generation: 8,
+            })
+        );
+        // Rejects while stopping.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                3, 7, 11, 11, true, false, true
+            ),
+            None
+        );
+        // Rejects lifecycle generation mismatch.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                3, 7, 12, 11, false, false, true
+            ),
+            None
+        );
+        // Rejects when neither resolver nor bypass is active.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                3, 7, 11, 11, false, false, false
+            ),
+            None
+        );
     }
 }

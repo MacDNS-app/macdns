@@ -597,6 +597,40 @@ fn write_atomically(data: &[u8], target: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp_path);
         return Err(format!("failed to replace {file_name}: {err}"));
     }
+    sync_parent_directory(parent)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(parent: &Path) -> Result<(), String> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir_path = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir_path)
+        .map_err(|err| {
+            format!(
+                "failed to open parent directory {}: {err}",
+                dir_path.display()
+            )
+        })?;
+    dir.sync_all().map_err(|err| {
+        format!(
+            "failed to fsync parent directory {}: {err}",
+            dir_path.display()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn sync_parent_directory(_parent: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -651,7 +685,11 @@ fn remove_file_if_present(target: &Path, directory_error: &str) -> Result<(), St
             if meta.is_dir() {
                 return Err(directory_error.to_string());
             }
-            std::fs::remove_file(target).map_err(|err| err.to_string())
+            std::fs::remove_file(target).map_err(|err| err.to_string())?;
+            if let Some(parent) = target.parent() {
+                sync_parent_directory(parent)?;
+            }
+            Ok(())
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.to_string()),

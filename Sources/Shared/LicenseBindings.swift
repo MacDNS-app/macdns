@@ -25,6 +25,16 @@ public struct LicenseBindings {
     public typealias LicenseFingerprintCallbackFn =
         @convention(c) (UInt64, UnsafeMutablePointer<UInt8>?, Int) -> Int32
     public typealias LicenseRetrySleepCallbackFn = @convention(c) (UInt64, Double) -> Void
+    public typealias PlatformHttpReplySinkFn =
+        @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void
+    public typealias PlatformHttpTransportCallbackFn =
+        @convention(c) (
+            UInt64,
+            UnsafePointer<UInt8>?,
+            Int,
+            UnsafeMutableRawPointer?,
+            PlatformHttpReplySinkFn
+        ) -> Void
 
     typealias DnsLicenseEvalJsonFn =
         @convention(c) (UnsafePointer<UInt8>?, Int) -> UnsafeMutablePointer<CChar>?
@@ -38,7 +48,8 @@ public struct LicenseBindings {
             LicenseClockCallbackFn?,
             LicenseClockCallbackFn?,
             LicenseFingerprintCallbackFn?,
-            LicenseRetrySleepCallbackFn?
+            LicenseRetrySleepCallbackFn?,
+            PlatformHttpTransportCallbackFn?
         ) -> UInt64
     typealias DnsLicenseEngineDestroyFn = @convention(c) (UInt64) -> Int32
     typealias DnsLicenseEngineCommandJsonFn =
@@ -114,6 +125,7 @@ public struct LicenseBindings {
         monoClockCallback: LicenseClockCallbackFn?,
         fingerprintCallback: LicenseFingerprintCallbackFn?,
         retrySleepCallback: LicenseRetrySleepCallbackFn? = nil,
+        httpTransportCallback: PlatformHttpTransportCallbackFn? = nil,
         dylib: CoreDylib = .shared
     ) -> UInt64 {
         guard case .success(let bindings) = load(from: dylib) else {
@@ -128,7 +140,8 @@ public struct LicenseBindings {
                 wallClockCallback,
                 monoClockCallback,
                 fingerprintCallback,
-                retrySleepCallback
+                retrySleepCallback,
+                httpTransportCallback
             )
         }
     }

@@ -249,6 +249,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
                     : Self.paidNoMachineBody(
                         licenseId: "lic-paid-1",
                         key: "PAID-KEY-001",
+                        fingerprint: fingerprint,
                         expiry: "2030-01-01T00:00:00Z",
                         nonce: nonce
                     )
@@ -262,7 +263,10 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
             }
             if request.method == "POST", request.path.hasSuffix("/machines") {
                 activated.set(true)
-                let body = Data(#"{"data":{"id":"machine-paid-1"}}"#.utf8)
+                let body = Data(
+                    #"{"data":{"id":"machine-paid-1","attributes":{"fingerprint":"\#(fingerprint)"},"relationships":{"license":{"data":{"type":"licenses","id":"lic-paid-1"}}}}}"#
+                        .utf8
+                )
                 let signed = signer.signResponse(
                     method: request.method,
                     path: request.path,
@@ -312,6 +316,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
                 let body = Self.paidNoMachineBody(
                     licenseId: "lic-paid-1",
                     key: "PAID-KEY-001",
+                    fingerprint: fingerprint,
                     expiry: "2030-01-01T00:00:00Z",
                     nonce: nonce
                 )
@@ -371,6 +376,7 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
                     : Self.paidNoMachineBody(
                         licenseId: "lic-paid-1",
                         key: "PAID-KEY-001",
+                        fingerprint: fingerprint,
                         expiry: "2030-01-01T00:00:00Z",
                         nonce: nonce
                     )
@@ -458,7 +464,10 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
                 return .reply(status: signed.status, headers: signed.headers, body: signed.body)
             }
             if request.method == "POST", request.path.hasSuffix("/machines") {
-                let body = Data(#"{"data":{"id":"machine-grace-1"}}"#.utf8)
+                let body = Data(
+                    #"{"data":{"id":"machine-grace-1","attributes":{"fingerprint":"\#(fingerprint)"},"relationships":{"license":{"data":{"type":"licenses","id":"lic-grace-1"}}}}}"#
+                        .utf8
+                )
                 let signed = signer.signResponse(
                     method: request.method,
                     path: request.path,
@@ -824,7 +833,10 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
                 return .reply(status: signed.status, headers: signed.headers, body: signed.body)
             }
             if request.method == "POST", request.path.hasSuffix("/machines") {
-                let body = Data(#"{"data":{"id":"machine-clock-1"}}"#.utf8)
+                let body = Data(
+                    #"{"data":{"id":"machine-clock-1","attributes":{"fingerprint":"\#(fingerprint)"},"relationships":{"license":{"data":{"type":"licenses","id":"lic-clock-1"}}}}}"#
+                        .utf8
+                )
                 let signed = signer.signResponse(
                     method: request.method,
                     path: request.path,
@@ -1247,11 +1259,12 @@ final class Fatia20LicenseAcceptanceTests: XCTestCase {
     private static func paidNoMachineBody(
         licenseId: String,
         key: String,
+        fingerprint: String,
         expiry: String,
         nonce: Int
     ) -> Data {
         Data(
-            #"{"meta":{"valid":false,"code":"NO_MACHINE","nonce":\#(nonce)},"data":{"id":"\#(licenseId)","attributes":{"key":"\#(key)","expiry":"\#(expiry)"}}}"#
+            #"{"meta":{"valid":false,"code":"NO_MACHINE","nonce":\#(nonce),"scope":{"fingerprint":"\#(fingerprint)","product":"\#(productId)"}},"data":{"id":"\#(licenseId)","attributes":{"key":"\#(key)","expiry":"\#(expiry)"}}}"#
                 .utf8
         )
     }

@@ -59,20 +59,49 @@ struct LicenseTestResponseSigner: @unchecked Sendable {
             let requestBody = requestBody(of: request),
             let requestJSON = try? JSONSerialization.jsonObject(with: requestBody)
                 as? [String: Any],
-            let requestMeta = requestJSON["meta"] as? [String: Any],
-            let nonce = requestMeta["nonce"],
             var json = (try? JSONSerialization.jsonObject(with: body))
                 as? [String: Any]
         else {
             return body
         }
-        var meta = json["meta"] as? [String: Any] ?? [:]
-        meta["nonce"] = nonce
-        if let scope = requestMeta["scope"] {
-            meta["scope"] = scope
+        if let requestMeta = requestJSON["meta"] as? [String: Any],
+            let nonce = requestMeta["nonce"]
+        {
+            var meta = json["meta"] as? [String: Any] ?? [:]
+            meta["nonce"] = nonce
+            if let scope = requestMeta["scope"] {
+                meta["scope"] = scope
+            }
+            json["meta"] = meta
+            return (try? JSONSerialization.data(withJSONObject: json)) ?? body
         }
-        json["meta"] = meta
-        return (try? JSONSerialization.data(withJSONObject: json)) ?? body
+        if request.httpMethod == "POST",
+            request.url?.path.hasSuffix("/machines") == true,
+            let requestData = requestJSON["data"] as? [String: Any],
+            var responseData = json["data"] as? [String: Any]
+        {
+            if let reqAttrs = requestData["attributes"] as? [String: Any],
+                let fingerprint = reqAttrs["fingerprint"] as? String
+            {
+                var respAttrs = responseData["attributes"] as? [String: Any] ?? [:]
+                if respAttrs["fingerprint"] == nil {
+                    respAttrs["fingerprint"] = fingerprint
+                    responseData["attributes"] = respAttrs
+                }
+            }
+            if let reqRels = requestData["relationships"] as? [String: Any],
+                let reqLicense = reqRels["license"]
+            {
+                var respRels = responseData["relationships"] as? [String: Any] ?? [:]
+                if respRels["license"] == nil {
+                    respRels["license"] = reqLicense
+                    responseData["relationships"] = respRels
+                }
+            }
+            json["data"] = responseData
+            return (try? JSONSerialization.data(withJSONObject: json)) ?? body
+        }
+        return body
     }
 
     static func httpDateString(for date: Date) -> String {

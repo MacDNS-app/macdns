@@ -8,6 +8,7 @@
 //! detector runtime (`dns_captive_*`). Every export catches panics and returns
 //! a sentinel so unwinding never crosses the C boundary.
 
+use crate::http_transport_ffi::{FfiCaptiveHttpTransport, PlatformHttpTransportCallback};
 use macdns_captive::connectivity::{
     CaptiveConnectivityOutcome, CaptiveConnectivityPolicy, CaptiveHttpProbeEvidence,
     CaptivePortalStatus, DirectDoHProbeEvidence, NetworkDnsProbeEvidence,
@@ -17,7 +18,9 @@ use macdns_captive::detector::{
     CaptiveDetectorEvent, CaptiveDetectorHandle, CaptiveEventSink, CaptivePortalConfig,
     CaptiveProbeRuntime, CaptiveRecheckTrigger,
 };
-use macdns_captive::http_probe::{ReqwestHttpProbeClient, DEFAULT_APPLE_PROBE_URL};
+use macdns_captive::http_probe::{
+    ReqwestHttpProbeClient, TransportHttpProbeClient, DEFAULT_APPLE_PROBE_URL,
+};
 use std::ffi::CString;
 use std::future::Future;
 use std::os::raw::{c_char, c_int};
@@ -60,6 +63,8 @@ static CAPTIVE_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static CAPTIVE_DETECTOR: OnceLock<CaptiveDetectorHandle> = OnceLock::new();
 static CAPTIVE_EVENT_CALLBACK: Mutex<Option<CaptiveEventCallback>> = Mutex::new(None);
 static CAPTIVE_DHCP_REFRESH_CALLBACK: Mutex<Option<CaptiveDhcpRefreshCallback>> = Mutex::new(None);
+static CAPTIVE_HTTP_TRANSPORT_CALLBACK: Mutex<Option<PlatformHttpTransportCallback>> =
+    Mutex::new(None);
 static DHCP_SERVERS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 
 #[cfg(feature = "test-hooks")]
@@ -140,6 +145,7 @@ fn encode_status(status: CaptivePortalStatus) -> c_int {
 }
 
 struct ResolverCaptiveRuntime {
+    http_probe_timeout: Duration,
     http_client: Option<ReqwestHttpProbeClient>,
     #[cfg(feature = "test-hooks")]
     test_http_client: Option<ReqwestHttpProbeClient>,
@@ -147,12 +153,7 @@ struct ResolverCaptiveRuntime {
 
 impl ResolverCaptiveRuntime {
     fn new(http_probe_timeout: Duration) -> Self {
-        let proxy_resolver: Arc<dyn macdns_captive::http_probe::SystemProxyResolver> =
-            Arc::new(crate::macos_proxy::MacosCaptiveProxyResolver);
-        let http_client = match ReqwestHttpProbeClient::with_proxy_resolver(
-            http_probe_timeout,
-            Some(proxy_resolver),
-        ) {
+        let http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
             Ok(client) => Some(client),
             Err(error) => {
                 log::error!("captive HTTP probe client init failed: {}", error);
@@ -171,6 +172,7 @@ impl ResolverCaptiveRuntime {
             }
         };
         Self {
+            http_probe_timeout,
             http_client,
             #[cfg(feature = "test-hooks")]
             test_http_client,
@@ -189,6 +191,16 @@ impl CaptiveProbeRuntime for ResolverCaptiveRuntime {
                     };
                     return client.probe_url(&override_url).await;
                 }
+            }
+            let platform_cb = *CAPTIVE_HTTP_TRANSPORT_CALLBACK
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(cb) = platform_cb {
+                let client = TransportHttpProbeClient::new(
+                    Arc::new(FfiCaptiveHttpTransport::new(cb)),
+                    self.http_probe_timeout,
+                );
+                return client.probe_url(DEFAULT_APPLE_PROBE_URL).await;
             }
             let Some(client) = self.http_client.as_ref() else {
                 return CaptiveHttpProbeEvidence::Error;
@@ -444,6 +456,25 @@ pub extern "C" fn dns_captive_set_dhcp_refresh_callback(
     })
 }
 
+/// Registers or clears the platform HTTP transport callback (`URLSession` on
+/// macOS) used for cleartext captive-portal probes. Returns `1` on success,
+/// `0` on panic.
+#[no_mangle]
+pub extern "C" fn dns_captive_set_http_transport_callback(
+    cb: Option<PlatformHttpTransportCallback>,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        *CAPTIVE_HTTP_TRANSPORT_CALLBACK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = cb;
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_captive_set_http_transport_callback: panic");
+        0
+    })
+}
+
 /// Replaces the DHCP DNS server list probed before compatibility forwarding.
 /// `json_ptr` / `json_len` carry a UTF-8 JSON array of strings (at most 64
 /// entries). Invalid or oversized input clears the prior network's servers and
@@ -506,6 +537,21 @@ pub extern "C" fn dns_captive_invalidate_network() -> c_int {
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_captive_invalidate_network: panic");
+        0
+    })
+}
+
+/// Synchronously supersedes any in-flight or scheduled captive probe and
+/// advances `probe_generation` without wiping the last confirmed status.
+/// Returns `1` on success, `0` on panic.
+#[no_mangle]
+pub extern "C" fn dns_captive_supersede_pending_probes() -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        captive_detector().supersede_pending_probes();
+        1
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("dns_captive_supersede_pending_probes: panic");
         0
     })
 }

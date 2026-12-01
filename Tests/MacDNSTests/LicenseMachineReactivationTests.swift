@@ -1220,7 +1220,7 @@ final class LicenseMachineReactivationTests: XCTestCase {
                     for: request,
                     statusCode: 200,
                     body:
-                        #"{"meta":{"valid":true},"data":{"id":"license-1","attributes":{"expiry":"2030-01-01T00:00:00Z"}}}"#
+                        #"{"meta":{"valid":true},"data":{"id":"license-1","attributes":{"key":"paid-key","expiry":"2030-01-01T00:00:00Z"}}}"#
                 )
             case ("POST", let path?) where path.hasSuffix("/machines"):
                 return Self.response(

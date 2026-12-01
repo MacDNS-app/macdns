@@ -14,6 +14,7 @@ final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Send
     private let lock = NSLock()
     private var allowed: Bool
     private var _servicesRunning = false
+    private var _reconcileAfterWakeCount = 0
     private var _onStatusChange: ((LicenseStatus, Bool) -> Void)?
 
     init(allowed: Bool = true) {
@@ -27,6 +28,10 @@ final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Send
 
     var servicesRunning: Bool {
         lock.withLock { _servicesRunning }
+    }
+
+    var reconcileAfterWakeCount: Int {
+        lock.withLock { _reconcileAfterWakeCount }
     }
 
     func setAllowed(_ allowed: Bool) {
@@ -43,6 +48,10 @@ final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Send
 
     func setServicesRunning(_ running: Bool) {
         lock.withLock { _servicesRunning = running }
+    }
+
+    func reconcileAfterWake() {
+        lock.withLock { _reconcileAfterWakeCount += 1 }
     }
 
     func getLicenseInfo() async -> LicenseInfo {
@@ -296,7 +305,8 @@ extension AgentTestEnvironment {
         readinessNotifier: AgentReadinessNotifying = RecordingAgentReadinessNotifier(),
         ephemeralRoutesProvider: @escaping () -> EphemeralSearchDomainRoutes = { .empty },
         networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor(),
-        configCore: CoreDylib = .shared
+        configCore: CoreDylib = .shared,
+        captiveProtectionRestoreRetryInterval: TimeInterval? = nil
     ) -> AgentTestEnvironment {
         // Closed unless the test passes its own gate, so an isolated agent
         // never starts a live download before the test opens one.
@@ -360,7 +370,8 @@ extension AgentTestEnvironment {
             blocklistStore: store,
             blocklistManager: blocklistManager,
             allowlistManager: allowlistManager,
-            configCore: configCore
+            configCore: configCore,
+            captiveProtectionRestoreRetryInterval: captiveProtectionRestoreRetryInterval
         )
     }
 

@@ -254,6 +254,30 @@ impl CaptiveDetectorHandle {
         self.inner.notify.notify_one();
     }
 
+    /// Cancels any in-flight or scheduled probe and advances `probe_generation`
+    /// without clearing the last confirmed connectivity status.
+    ///
+    /// Used on system wake so a pre-sleep probe result cannot land after wake
+    /// and release `NetworkReadySignal` or mutate forwarding state before the
+    /// wake recheck confirms current connectivity. Clears the confirmation
+    /// tracker's `confirmed_outcome` while preserving `current_status` so the
+    /// post-wake recheck always re-emits its first confirmed outcome even when
+    /// it matches the pre-sleep status.
+    pub fn supersede_pending_probes(&self) {
+        {
+            let mut state = lock_state(&self.inner.state);
+            state.probe_generation = state.probe_generation.wrapping_add(1);
+            self.inner
+                .current_probe_generation
+                .store(state.probe_generation, Ordering::Release);
+            state.cancel_timer();
+            state.abort_in_flight_probe();
+            state.phase = DetectorPhase::Idle;
+            state.confirmation_tracker.invalidate_network();
+        }
+        self.inner.notify.notify_one();
+    }
+
     pub fn get_current_status(&self) -> CaptivePortalStatus {
         status_from_u8(self.inner.current_status.load(Ordering::Acquire))
     }
@@ -1416,6 +1440,87 @@ mod tests {
 
         assert!(sink.events().is_empty());
         assert_eq!(handle.get_current_status(), CaptivePortalStatus::Unknown);
+
+        handle.shutdown();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn supersede_pending_probes_cancels_in_flight_probe_and_preserves_status() {
+        let gate = Arc::new(Notify::new());
+        let runtime = Arc::new(MockRuntime::new(
+            CaptiveHttpProbeEvidence::Captive,
+            (
+                DirectDoHProbeEvidence::Failure,
+                NetworkDnsProbeEvidence::Answered,
+                ResolverProbeAvailability::Available { warming_up: false },
+            ),
+        ));
+        let sink = Arc::new(RecordingSink::new());
+        let cfg = CaptivePortalConfig {
+            confirmations_required: 1,
+            ..Default::default()
+        };
+        let handle = CaptiveDetectorHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            cfg,
+            runtime.clone(),
+            sink.clone(),
+        );
+
+        handle.force_recheck(CaptiveRecheckTrigger::ServiceStart, 7);
+        settle().await;
+        assert_eq!(handle.get_current_status(), CaptivePortalStatus::Captive);
+        let events_after_captive = sink.events().len();
+        assert_eq!(events_after_captive, 1);
+
+        // Start a pre-sleep probe that would report Healthy if allowed to land.
+        runtime.set_default_http(CaptiveHttpProbeEvidence::Normal);
+        *runtime.default_resolver.lock().unwrap() = (
+            DirectDoHProbeEvidence::Success,
+            NetworkDnsProbeEvidence::NotRun,
+            ResolverProbeAvailability::Available { warming_up: false },
+        );
+        runtime.set_gate(Some(Arc::clone(&gate)));
+        handle.force_recheck(CaptiveRecheckTrigger::ServiceStart, 7);
+        settle().await;
+        let gen_before_wake = handle.current_probe_generation();
+
+        handle.supersede_pending_probes();
+        assert_eq!(handle.current_probe_generation(), gen_before_wake + 1);
+        assert_eq!(
+            handle.get_current_status(),
+            CaptivePortalStatus::Captive,
+            "supersede_pending_probes must preserve last confirmed status"
+        );
+
+        gate.notify_waiters();
+        settle().await;
+
+        assert_eq!(
+            sink.events().len(),
+            events_after_captive,
+            "superseded pre-sleep probe must not emit Healthy after wake"
+        );
+        assert_eq!(handle.get_current_status(), CaptivePortalStatus::Captive);
+
+        // A post-wake recheck that confirms the same Captive outcome must still
+        // emit an event (reconciling any discarded pre-sleep callback).
+        runtime.set_gate(None);
+        runtime.set_default_http(CaptiveHttpProbeEvidence::Captive);
+        *runtime.default_resolver.lock().unwrap() = (
+            DirectDoHProbeEvidence::Failure,
+            NetworkDnsProbeEvidence::Answered,
+            ResolverProbeAvailability::Available { warming_up: false },
+        );
+        handle.force_recheck(CaptiveRecheckTrigger::Wake, 7);
+        settle().await;
+
+        assert_eq!(
+            sink.events().len(),
+            events_after_captive + 1,
+            "post-wake recheck must re-emit even when the confirmed outcome matches pre-sleep status"
+        );
+        assert_eq!(handle.get_current_status(), CaptivePortalStatus::Captive);
 
         handle.shutdown();
     }
