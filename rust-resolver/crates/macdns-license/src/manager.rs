@@ -16,7 +16,7 @@ use crate::clock::{self, LicenseTrustedClock};
 use crate::fail_closed::{self, LicenseFailClosedLatch, LicenseOfflineProof};
 use crate::models::{
     KeygenApiError, LicenseAdmissionJournalEntry, LicenseFailClosedReason, LicenseFailClosedState,
-    LicenseInfo, LicenseState, LicenseStatus, LicenseValidationReceipt,
+    LicenseInfo, LicenseState, LicenseStatus,
 };
 use crate::retry::LicenseRetryPolicy;
 use crate::store::{
@@ -24,9 +24,8 @@ use crate::store::{
     RawValidatedLoadResult,
 };
 use crate::verdict::{
-    is_trial_data, offline_proof_from_body, parse_installed_key_validation_verdict,
-    parse_scoped_key_validation_verdict, parse_trial_lookup_verdict,
-    verified_paid_license_id_from_receipt_body, KeyValidationVerdict, TrialLookupVerdict,
+    is_trial_data, offline_proof_from_body, parse_scoped_key_validation_verdict,
+    parse_trial_lookup_verdict, KeyValidationVerdict, TrialLookupVerdict,
 };
 use crate::verifier::{
     self, parse_iso8601_date, AuthoritativeEvidence, LicenseResponseVerifier,
@@ -233,18 +232,6 @@ struct NotificationState {
     last_notified_status: Option<LicenseStatus>,
     last_notified_allowed: Option<bool>,
     callback: Option<Arc<dyn Fn(LicenseStatus, bool) + Send + Sync>>,
-}
-
-enum ValidationTarget<'a> {
-    CandidateKey,
-    /// Validates an already-installed paid license using either an
-    /// already-verified license ID (from an earlier signed response in this
-    /// operation) or the stored signed receipt (never trusting the
-    /// user-writable `licenseId` field in `license.json`).
-    InstalledLicense {
-        verified_license_id: Option<&'a str>,
-        stored_receipt: Option<&'a LicenseValidationReceipt>,
-    },
 }
 
 struct TimerState {
@@ -1122,8 +1109,14 @@ impl LicenseManager {
                 false
             }
 
-            ValidationResult::TrialNotFound => {
-                self.recover_missing_trial(requires_admission_journal).await
+            ValidationResult::TrialNotFound(evidence) => {
+                if !self
+                    .forget_missing_trial(&evidence, requires_admission_journal)
+                    .await
+                {
+                    return false;
+                }
+                self.register_trial().await
             }
 
             ValidationResult::Suspended(evidence) | ValidationResult::Invalid(evidence) => {
@@ -1346,7 +1339,9 @@ impl LicenseManager {
                 TrialLookupResult::Ended { evidence, .. } => {
                     ValidationResult::TrialExpired(evidence)
                 }
-                TrialLookupResult::NotFound => ValidationResult::TrialNotFound,
+                TrialLookupResult::NotFound { evidence } => {
+                    ValidationResult::TrialNotFound(evidence)
+                }
                 TrialLookupResult::NetworkError(message) => {
                     log::warn!("Trial status check failed: {message}");
                     ValidationResult::NetworkError
@@ -1355,16 +1350,7 @@ impl LicenseManager {
         }
 
         if let Some(license_key) = state.license_key.as_deref() {
-            return match self
-                .validate_key_with_api(
-                    license_key,
-                    ValidationTarget::InstalledLicense {
-                        verified_license_id: None,
-                        stored_receipt: state.validation_receipt.as_ref(),
-                    },
-                )
-                .await
-            {
+            return match self.validate_key_with_api(license_key).await {
                 KeyValidationResult::Valid {
                     license_id,
                     expires_at,
@@ -1448,7 +1434,7 @@ impl LicenseManager {
             } => {
                 let standing = validated.unwrap_or(activation);
                 match self
-                    .verdict_on_activated_key(license_key, license_id, true, standing, expires_at)
+                    .verdict_on_activated_key(license_key, standing, expires_at)
                     .await
                 {
                     ActivatedKeyVerdict::Stands {
@@ -1482,30 +1468,19 @@ impl LicenseManager {
     async fn verdict_on_activated_key(
         &self,
         key: &str,
-        license_id: &str,
-        is_installed: bool,
         standing: AuthoritativeEvidence,
         expires_at: Option<f64>,
     ) -> ActivatedKeyVerdict {
-        let target = if is_installed {
-            ValidationTarget::InstalledLicense {
-                verified_license_id: Some(license_id),
-                stored_receipt: None,
-            }
-        } else {
-            ValidationTarget::CandidateKey
-        };
-        match self.validate_key_with_api(key, target).await {
+        match self.validate_key_with_api(key).await {
             KeyValidationResult::Valid {
-                license_id: renewed_id,
                 expires_at: renewed_expiry,
                 evidence,
-            } if renewed_id == license_id => ActivatedKeyVerdict::Stands {
+                ..
+            } => ActivatedKeyVerdict::Stands {
                 evidence,
                 expires_at: renewed_expiry,
             },
-            KeyValidationResult::Valid { .. }
-            | KeyValidationResult::MachineActivationRequired { .. }
+            KeyValidationResult::MachineActivationRequired { .. }
             | KeyValidationResult::NetworkError(_) => ActivatedKeyVerdict::Stands {
                 evidence: standing,
                 expires_at,
@@ -1532,21 +1507,9 @@ impl LicenseManager {
                 "Failed to start durable license operation".to_string(),
             );
         }
-        let current_state = self.get_state();
-        let installed_key = current_state.license_key;
-        let is_installed_runnable = installed_key.as_deref() == Some(key)
-            && fail_closed::is_runnable_status(current_state.status)
-            && current_state.validation_receipt.is_some();
-        let validation_target = if is_installed_runnable {
-            ValidationTarget::InstalledLicense {
-                verified_license_id: None,
-                stored_receipt: current_state.validation_receipt.as_ref(),
-            }
-        } else {
-            ValidationTarget::CandidateKey
-        };
+        let installed_key = self.get_state().license_key;
 
-        match self.validate_key_with_api(key, validation_target).await {
+        match self.validate_key_with_api(key).await {
             KeyValidationResult::Valid {
                 license_id,
                 expires_at: validated_expiry,
@@ -1558,7 +1521,6 @@ impl LicenseManager {
                     validated_expiry,
                     Some(evidence),
                     installed_key.as_deref(),
-                    is_installed_runnable,
                 )
                 .await
             }
@@ -1573,7 +1535,6 @@ impl LicenseManager {
                     validated_expiry,
                     None,
                     installed_key.as_deref(),
-                    is_installed_runnable,
                 )
                 .await
             }
@@ -1622,7 +1583,6 @@ impl LicenseManager {
         validated_expiry: Option<f64>,
         validated: Option<AuthoritativeEvidence>,
         installed_key: Option<&str>,
-        is_installed: bool,
     ) -> LicenseActivationResult {
         let activation_result = self.activate_machine_with_api(key, license_id).await;
         match activation_result {
@@ -1632,13 +1592,7 @@ impl LicenseManager {
             } => {
                 let standing = validated.unwrap_or(activation);
                 let (evidence, expires_at) = match self
-                    .verdict_on_activated_key(
-                        key,
-                        license_id,
-                        is_installed,
-                        standing,
-                        validated_expiry,
-                    )
+                    .verdict_on_activated_key(key, standing, validated_expiry)
                     .await
                 {
                     ActivatedKeyVerdict::Stands {
@@ -1666,13 +1620,7 @@ impl LicenseManager {
             } => {
                 let standing = validated.unwrap_or(activation);
                 let (evidence, expires_at) = match self
-                    .verdict_on_activated_key(
-                        key,
-                        license_id,
-                        is_installed,
-                        standing,
-                        validated_expiry,
-                    )
+                    .verdict_on_activated_key(key, standing, validated_expiry)
                     .await
                 {
                     ActivatedKeyVerdict::Stands {
@@ -1888,7 +1836,7 @@ impl LicenseManager {
             TrialLookupResult::NetworkError(message) => {
                 return self.defer_trial_registration(&message);
             }
-            TrialLookupResult::NotFound => {}
+            TrialLookupResult::NotFound { .. } => {}
         }
 
         let Some(fingerprint) = self.resolved_fingerprint().await else {
@@ -1914,7 +1862,7 @@ impl LicenseManager {
                         license_id: lid,
                         evidence: receipt,
                     } => self.adopt_ended_trial(&lid, &receipt).await,
-                    TrialLookupResult::NotFound | TrialLookupResult::NetworkError(_) => {
+                    TrialLookupResult::NotFound { .. } | TrialLookupResult::NetworkError(_) => {
                         self.adopt_trial(&license_id, Some(expires_at), &evidence)
                             .await
                     }
@@ -1933,7 +1881,7 @@ impl LicenseManager {
                     license_id,
                     evidence,
                 } => self.adopt_ended_trial(&license_id, &evidence).await,
-                TrialLookupResult::NotFound => {
+                TrialLookupResult::NotFound { .. } => {
                     self.defer_trial_registration("Trial key is taken but no trial was found")
                 }
                 TrialLookupResult::NetworkError(message) => self.defer_trial_registration(&message),
@@ -1948,17 +1896,6 @@ impl LicenseManager {
         expires_at: Option<f64>,
         evidence: &AuthoritativeEvidence,
     ) -> bool {
-        self.adopt_trial_with_journal(license_id, expires_at, evidence, false)
-            .await
-    }
-
-    async fn adopt_trial_with_journal(
-        &self,
-        license_id: &str,
-        expires_at: Option<f64>,
-        evidence: &AuthoritativeEvidence,
-        clearing_admission_journal: bool,
-    ) -> bool {
         let mut candidate = self.get_state();
         candidate.status = LicenseStatus::Trial;
         candidate.expires_at = expires_at;
@@ -1971,8 +1908,7 @@ impl LicenseManager {
             self.handle_persistence_failure().await;
             return false;
         }
-        let clearing_journal =
-            clearing_admission_journal || self.inner.lock_actor().admission_recovery_required;
+        let clearing_journal = self.inner.lock_actor().admission_recovery_required;
         if !self
             .complete_authoritative_persistence(
                 AuthoritativeTransition::Verified(evidence),
@@ -1988,16 +1924,6 @@ impl LicenseManager {
     }
 
     async fn adopt_ended_trial(&self, license_id: &str, evidence: &AuthoritativeEvidence) -> bool {
-        self.adopt_ended_trial_with_journal(license_id, evidence, false)
-            .await
-    }
-
-    async fn adopt_ended_trial_with_journal(
-        &self,
-        license_id: &str,
-        evidence: &AuthoritativeEvidence,
-        clearing_admission_journal: bool,
-    ) -> bool {
         log::warn!("Trial for this machine has ended");
         let mut candidate = self.get_state();
         candidate.status = LicenseStatus::TrialExpired;
@@ -2008,8 +1934,7 @@ impl LicenseManager {
             self.handle_persistence_failure().await;
             return false;
         }
-        let clearing_journal =
-            clearing_admission_journal || self.inner.lock_actor().admission_recovery_required;
+        let clearing_journal = self.inner.lock_actor().admission_recovery_required;
         if !self
             .complete_authoritative_persistence(
                 AuthoritativeTransition::Verified(evidence),
@@ -2032,124 +1957,28 @@ impl LicenseManager {
         false
     }
 
-    /// Re-registers a trial after an unbound `NOT_FOUND` lookup while keeping
-    /// the installed trial state and signed receipt intact until a new or
-    /// existing server-signed trial verdict arrives. If re-registration cannot
-    /// confirm a verdict, falls back to verified offline grace (fail-closed at
-    /// 72 h or trial expiry) instead of dropping protection immediately.
-    async fn recover_missing_trial(&self, requires_admission_journal: bool) -> bool {
-        log::warn!("Trial lookup returned NOT_FOUND; attempting re-registration");
-        let Some(fingerprint) = self.resolved_fingerprint().await else {
-            if requires_admission_journal && !self.complete_admission_without_transition().await {
-                return false;
-            }
-            return self.handle_network_error_fallback().await;
-        };
+    async fn forget_missing_trial(
+        &self,
+        evidence: &AuthoritativeEvidence,
+        clearing_admission_journal: bool,
+    ) -> bool {
+        log::warn!("Trial no longer exists on the server");
+        let mut candidate = self.get_state();
+        candidate.license_id = None;
+        candidate.status = LicenseStatus::Unknown;
+        candidate.expires_at = None;
+        rest_on(&mut candidate, evidence);
 
-        match self.register_trial_with_api(&fingerprint).await {
-            TrialRegistrationResult::Success {
-                license_id,
-                expires_at,
-                evidence,
-            } => {
-                log::info!("Trial started, expires at {expires_at}");
-                let (adopted, timer_deadline) = match self.lookup_trial_with_api().await {
-                    TrialLookupResult::Active {
-                        license_id: lid,
-                        expires_at: exp,
-                        evidence: receipt,
-                    } => (
-                        self.adopt_trial_with_journal(
-                            &lid,
-                            exp,
-                            &receipt,
-                            requires_admission_journal,
-                        )
-                        .await,
-                        exp,
-                    ),
-                    TrialLookupResult::Ended {
-                        license_id: lid,
-                        evidence: receipt,
-                    } => {
-                        let _ = self
-                            .adopt_ended_trial_with_journal(
-                                &lid,
-                                &receipt,
-                                requires_admission_journal,
-                            )
-                            .await;
-                        return false;
-                    }
-                    TrialLookupResult::NotFound | TrialLookupResult::NetworkError(_) => (
-                        self.adopt_trial_with_journal(
-                            &license_id,
-                            Some(expires_at),
-                            &evidence,
-                            requires_admission_journal,
-                        )
-                        .await,
-                        Some(expires_at),
-                    ),
-                };
-                if adopted {
-                    self.start_validation_timer(timer_deadline);
-                }
-                adopted
-            }
-            TrialRegistrationResult::KeyTaken => match self.lookup_trial_with_api().await {
-                TrialLookupResult::Active {
-                    license_id,
-                    expires_at,
-                    evidence,
-                } => {
-                    log::info!("Trial already registered for this machine");
-                    let adopted = self
-                        .adopt_trial_with_journal(
-                            &license_id,
-                            expires_at,
-                            &evidence,
-                            requires_admission_journal,
-                        )
-                        .await;
-                    if adopted {
-                        self.start_validation_timer(expires_at);
-                    }
-                    adopted
-                }
-                TrialLookupResult::Ended {
-                    license_id,
-                    evidence,
-                } => {
-                    let _ = self
-                        .adopt_ended_trial_with_journal(
-                            &license_id,
-                            &evidence,
-                            requires_admission_journal,
-                        )
-                        .await;
-                    false
-                }
-                TrialLookupResult::NotFound | TrialLookupResult::NetworkError(_) => {
-                    if requires_admission_journal
-                        && !self.complete_admission_without_transition().await
-                    {
-                        return false;
-                    }
-                    self.handle_network_error_fallback().await
-                }
-            },
-            TrialRegistrationResult::Retryable(message) => {
-                log::warn!(
-                    "Trial re-registration failed ({message}); keeping stored receipt for offline grace"
-                );
-                if requires_admission_journal && !self.complete_admission_without_transition().await
-                {
-                    return false;
-                }
-                self.handle_network_error_fallback().await
-            }
+        if !self.save_candidate_state(&candidate) {
+            self.handle_persistence_failure().await;
+            return false;
         }
+        self.complete_authoritative_persistence(
+            AuthoritativeTransition::Verified(evidence),
+            clearing_admission_journal,
+            Some(candidate),
+        )
+        .await
     }
 
     // MARK: - Scheduled Validation
@@ -2274,9 +2103,14 @@ impl LicenseManager {
                 log::warn!("Scheduled validation: Trial expired");
             }
 
-            ValidationResult::TrialNotFound => {
-                let allowed = self.recover_missing_trial(requires_admission_journal).await;
-                if !allowed {
+            ValidationResult::TrialNotFound(evidence) => {
+                if !self
+                    .forget_missing_trial(&evidence, requires_admission_journal)
+                    .await
+                {
+                    return;
+                }
+                if !self.register_trial().await {
                     self.notify_status_change(true).await;
                 }
             }
@@ -2885,32 +2719,7 @@ impl LicenseManager {
         }
     }
 
-    fn verified_paid_license_id_from_receipt(
-        &self,
-        receipt: &LicenseValidationReceipt,
-        expected_key: &str,
-        fingerprint: &str,
-    ) -> Option<String> {
-        let validate_url = self.inner.client_config.validate_key_url();
-        let evidence = self
-            .inner
-            .verifier
-            .verify_stored_receipt(receipt, "POST", &validate_url)
-            .ok()?;
-        verified_paid_license_id_from_receipt_body(
-            &receipt.body,
-            evidence.server_time(),
-            expected_key,
-            fingerprint,
-            &self.inner.client_config.product_id,
-        )
-    }
-
-    async fn validate_key_with_api(
-        &self,
-        key: &str,
-        target: ValidationTarget<'_>,
-    ) -> KeyValidationResult {
+    async fn validate_key_with_api(&self, key: &str) -> KeyValidationResult {
         let Some(fingerprint) = self.resolved_fingerprint().await else {
             return KeyValidationResult::NetworkError(
                 "Cannot validate: machine identity unavailable".to_string(),
@@ -2929,76 +2738,43 @@ impl LicenseManager {
 
         match self.send_verified(request, Some(nonce)).await {
             TransportResult::Failure(message) => KeyValidationResult::NetworkError(message),
-            TransportResult::Verified(response) => {
-                let verdict = match target {
-                    ValidationTarget::CandidateKey => parse_scoped_key_validation_verdict(
-                        &response.body,
-                        response.status_code,
-                        response.evidence.server_time(),
-                        Some(key),
-                        &fingerprint,
-                        &self.inner.client_config.product_id,
-                    ),
-                    ValidationTarget::InstalledLicense {
-                        verified_license_id,
-                        stored_receipt,
-                    } => {
-                        let receipt_license_id =
-                            match verified_license_id.filter(|id| !id.is_empty()) {
-                                Some(_) => None,
-                                None => stored_receipt.and_then(|receipt| {
-                                    self.verified_paid_license_id_from_receipt(
-                                        receipt,
-                                        key,
-                                        &fingerprint,
-                                    )
-                                }),
-                            };
-                        let expected_license_id = verified_license_id
-                            .filter(|id| !id.is_empty())
-                            .or(receipt_license_id.as_deref());
-                        parse_installed_key_validation_verdict(
-                            &response.body,
-                            response.status_code,
-                            response.evidence.server_time(),
-                            key,
-                            expected_license_id,
-                            &fingerprint,
-                            &self.inner.client_config.product_id,
-                        )
-                    }
-                };
-                match verdict {
-                    KeyValidationVerdict::Valid {
-                        license_id,
-                        expires_at,
-                    } => KeyValidationResult::Valid {
-                        license_id,
-                        expires_at,
-                        evidence: response.evidence,
-                    },
-                    KeyValidationVerdict::MachineActivationRequired {
-                        license_id,
-                        expires_at,
-                    } => KeyValidationResult::MachineActivationRequired {
-                        license_id,
-                        expires_at,
-                        evidence: response.evidence,
-                    },
-                    KeyValidationVerdict::Expired => KeyValidationResult::Expired {
-                        evidence: response.evidence,
-                    },
-                    KeyValidationVerdict::Suspended => KeyValidationResult::Suspended {
-                        evidence: response.evidence,
-                    },
-                    KeyValidationVerdict::Invalid => KeyValidationResult::Invalid {
-                        evidence: response.evidence,
-                    },
-                    KeyValidationVerdict::ProtocolFailure(message) => {
-                        KeyValidationResult::NetworkError(message)
-                    }
+            TransportResult::Verified(response) => match parse_scoped_key_validation_verdict(
+                &response.body,
+                response.status_code,
+                response.evidence.server_time(),
+                Some(key),
+                &fingerprint,
+                &self.inner.client_config.product_id,
+            ) {
+                KeyValidationVerdict::Valid {
+                    license_id,
+                    expires_at,
+                } => KeyValidationResult::Valid {
+                    license_id,
+                    expires_at,
+                    evidence: response.evidence,
+                },
+                KeyValidationVerdict::MachineActivationRequired {
+                    license_id,
+                    expires_at,
+                } => KeyValidationResult::MachineActivationRequired {
+                    license_id,
+                    expires_at,
+                    evidence: response.evidence,
+                },
+                KeyValidationVerdict::Expired => KeyValidationResult::Expired {
+                    evidence: response.evidence,
+                },
+                KeyValidationVerdict::Suspended => KeyValidationResult::Suspended {
+                    evidence: response.evidence,
+                },
+                KeyValidationVerdict::Invalid => KeyValidationResult::Invalid {
+                    evidence: response.evidence,
+                },
+                KeyValidationVerdict::ProtocolFailure(message) => {
+                    KeyValidationResult::NetworkError(message)
                 }
-            }
+            },
         }
     }
 
@@ -3352,7 +3128,9 @@ impl LicenseManager {
                 &fingerprint,
                 &self.inner.client_config.trial_policy_id,
             ) {
-                TrialLookupVerdict::NotFound => TrialLookupResult::NotFound,
+                TrialLookupVerdict::NotFound => TrialLookupResult::NotFound {
+                    evidence: response.evidence,
+                },
                 TrialLookupVerdict::Active {
                     license_id,
                     expires_at,
@@ -3491,7 +3269,7 @@ enum ValidationResult {
     Invalid(AuthoritativeEvidence),
     Suspended(AuthoritativeEvidence),
     TrialExpired(AuthoritativeEvidence),
-    TrialNotFound,
+    TrialNotFound(AuthoritativeEvidence),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3575,7 +3353,9 @@ enum TrialRegistrationResult {
 }
 
 enum TrialLookupResult {
-    NotFound,
+    NotFound {
+        evidence: AuthoritativeEvidence,
+    },
     Active {
         #[allow(dead_code)]
         license_id: String,
@@ -5084,107 +4864,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn periodic_validation_ignores_cross_product_scope_mismatch_replay_and_keeps_receipt() {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        let receipt_body = json!({
-            "meta": {
-                "valid": true,
-                "code": "VALID",
-                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-            },
-            "data": {
-                "id": "lic-paid",
-                "attributes": {
-                    "key": "PAID-KEY",
-                    "expiry": "2099-01-01T00:00:00Z"
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt_date = signed_receipt
-            .header("date")
-            .unwrap_or_default()
-            .to_string();
-        let receipt_signature = signed_receipt
-            .header("keygen-signature")
-            .unwrap_or_default()
-            .to_string();
-        let receipt = crate::models::LicenseValidationReceipt {
-            body: signed_receipt.body,
-            date: receipt_date,
-            signature: receipt_signature,
-        };
-        let state = LicenseState {
-            license_key: Some("PAID-KEY".to_string()),
-            license_id: Some("lic-paid".to_string()),
-            machine_id: Some("mach-paid".to_string()),
-            status: LicenseStatus::Valid,
-            expires_at: Some(NOW_UNIX + 86_400.0 * 365.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt.clone()),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let signer_c = Arc::clone(&signer);
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                let nonce = request_nonce(&req);
-                let body = json!({
-                    "meta": {
-                        "valid": false,
-                        "code": "PRODUCT_SCOPE_MISMATCH",
-                        "nonce": nonce,
-                        "scope": { "fingerprint": FINGERPRINT, "product": "other-product-id" }
-                    },
-                    "data": {
-                        "id": "lic-paid",
-                        "attributes": { "key": "PAID-KEY" }
-                    }
-                });
-                Ok(signer_c.sign_response(
-                    &req.method,
-                    &req.url,
-                    200,
-                    serde_json::to_vec(&body).unwrap(),
-                    DATE_HDR,
-                ))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let allowed = manager.ensure_valid_license().await;
-        assert!(
-            allowed,
-            "cross-product PRODUCT_SCOPE_MISMATCH replay must fall back to offline grace, not invalidate the installed license"
-        );
-        let persisted = manager.get_state();
-        assert_eq!(persisted.status, LicenseStatus::Valid);
-        assert_eq!(persisted.validation_receipt, Some(receipt));
-        manager.shutdown();
-    }
-
-    #[tokio::test]
     async fn reconcile_after_wake_immediately_notifies_denial_when_grace_expired_during_sleep() {
         let dir = TempDir::new().unwrap();
         let signer = Arc::new(TestSigner::new());
@@ -5283,108 +4962,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), denied_notify.notified())
             .await
             .expect("reconcile_after_wake must immediately notify the Agent to stop services");
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn periodic_validation_preserves_receipt_on_unbound_not_found_null_data() {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        let receipt_body = json!({
-            "meta": {
-                "valid": true,
-                "code": "VALID",
-                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-            },
-            "data": {
-                "id": "lic-paid",
-                "attributes": {
-                    "key": "PAID-KEY",
-                    "expiry": "2099-01-01T00:00:00Z"
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt_date = signed_receipt
-            .header("date")
-            .unwrap_or_default()
-            .to_string();
-        let receipt_signature = signed_receipt
-            .header("keygen-signature")
-            .unwrap_or_default()
-            .to_string();
-        let receipt = crate::models::LicenseValidationReceipt {
-            body: signed_receipt.body,
-            date: receipt_date,
-            signature: receipt_signature,
-        };
-        let state = LicenseState {
-            license_key: Some("PAID-KEY".to_string()),
-            license_id: Some("lic-paid".to_string()),
-            machine_id: Some("mach-paid".to_string()),
-            status: LicenseStatus::Valid,
-            expires_at: Some(NOW_UNIX + 86_400.0 * 365.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt.clone()),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                let req_json: Value =
-                    serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                let unbound_not_found = json!({
-                    "meta": {
-                        "valid": false,
-                        "code": "NOT_FOUND",
-                        "nonce": nonce
-                    },
-                    "data": null
-                });
-                Ok(signer_c.sign_response(
-                    &req.method,
-                    &req.url,
-                    200,
-                    serde_json::to_vec(&unbound_not_found).unwrap(),
-                    DATE_HDR,
-                ))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let info = manager.validate_license().await;
-        assert!(
-            info.is_service_allowed,
-            "unbound NOT_FOUND with data: null must keep installed license running in offline grace"
-        );
-        assert_eq!(info.status, LicenseStatus::Valid);
-        let persisted = manager.get_state();
-        assert_eq!(persisted.status, LicenseStatus::Valid);
-        assert_eq!(persisted.validation_receipt, Some(receipt));
-        assert!(manager.is_service_allowed().await);
         manager.shutdown();
     }
 
@@ -5527,510 +5104,6 @@ mod tests {
                 "reconcile_after_wake must validate immediately once periodic interval elapsed",
             );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn tampered_license_id_on_disk_cannot_suppress_signed_suspension() {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        let receipt_body = json!({
-            "meta": {
-                "valid": true,
-                "code": "VALID",
-                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-            },
-            "data": {
-                "id": "lic-real",
-                "attributes": {
-                    "key": "PAID-KEY",
-                    "expiry": "2099-01-01T00:00:00Z"
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt = LicenseValidationReceipt {
-            date: signed_receipt
-                .header("date")
-                .unwrap_or_default()
-                .to_string(),
-            signature: signed_receipt
-                .header("keygen-signature")
-                .unwrap_or_default()
-                .to_string(),
-            body: signed_receipt.body,
-        };
-        // User tampers with the writable licenseId field in license.json.
-        let state = LicenseState {
-            license_key: Some("PAID-KEY".to_string()),
-            license_id: Some("lic-tampered".to_string()),
-            machine_id: Some("mach-paid".to_string()),
-            status: LicenseStatus::Valid,
-            expires_at: Some(NOW_UNIX + 86_400.0 * 365.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                let req_json: Value =
-                    serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                let suspended = json!({
-                    "meta": {
-                        "valid": false,
-                        "code": "SUSPENDED",
-                        "nonce": nonce,
-                        "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-                    },
-                    "data": {
-                        "id": "lic-real",
-                        "attributes": { "key": "PAID-KEY" }
-                    }
-                });
-                Ok(signer_c.sign_response(
-                    &req.method,
-                    &req.url,
-                    200,
-                    serde_json::to_vec(&suspended).unwrap(),
-                    DATE_HDR,
-                ))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let info = manager.validate_license().await;
-        assert_eq!(info.status, LicenseStatus::Invalid);
-        assert!(
-            !info.is_service_allowed,
-            "tampered licenseId on disk must not turn a signed suspension into offline grace"
-        );
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn candidate_key_activation_rejects_unbound_not_found_on_final_check() {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-        let validate_calls = Arc::new(AtomicUsize::new(0));
-        let validate_calls_c = Arc::clone(&validate_calls);
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                if req.url.ends_with("/licenses/actions/validate-key") {
-                    let n = validate_calls_c.fetch_add(1, Ordering::SeqCst);
-                    let req_json: Value =
-                        serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                    let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                    let body = if n == 0 {
-                        json!({
-                            "meta": {
-                                "valid": false,
-                                "code": "NO_MACHINE",
-                                "nonce": nonce,
-                                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-                            },
-                            "data": {
-                                "id": "lic-new",
-                                "attributes": {
-                                    "key": "NEW-KEY",
-                                    "expiry": "2099-01-01T00:00:00Z"
-                                }
-                            }
-                        })
-                    } else {
-                        json!({
-                            "meta": {
-                                "valid": false,
-                                "code": "NOT_FOUND",
-                                "nonce": nonce
-                            },
-                            "data": null
-                        })
-                    };
-                    return Ok(signer_c.sign_response(
-                        &req.method,
-                        &req.url,
-                        200,
-                        serde_json::to_vec(&body).unwrap(),
-                        DATE_HDR,
-                    ));
-                }
-                if req.url.ends_with("/machines") && req.method == "POST" {
-                    let body = json!({
-                        "data": {
-                            "id": "mach-new",
-                            "attributes": { "fingerprint": FINGERPRINT },
-                            "relationships": {
-                                "license": { "data": { "type": "licenses", "id": "lic-new" } }
-                            }
-                        }
-                    });
-                    return Ok(signer_c.sign_response(
-                        &req.method,
-                        &req.url,
-                        201,
-                        serde_json::to_vec(&body).unwrap(),
-                        DATE_HDR,
-                    ));
-                }
-                Err(format!("unexpected request: {} {}", req.method, req.url))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX),
-            Arc::new(|| 0.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let result = manager.activate_license("NEW-KEY").await;
-        assert_eq!(
-            result,
-            LicenseActivationResult::InvalidKey,
-            "unbound NOT_FOUND on final check of a candidate key must reject activation"
-        );
-        assert_eq!(manager.get_state().license_key, None);
-        assert!(!manager.is_service_allowed().await);
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn trial_not_found_preserves_signed_receipt_and_offline_grace_when_reregistration_fails()
-    {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        let trial_receipt_body = json!({
-            "meta": {
-                "valid": false,
-                "code": "NO_MACHINES"
-            },
-            "data": {
-                "id": "trial-1",
-                "attributes": {
-                    "key": FINGERPRINT,
-                    "expiry": "2099-01-01T00:00:00Z"
-                },
-                "relationships": {
-                    "policy": { "data": { "type": "policies", "id": TRIAL_POLICY_ID } }
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&trial_receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt = LicenseValidationReceipt {
-            date: signed_receipt
-                .header("date")
-                .unwrap_or_default()
-                .to_string(),
-            signature: signed_receipt
-                .header("keygen-signature")
-                .unwrap_or_default()
-                .to_string(),
-            body: signed_receipt.body,
-        };
-        let state = LicenseState {
-            license_key: None,
-            license_id: Some("trial-1".to_string()),
-            machine_id: None,
-            status: LicenseStatus::Trial,
-            expires_at: Some(NOW_UNIX + 7.0 * 86_400.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt.clone()),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                if req.url.ends_with("/licenses/actions/validate-key") {
-                    let req_json: Value =
-                        serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                    let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                    let body = json!({
-                        "meta": { "valid": false, "code": "NOT_FOUND", "nonce": nonce },
-                        "data": null
-                    });
-                    return Ok(signer_c.sign_response(
-                        &req.method,
-                        &req.url,
-                        200,
-                        serde_json::to_vec(&body).unwrap(),
-                        DATE_HDR,
-                    ));
-                }
-                if req.url.ends_with("/licenses") && req.method == "POST" {
-                    return Err("network unavailable during re-registration".to_string());
-                }
-                Err(format!("unexpected request: {} {}", req.method, req.url))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let info = manager.validate_license().await;
-        assert!(
-            info.is_service_allowed,
-            "failed trial re-registration after unbound NOT_FOUND must keep valid trial in offline grace"
-        );
-        let persisted = manager.get_state();
-        assert_eq!(persisted.status, LicenseStatus::Trial);
-        assert_eq!(persisted.license_id.as_deref(), Some("trial-1"));
-        assert_eq!(persisted.validation_receipt, Some(receipt));
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn periodic_validation_ignores_policy_scope_mismatch_for_installed_paid_license() {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        let receipt_body = json!({
-            "meta": {
-                "valid": true,
-                "code": "VALID",
-                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-            },
-            "data": {
-                "id": "lic-paid",
-                "attributes": {
-                    "key": "PAID-KEY",
-                    "expiry": "2099-01-01T00:00:00Z"
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt = LicenseValidationReceipt {
-            date: signed_receipt
-                .header("date")
-                .unwrap_or_default()
-                .to_string(),
-            signature: signed_receipt
-                .header("keygen-signature")
-                .unwrap_or_default()
-                .to_string(),
-            body: signed_receipt.body,
-        };
-        let state = LicenseState {
-            license_key: Some("PAID-KEY".to_string()),
-            license_id: Some("lic-paid".to_string()),
-            machine_id: Some("mach-paid".to_string()),
-            status: LicenseStatus::Valid,
-            expires_at: Some(NOW_UNIX + 86_400.0 * 365.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt.clone()),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                let req_json: Value =
-                    serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                let body = json!({
-                    "meta": {
-                        "valid": false,
-                        "code": "POLICY_SCOPE_MISMATCH",
-                        "nonce": nonce,
-                        "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-                    },
-                    "data": {
-                        "id": "lic-paid",
-                        "attributes": { "key": "PAID-KEY" }
-                    }
-                });
-                Ok(signer_c.sign_response(
-                    &req.method,
-                    &req.url,
-                    200,
-                    serde_json::to_vec(&body).unwrap(),
-                    DATE_HDR,
-                ))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let info = manager.validate_license().await;
-        assert!(info.is_service_allowed);
-        let persisted = manager.get_state();
-        assert_eq!(persisted.status, LicenseStatus::Valid);
-        assert_eq!(persisted.validation_receipt, Some(receipt));
-        manager.shutdown();
-    }
-
-    #[tokio::test]
-    async fn legacy_machine_activation_required_for_other_license_id_does_not_overwrite_installed_license(
-    ) {
-        let dir = TempDir::new().unwrap();
-        let signer = Arc::new(TestSigner::new());
-        let signer_c = Arc::clone(&signer);
-        let machine_post_calls = Arc::new(AtomicUsize::new(0));
-        let machine_post_calls_c = Arc::clone(&machine_post_calls);
-
-        let validate_url =
-            format!("https://api.keygen.sh/v1/accounts/{ACCOUNT_ID}/licenses/actions/validate-key");
-        // Legacy encrypted receipt omitting attributes.key, bound to lic-legacy.
-        let receipt_body = json!({
-            "meta": {
-                "valid": true,
-                "code": "VALID",
-                "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-            },
-            "data": {
-                "id": "lic-legacy",
-                "attributes": {
-                    "expiry": "2099-01-01T00:00:00Z"
-                }
-            }
-        });
-        let signed_receipt = signer.sign_response(
-            "POST",
-            &validate_url,
-            200,
-            serde_json::to_vec(&receipt_body).unwrap(),
-            DATE_HDR,
-        );
-        let receipt = LicenseValidationReceipt {
-            date: signed_receipt
-                .header("date")
-                .unwrap_or_default()
-                .to_string(),
-            signature: signed_receipt
-                .header("keygen-signature")
-                .unwrap_or_default()
-                .to_string(),
-            body: signed_receipt.body,
-        };
-        let state = LicenseState {
-            license_key: Some("LEGACY-KEY".to_string()),
-            license_id: Some("lic-legacy".to_string()),
-            machine_id: Some("mach-legacy".to_string()),
-            status: LicenseStatus::Valid,
-            expires_at: Some(NOW_UNIX + 86_400.0 * 365.0),
-            last_validated_at: Some(NOW_UNIX),
-            validation_receipt: Some(receipt.clone()),
-            deactivation_pending: Some(false),
-            machine_reactivation_pending: Some(false),
-        };
-        let store = LicenseStateFileStore::new(dir.path().join("license.json"));
-        assert!(store.save(&state));
-
-        let transport = Arc::new(MockTransport {
-            handler: Arc::new(move |req| {
-                if req.url.ends_with("/machines") {
-                    machine_post_calls_c.fetch_add(1, Ordering::SeqCst);
-                    return Err("must not reactivate another license".to_string());
-                }
-                let req_json: Value =
-                    serde_json::from_slice(req.body.as_deref().unwrap_or(&[])).unwrap();
-                let nonce = req_json["meta"]["nonce"].as_i64().unwrap();
-                let other_legacy_activation = json!({
-                    "meta": {
-                        "valid": false,
-                        "code": "NO_MACHINE",
-                        "nonce": nonce,
-                        "scope": { "fingerprint": FINGERPRINT, "product": PRODUCT_ID }
-                    },
-                    "data": {
-                        "id": "lic-other",
-                        "attributes": { "expiry": "2099-01-01T00:00:00Z" }
-                    }
-                });
-                Ok(signer_c.sign_response(
-                    &req.method,
-                    &req.url,
-                    200,
-                    serde_json::to_vec(&other_legacy_activation).unwrap(),
-                    DATE_HDR,
-                ))
-            }),
-        });
-
-        let manager = LicenseManager::new(
-            make_config(&dir, &signer.public_key_hex),
-            transport,
-            Arc::new(|| NOW_UNIX + 60.0),
-            Arc::new(|| 60.0),
-            Arc::new(|| Some(FINGERPRINT.to_string())),
-            None,
-            Some(Arc::new(|_| {})),
-        );
-
-        let info = manager.validate_license().await;
-        assert!(info.is_service_allowed);
-        assert_eq!(machine_post_calls.load(Ordering::SeqCst), 0);
-        let persisted = manager.get_state();
-        assert_eq!(persisted.license_id.as_deref(), Some("lic-legacy"));
-        assert_eq!(persisted.machine_reactivation_pending, Some(false));
-        assert_eq!(persisted.validation_receipt, Some(receipt));
         manager.shutdown();
     }
 }
