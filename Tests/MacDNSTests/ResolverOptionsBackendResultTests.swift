@@ -26,4 +26,17 @@ final class ResolverOptionsBackendResultTests: XCTestCase {
             ResolverModule.confirmedResolverOptionsApplySucceeded(nil)
         )
     }
+
+    func testForcedRefreshStatusCodesMapToResults() {
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(1), .changed)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(0), .unchanged)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(2), .loadedStale)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(3), .sessionRetired)
+        XCTAssertEqual(ResolverModule.sessionBlocklistUpdateResult(-1), .failed)
+        XCTAssertEqual(
+            ResolverModule.sessionBlocklistUpdateResult(4),
+            .failed,
+            "an unknown code must not read as success"
+        )
+    }
 }

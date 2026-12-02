@@ -343,10 +343,77 @@ impl HardwareIdentitySource for MacosHardwareIdentitySource {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::{read_hardware_identity, read_host_metadata, MacosHardwareIdentitySource};
-    use macdns_license::fingerprint::{fingerprint, HardwareIdentitySource};
+    use macdns_license::client::{
+        BoxFuture, KeygenHttpRequest, KeygenHttpResponse, KeygenHttpTransport,
+    };
+    use macdns_license::fingerprint::{fingerprint, HardwareIdentitySource, Serial};
+    use macdns_license::manager::{LicenseEngineConfig, LicenseManager};
+    use macdns_license::verifier;
+    use ring::digest;
+    use serde_json::Value;
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use tempfile::TempDir;
+
+    fn parse_ioreg_string_property(output: &str, key: &str) -> Option<String> {
+        let prefix = format!("\"{key}\" = \"");
+        for line in output.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix(&prefix) {
+                if let Some(value) = rest.strip_suffix('"') {
+                    return Some(value.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn reference_v1_sha256(platform_uuid: &str, serial: Option<&str>, model: &str) -> String {
+        let mut components = vec![platform_uuid];
+        if let Some(serial) = serial {
+            components.push(serial);
+        }
+        components.push(model);
+        let joined = components.join("|");
+        digest::digest(&digest::SHA256, joined.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    struct RecordingOfflineTransport {
+        observed_meta_keys: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl KeygenHttpTransport for RecordingOfflineTransport {
+        fn send<'a>(
+            &'a self,
+            request: KeygenHttpRequest,
+        ) -> BoxFuture<'a, Result<KeygenHttpResponse, String>> {
+            let observed = Arc::clone(&self.observed_meta_keys);
+            Box::pin(async move {
+                if let Some(body) = request.body.as_deref() {
+                    if let Ok(json) = serde_json::from_slice::<Value>(body) {
+                        if let Some(key) = json
+                            .get("meta")
+                            .and_then(|meta| meta.get("key"))
+                            .and_then(Value::as_str)
+                        {
+                            observed
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .push(key.to_string());
+                        }
+                    }
+                }
+                Err("Simulated offline transport".to_string())
+            })
+        }
+    }
 
     #[test]
     fn live_macos_hardware_identity_produces_valid_fingerprint() {
@@ -373,5 +440,126 @@ mod tests {
         assert!(!meta.machine_name.is_empty());
         assert!(!meta.username.is_empty());
         assert!(!meta.hostname.is_empty());
+    }
+
+    #[test]
+    fn macos_hardware_identity_matches_ioreg_and_sysctl_byte_for_byte() {
+        let ioreg_output = Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+            .expect("run ioreg");
+        assert!(ioreg_output.status.success(), "ioreg exited with error");
+        let ioreg_stdout = String::from_utf8(ioreg_output.stdout).expect("ioreg UTF-8");
+
+        let sysctl_output = Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.model"])
+            .output()
+            .expect("run sysctl");
+        assert!(sysctl_output.status.success(), "sysctl exited with error");
+        let expected_model = String::from_utf8(sysctl_output.stdout)
+            .expect("sysctl UTF-8")
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+
+        let expected_uuid = parse_ioreg_string_property(&ioreg_stdout, "IOPlatformUUID")
+            .expect("ioreg must report IOPlatformUUID");
+        let expected_serial = parse_ioreg_string_property(&ioreg_stdout, "IOPlatformSerialNumber");
+        assert!(!expected_uuid.is_empty());
+        assert!(!expected_model.is_empty());
+
+        let reading = MacosHardwareIdentitySource
+            .read()
+            .expect("MacosHardwareIdentitySource must read live hardware identity");
+        assert_eq!(reading.platform_uuid, expected_uuid);
+        assert_eq!(
+            reading.serial,
+            match expected_serial.as_deref() {
+                Some(serial) => Serial::Present(serial.to_string()),
+                None => Serial::Absent,
+            }
+        );
+        assert_eq!(reading.model_identifier, expected_model);
+
+        let expected_fp =
+            reference_v1_sha256(&expected_uuid, expected_serial.as_deref(), &expected_model);
+        let computed_fp =
+            fingerprint(&reading).expect("fingerprint must derive from live Mac hardware");
+        assert_eq!(computed_fp.len(), 64);
+        assert!(computed_fp
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(
+            computed_fp, expected_fp,
+            "Rust v1 hardware fingerprint must match ioreg + sysctl byte-for-byte"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_macos_hardware_fingerprint_reaches_keygen_wire_payload() {
+        let reading = MacosHardwareIdentitySource
+            .read()
+            .expect("live macOS must expose hardware identity");
+        let serial_opt = match &reading.serial {
+            Serial::Present(s) => Some(s.as_str()),
+            Serial::Absent => None,
+        };
+        let expected_fp = reference_v1_sha256(
+            &reading.platform_uuid,
+            serial_opt,
+            &reading.model_identifier,
+        );
+        assert_eq!(fingerprint(&reading).as_deref(), Some(expected_fp.as_str()));
+
+        let dir = TempDir::new().expect("temp dir");
+        let license_path = dir.path().join("license.json");
+        let observed_meta_keys = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(RecordingOfflineTransport {
+            observed_meta_keys: Arc::clone(&observed_meta_keys),
+        });
+
+        let config = LicenseEngineConfig {
+            license_path: license_path.to_string_lossy().into_owned(),
+            account_id: verifier::ACCOUNT_ID.to_string(),
+            trial_policy_id: verifier::TRIAL_POLICY_ID.to_string(),
+            product_id: verifier::PRODUCT_ID.to_string(),
+            public_key_hex: verifier::ACCOUNT_PUBLIC_KEY_HEX.to_string(),
+            expected_host: verifier::EXPECTED_HOST.to_string(),
+            base_url_override: None,
+            request_timeout_secs: 5.0,
+            trial_token: Some("test-trial-token".to_string()),
+            retry_base_delay_secs: 0.0,
+            retry_multiplier: 1.0,
+            retry_max_delay_secs: 0.0,
+            retry_max_attempts: Some(0),
+            validation_wait_timeout_secs: 5.0,
+            machine_name: "Test Mac".to_string(),
+            username: "tester".to_string(),
+            hostname: "test.local".to_string(),
+        };
+
+        let manager = LicenseManager::new(
+            config,
+            transport,
+            Arc::new(|| 1_800_000_000.0),
+            Arc::new(|| 1_000.0),
+            crate::license_ffi::native_fingerprint_provider(),
+            None,
+            None,
+        );
+
+        let allowed = manager.ensure_valid_license().await;
+        assert!(!allowed);
+
+        let recorded = observed_meta_keys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert_eq!(
+            recorded.first().map(String::as_str),
+            Some(expected_fp.as_str()),
+            "validate-key meta.key must carry the exact live macOS v1 SHA-256 fingerprint"
+        );
+
+        manager.shutdown();
     }
 }

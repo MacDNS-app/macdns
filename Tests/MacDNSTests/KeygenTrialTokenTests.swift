@@ -9,7 +9,7 @@ import XCTest
 /// The trial token reaches the Agent only through its embedded Info.plist, and
 /// a build without one must never send a bearer token.
 final class KeygenTrialTokenTests: XCTestCase {
-    private typealias Config = LicenseManager.KeygenConfig
+    private typealias Config = KeygenTrialToken
 
     func testReadsTheTokenTheBuildInjected() {
         let info: [String: Any] = [Config.trialTokenInfoKey: "prod-abc123v3"]

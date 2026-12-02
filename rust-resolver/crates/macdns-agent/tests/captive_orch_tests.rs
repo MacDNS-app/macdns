@@ -362,7 +362,9 @@ struct MockHost {
     network_identity: Mutex<Option<String>>,
     dhcp_servers: Mutex<Vec<String>>,
     ephemeral_routes: Mutex<Vec<EphemeralRoute>>,
+    ephemeral_route_calls: AtomicU64,
     network_profile: Mutex<NetworkProfileSnapshot>,
+    profile_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     notifications: Mutex<Vec<DarwinNotificationKind>>,
     notices: Mutex<Vec<String>>,
     wake_reconcile_calls: AtomicU64,
@@ -380,6 +382,7 @@ impl MockHost {
             network_identity: Mutex::new(Some("wifi:hotel-lobby".to_owned())),
             dhcp_servers: Mutex::new(vec!["192.168.1.1".to_owned()]),
             ephemeral_routes: Mutex::new(Vec::new()),
+            ephemeral_route_calls: AtomicU64::new(0),
             network_profile: Mutex::new(NetworkProfileSnapshot {
                 primary_interface: Some("en0".to_owned()),
                 interface_index: 0,
@@ -390,6 +393,7 @@ impl MockHost {
                 has_ipv4: true,
                 has_ipv6: false,
             }),
+            profile_hook: Mutex::new(None),
             notifications: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
             wake_reconcile_calls: AtomicU64::new(0),
@@ -460,6 +464,10 @@ impl AgentPlatformHost for MockHost {
     fn license_set_services_running(&self, _running: bool) {}
 
     fn current_network_profile(&self) -> NetworkProfileSnapshot {
+        let hook = self.profile_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.network_profile.lock().unwrap().clone()
     }
 
@@ -472,6 +480,7 @@ impl AgentPlatformHost for MockHost {
     }
 
     fn current_ephemeral_routes(&self) -> Vec<EphemeralRoute> {
+        self.ephemeral_route_calls.fetch_add(1, Ordering::SeqCst);
         self.ephemeral_routes.lock().unwrap().clone()
     }
 
@@ -1596,4 +1605,265 @@ fn is_network_ready_current_rejects_after_roam_or_wake() {
         after_roam.captive_outcome_generation,
         after_roam.network_ready_generation,
     ));
+}
+
+// ---- 11. Wake superseding & network-config preservation + notice contract ---
+
+#[test]
+fn system_did_wake_supersedes_pre_sleep_healthy_outcome_without_invalidating_detector() {
+    let h = CaptiveHarness::new(NetworkReadyGate::new());
+    let gen = h.start_running();
+
+    // Enter scoped forwarding first so a queued `.healthy` would attempt direct-DoH recovery.
+    h.engine
+        .on_captive_outcome_confirmed(None, CaptiveConnectivityOutcome::Captive, gen);
+    h.engine.drain_captive_queue();
+    assert!(h.engine.snapshot_lifecycle_state().is_in_forwarding_mode);
+    assert!(!h.gate.is_ready());
+
+    let invalidations_before = h.detector.invalidations.load(Ordering::SeqCst);
+
+    // Pause the FIFO worker inside the first wake's `republish_network_profile`
+    // so a pre-sleep `.healthy` callback sits queued when the second wake fires.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let intercept_once = Arc::new(AtomicBool::new(true));
+    *h.host.profile_hook.lock().unwrap() = Some(Arc::new(move || {
+        if intercept_once.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+    }));
+
+    h.engine.system_did_wake(gen);
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("captive worker must pause inside republish_network_profile");
+
+    let supersedes_before = h.detector.supersedes.load(Ordering::SeqCst);
+    let wake_rechecks_before = h
+        .detector
+        .rechecks
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, g)| *t == CaptiveRecheckTrigger::Wake && *g == gen)
+        .count();
+
+    // Queue a pre-sleep `.healthy` outcome while the FIFO worker is paused.
+    h.engine.on_captive_outcome_confirmed(
+        Some(CaptiveConnectivityOutcome::Captive),
+        CaptiveConnectivityOutcome::Healthy,
+        gen,
+    );
+
+    // Fire wake before the queued `.healthy` runs.
+    h.engine.system_did_wake(gen);
+    assert_eq!(
+        h.detector.supersedes.load(Ordering::SeqCst),
+        supersedes_before + 1,
+        "system_did_wake must synchronously call supersede_pending_callbacks()"
+    );
+    assert_eq!(
+        h.detector.invalidations.load(Ordering::SeqCst),
+        invalidations_before,
+        "system_did_wake must not invalidate the detector"
+    );
+
+    release_tx.send(()).unwrap();
+    h.engine.drain_captive_queue();
+
+    let wake_rechecks_after = h
+        .detector
+        .rechecks
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, g)| *t == CaptiveRecheckTrigger::Wake && *g == gen)
+        .count();
+    assert!(
+        wake_rechecks_after >= wake_rechecks_before + 2,
+        "system_did_wake must enqueue fresh .wake rechecks"
+    );
+    assert!(
+        !h.gate.is_ready(),
+        "pre-sleep .healthy must not release NetworkReadyGate after wake"
+    );
+    assert!(
+        h.engine.snapshot_lifecycle_state().is_in_forwarding_mode,
+        "pre-sleep .healthy must not disable forwarding after wake"
+    );
+}
+
+#[test]
+fn system_did_wake_preserves_queued_network_configuration_update() {
+    let h = CaptiveHarness::new(NetworkReadyGate::already_ready());
+    let gen = h.start_running();
+
+    // Pause the FIFO worker inside an initial wake's `republish_network_profile`
+    // so a queued `network_config_changed` sits waiting when a second wake fires.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let intercept_once = Arc::new(AtomicBool::new(true));
+    *h.host.profile_hook.lock().unwrap() = Some(Arc::new(move || {
+        if intercept_once.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+    }));
+
+    h.engine.system_did_wake(gen);
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("captive worker must pause inside republish_network_profile");
+
+    let ephemeral_before = h.host.ephemeral_route_calls.load(Ordering::SeqCst);
+    h.host.set_dhcp_servers(&["198.51.100.53"]);
+    h.engine.network_config_changed(true, gen);
+
+    // Fire wake immediately after queuing network_config_changed.
+    h.engine.system_did_wake(gen);
+    release_tx.send(()).unwrap();
+    h.engine.drain_captive_queue();
+
+    assert!(
+        h.host.ephemeral_route_calls.load(Ordering::SeqCst) > ephemeral_before,
+        "system_did_wake must not cancel an already-queued network_config_changed ephemeral route update"
+    );
+    assert!(
+        h.detector
+            .rechecks
+            .lock()
+            .unwrap()
+            .contains(&(CaptiveRecheckTrigger::NetworkConfiguration, gen)),
+        "system_did_wake must not cancel an already-queued network_config_changed recheck"
+    );
+}
+
+#[test]
+fn all_nine_captive_forwarding_and_bypass_transitions_emit_persistent_notices() {
+    const EXPECTED_PREFIXES: [&str; 9] = [
+        "Network status changed: connected=",
+        "Forwarding mode disabled due to network change",
+        "Network compatibility mode enabled with DHCP DNS",
+        "Portal cleared; restored scoped network compatibility forwarding",
+        "Direct DoH health restored; network compatibility forwarding disabled",
+        "Captive portal bypass enabled",
+        "Captive portal bypass disabled - DNS back to local backend",
+        "Captive-portal bypass approval dropped",
+        "Captive-portal full bypass approved by the user",
+    ];
+
+    // 1. Structural check on captive_orch.rs source: every one of the 9 messages
+    // is emitted via `emit_notice(`.
+    let captive_orch_src = include_str!("../src/captive_orch.rs");
+    let prod_src = captive_orch_src
+        .split_once("#[cfg(test)]")
+        .map_or(captive_orch_src, |(prod, _)| prod);
+    for prefix in EXPECTED_PREFIXES {
+        let needle = format!("\"{prefix}");
+        let pos = prod_src
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing transition notice literal {prefix:?}"));
+        let start = pos.saturating_sub(240);
+        let window = &prod_src[start..pos];
+        let call_pos = window
+            .rfind("emit_notice(")
+            .unwrap_or_else(|| panic!("expected emit_notice( before {prefix:?}"));
+        let between = &window[call_pos + "emit_notice(".len()..];
+        assert!(
+            !between.contains(';'),
+            "expected emit_notice( directly before {prefix:?}, got {between:?}"
+        );
+    }
+
+    // 2. Behavioral verification: drive all 9 transitions through AgentEngine
+    // and assert every prefix is captured by `host.emit_notice`.
+    let h = CaptiveHarness::new(NetworkReadyGate::new());
+    let gen = h.start_running();
+    h.clear_records();
+
+    // (a) Suspected captive without approval -> "Network compatibility mode enabled with DHCP DNS"
+    h.detector.set_status(CaptivePortalStatus::Captive);
+    h.engine
+        .on_captive_outcome_confirmed(None, CaptiveConnectivityOutcome::Captive, gen);
+    h.engine.drain_captive_queue();
+
+    // (b) Network status change while in scoped forwarding ->
+    //     "Network status changed: connected=" + "Forwarding mode disabled due to network change"
+    h.engine.network_status_changed(true, gen);
+    h.engine.drain_captive_queue();
+
+    // (c) Re-enter scoped forwarding, then user approves full bypass while Captive ->
+    //     "Captive-portal full bypass approved by the user" + "Captive portal bypass enabled"
+    h.detector.set_status(CaptivePortalStatus::Captive);
+    h.engine
+        .on_captive_outcome_confirmed(None, CaptiveConnectivityOutcome::Captive, gen);
+    h.engine.drain_captive_queue();
+    assert!(h.engine.approve_captive_bypass());
+    h.engine.drain_captive_queue();
+
+    // (d) Portal cleared while bypassing with forwarding ->
+    //     "Portal cleared; restored scoped network compatibility forwarding"
+    h.engine.on_captive_outcome_confirmed(
+        Some(CaptiveConnectivityOutcome::Captive),
+        CaptiveConnectivityOutcome::CompatibilityRequired {
+            portal_cleared: true,
+        },
+        gen,
+    );
+    h.engine.drain_captive_queue();
+
+    // (e) Healthy while scoped forwarding ->
+    //     "Direct DoH health restored; network compatibility forwarding disabled"
+    h.detector.set_status(CaptivePortalStatus::Normal);
+    h.engine.on_captive_outcome_confirmed(
+        Some(CaptiveConnectivityOutcome::CompatibilityRequired {
+            portal_cleared: true,
+        }),
+        CaptiveConnectivityOutcome::Healthy,
+        gen,
+    );
+    h.engine.drain_captive_queue();
+
+    // (f) Enter approved bypass, then resolve via Healthy ->
+    //     "Captive portal bypass disabled - DNS back to local backend"
+    h.detector.set_status(CaptivePortalStatus::Captive);
+    assert!(h.engine.approve_captive_bypass());
+    h.engine.drain_captive_queue();
+    h.detector.set_status(CaptivePortalStatus::Normal);
+    h.engine.on_captive_outcome_confirmed(
+        Some(CaptiveConnectivityOutcome::Captive),
+        CaptiveConnectivityOutcome::Healthy,
+        gen,
+    );
+    h.engine.drain_captive_queue();
+
+    // (g) Grant approval while Normal (not bypassing), then advance clock past 900s ->
+    //     "Captive-portal bypass approval dropped"
+    h.detector.set_status(CaptivePortalStatus::Normal);
+    assert!(h.engine.approve_captive_bypass());
+    h.engine.drain_captive_queue();
+    h.clock.advance(901.0);
+    h.engine.drain_captive_queue();
+
+    let notices = h.host.notices();
+    for prefix in EXPECTED_PREFIXES {
+        assert!(
+            notices.iter().any(|n| n.starts_with(prefix)),
+            "expected captured host notice starting with {prefix:?}, got: {notices:#?}"
+        );
+    }
 }

@@ -4224,6 +4224,179 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn direct_doh_probe_bypasses_local_cache_forwarding_and_listeners() {
+        use crate::providers::Provider;
+        use std::ffi::{c_char, CStr};
+        use std::net::Ipv4Addr;
+        use std::sync::Mutex;
+
+        static PROBE_LOGS: Mutex<Vec<(i32, String)>> = Mutex::new(Vec::new());
+        extern "C" fn capture_probe_log(level: i32, _: *const c_char, message: *const c_char) {
+            let msg = unsafe { CStr::from_ptr(message) }
+                .to_string_lossy()
+                .into_owned();
+            PROBE_LOGS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((level, msg));
+        }
+
+        let _log_guard = crate::log_hooks::install_test_log_callback(capture_probe_log);
+
+        // 1. Counting UDP forwarder target: must never receive a query from the direct probe.
+        let fwd_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let fwd_port = fwd_sock.local_addr().unwrap().port();
+        let fwd_hits = Arc::new(AtomicUsize::new(0));
+        let fwd_hits_task = Arc::clone(&fwd_hits);
+        let fwd_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((_, peer)) = fwd_sock.recv_from(&mut buf).await {
+                fwd_hits_task.fetch_add(1, Ordering::SeqCst);
+                let _ = fwd_sock.send_to(&buf[..12], peer).await;
+            }
+        });
+
+        // 2. Local upstream answering for the direct provider pool.
+        let upstream_addr =
+            crate::test_dns_server::spawn_a_server(Ipv4Addr::new(17, 253, 144, 10), Duration::ZERO)
+                .await;
+        let state = route_test_state_with_pool(ProviderPool::for_local_test(vec![
+            Provider::for_local_test(upstream_addr),
+        ]));
+
+        // Populate local cache for apple.com. and enable forwarding mode.
+        let apple = Name::from_ascii("apple.com.").unwrap();
+        let mut cached_msg = Message::response(1, OpCode::Query);
+        cached_msg.add_answer(Record::from_rdata(
+            apple.clone(),
+            300,
+            RData::A(A::new(192, 0, 2, 99)),
+        ));
+        let cache_key = CacheKey::from("apple.com", RecordType::A);
+        state
+            .cache
+            .insert(
+                cache_key,
+                CachedEntry::scaffold(cached_msg, "test".into()),
+                300,
+            )
+            .await;
+        state
+            .forward
+            .store(Arc::new(Some(Arc::new(ForwardResolver::for_local_test(
+                fwd_port,
+            )))));
+
+        // Probe must succeed via state.pool without touching cache, forwarding, or listeners,
+        // and must not emit routine info/winner logs on success.
+        PROBE_LOGS.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let ok = super::probe_recursive_resolution(&state, CancellationToken::new()).await;
+        let success_lines = PROBE_LOGS.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(ok, "direct probe must succeed against healthy pool");
+        assert_eq!(
+            fwd_hits.load(Ordering::SeqCst),
+            0,
+            "direct probe must bypass forwarding"
+        );
+        assert!(
+            !success_lines
+                .iter()
+                .any(|(level, msg)| (*level == 2 && msg.contains("health-probe"))
+                    || msg.contains("winner=")),
+            "direct probe must not log routine success: {success_lines:?}"
+        );
+
+        // 3. Failing pool (even with cache + forwarding populated) must fail and log warn
+        // (level 1) with failure= and duration_ms= (never info level 2).
+        let (refused_addr, refused_hits) =
+            crate::test_dns_server::spawn_negative_server(ResponseCode::Refused, false).await;
+        let failing_state = route_test_state_with_pool(ProviderPool::for_local_test(vec![
+            Provider::for_local_test(refused_addr),
+        ]));
+        failing_state
+            .cache
+            .insert(
+                CacheKey::from("apple.com", RecordType::A),
+                CachedEntry::scaffold(Message::response(2, OpCode::Query), "test".into()),
+                300,
+            )
+            .await;
+        failing_state
+            .forward
+            .store(Arc::new(Some(Arc::new(ForwardResolver::for_local_test(
+                fwd_port,
+            )))));
+
+        PROBE_LOGS.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let failed_ok =
+            super::probe_recursive_resolution(&failing_state, CancellationToken::new()).await;
+        let fail_lines = PROBE_LOGS.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(
+            !failed_ok,
+            "direct probe must fail when upstream returns REFUSED (cache must not mask it)"
+        );
+        assert!(
+            refused_hits.load(Ordering::SeqCst) >= 1,
+            "direct probe must have queried the provider pool directly"
+        );
+        assert_eq!(
+            fwd_hits.load(Ordering::SeqCst),
+            0,
+            "failed direct probe must still bypass forwarding"
+        );
+        assert!(
+            fail_lines.iter().any(|(level, msg)| *level == 1
+                && msg.contains("health-probe kind=direct-doh")
+                && msg.contains("failure=")
+                && msg.contains("duration_ms=")),
+            "failed direct probe must emit warn (level 1) with failure= and duration_ms=, got: {fail_lines:?}"
+        );
+        assert!(
+            !fail_lines
+                .iter()
+                .any(|(level, msg)| *level == 2 && msg.contains("health-probe")),
+            "direct probe must not emit info (level 2) logs: {fail_lines:?}"
+        );
+
+        fwd_task.abort();
+    }
+
+    #[test]
+    fn direct_doh_probe_source_invariants_hold() {
+        let query_src = include_str!("query.rs");
+        let start = query_src
+            .find("pub(crate) async fn probe_recursive_resolution")
+            .expect("probe_recursive_resolution must exist");
+        let remainder = &query_src[start..];
+        let end = remainder
+            .find("\nfn direct_doh_probe_failure_class")
+            .expect("direct_doh_probe_failure_class must follow");
+        let body = &remainder[..end];
+
+        assert!(body.contains("dispatch("));
+        assert!(body.contains("&state.pool"));
+        for forbidden in ["handle_wire", "state.cache", "state.forward", "listener"] {
+            assert!(
+                !body.contains(forbidden),
+                "probe_recursive_resolution must not reference {forbidden}"
+            );
+        }
+        assert!(!body.contains("log::info!"));
+        assert!(!body.contains("winner="));
+        assert!(body.contains("log::warn!"));
+        assert!(body.contains("failure={}"));
+        assert!(body.contains("duration_ms={}"));
+
+        let providers_src = include_str!("providers.rs");
+        assert!(providers_src.contains("o.cache_size = 0;"));
+        assert!(providers_src.contains("fn provider_budget_is_single_shot_and_bounded()"));
+
+        let forward_src = include_str!("forward.rs");
+        assert!(forward_src.contains("ForwardResolver::build(servers, port)"));
+        assert!(forward_src.contains("opts.cache_size = 0;"));
+    }
+
     fn request_for(name: &Name) -> Message {
         let mut request = Message::query();
         let mut query = DnsQuery::new();

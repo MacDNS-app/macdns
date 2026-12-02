@@ -212,11 +212,11 @@ final class LoopbackHTTPTestServer: @unchecked Sendable {
                 || rawHost!.hasPrefix("127.0.0.1")
                 || rawHost!.hasPrefix("localhost")
                 || rawHost!.hasPrefix("[::1]")
-            let host = isLoopbackHost ? LicenseTestOps.expectedHost : rawHost!
+            let host = isLoopbackHost ? "api.keygen.sh" : rawHost!
             let url =
                 URL(string: "https://\(host)\(request.path)")
                 ?? URL(
-                    string: "https://\(LicenseTestOps.expectedHost)\(request.path)"
+                    string: "https://api.keygen.sh\(request.path)"
                 )!
 
             var urlRequest = URLRequest(url: url)
@@ -960,7 +960,7 @@ private final class LoopbackRedirectingURLProtocol: URLProtocol {
                 hostHeader = host
             }
         } else {
-            hostHeader = LicenseTestOps.expectedHost
+            hostHeader = "api.keygen.sh"
         }
 
         var lines = [

@@ -699,6 +699,33 @@ fn blocklist_mutate_answers_the_revision_and_the_previous_fragment() {
 }
 
 #[test]
+fn blocklist_edit_keeps_a_fifty_digit_integer_it_does_not_replace() {
+    const FIFTY_DIGITS: &str = "12345678901234567890123456789012345678901234567890";
+    let dir = TempDir::new("op-mutate-fifty-digits");
+    dir.write_state(&format!(
+        r#"{{"schemaVersion":1,"configRevision":4,"future":{FIFTY_DIGITS}}}"#
+    ));
+
+    let answer = mutate_op(
+        &dir,
+        "preserve_persisted",
+        r#"{"enabled":false,"categories":[]}"#,
+    );
+    assert_eq!(answer["status"], json!("written"), "{answer}");
+    assert_eq!(answer["extracted_revision"], json!(5));
+
+    let text = String::from_utf8(dir.state_bytes()).expect("UTF-8");
+    assert!(
+        text.contains(&format!("\"future\" : {FIFTY_DIGITS}")),
+        "50-digit unknown integer must survive blocklist_mutate verbatim: {text}"
+    );
+    assert!(
+        text.contains("\"configRevision\" : 5"),
+        "revision must advance to 5: {text}"
+    );
+}
+
+#[test]
 fn blocklist_mutate_refuses_a_malformed_request() {
     let dir = TempDir::new("op-mutate-invalid");
     let meta = |policy: Value| {

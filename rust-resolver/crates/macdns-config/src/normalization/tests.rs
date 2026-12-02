@@ -107,6 +107,7 @@ fn revision_comes_from_the_candidate_only() {
 fn providers_that_are_not_all_strings_take_the_defaults() {
     for candidate in [
         r#"{"dohProviders":["quad9",1]}"#,
+        r#"{"dohProviders":["quad9",7,null]}"#,
         r#"{"dohProviders":"quad9"}"#,
     ] {
         assert_eq!(
@@ -115,6 +116,53 @@ fn providers_that_are_not_all_strings_take_the_defaults() {
             "{candidate}"
         );
     }
+}
+
+#[test]
+fn doh_provider_canonicalization_handles_long_unknown_ids_and_oversized_arrays() {
+    // Past MAX_META_BYTES (1 MiB) once sent as meta, but valid inside a state.json document.
+    let long_unknown_id = "x".repeat(1_100_000);
+
+    // 1. Long unknown ID next to a known ID keeps the known ID.
+    assert_eq!(
+        policy::canonicalize_doh_providers(&["quad9", long_unknown_id.as_str()]),
+        ["quad9"]
+    );
+    let doc_with_long_id = format!(r#"{{"dohProviders":["quad9","{long_unknown_id}"]}}"#);
+    assert_eq!(
+        member(&normalized(&doc_with_long_id, None), "dohProviders"),
+        r#"["quad9"]"#
+    );
+
+    // 2. Oversized array (200k elements) keeps the known IDs in canonical order.
+    let mut raw: Vec<&str> = vec!["quad9"; 200_000];
+    raw.push("unknown");
+    raw.push("cloudflare");
+    assert_eq!(
+        policy::canonicalize_doh_providers(&raw),
+        ["cloudflare", "quad9"]
+    );
+    let mut oversized_doc = String::with_capacity(200_000 * 8 + 64);
+    oversized_doc.push_str(r#"{"dohProviders":["#);
+    for _ in 0..200_000 {
+        oversized_doc.push_str(r#""quad9","#);
+    }
+    oversized_doc.push_str(r#""unknown","cloudflare"]}"#);
+    assert_eq!(
+        member(&normalized(&oversized_doc, None), "dohProviders"),
+        r#"["cloudflare","quad9"]"#
+    );
+
+    // 3. Only unknown IDs (including >1 MiB ID and wrong-case "Google") fall back to defaults.
+    assert_eq!(
+        policy::canonicalize_doh_providers(&[long_unknown_id.as_str(), "Google"]),
+        policy::DOH_DEFAULT_PROVIDER_IDS
+    );
+    let only_unknown_doc = format!(r#"{{"dohProviders":["{long_unknown_id}","Google"]}}"#);
+    assert_eq!(
+        member(&normalized(&only_unknown_doc, None), "dohProviders"),
+        r#"["cloudflare","google","quad9"]"#
+    );
 }
 
 #[test]

@@ -6,6 +6,7 @@ import Shared
 import XCTest
 
 @testable import MacDNS
+@testable import MacDNSAgent
 
 final class FullConfigPayloadPolicyTests: XCTestCase {
 
@@ -38,6 +39,14 @@ final class FullConfigPayloadPolicyTests: XCTestCase {
         XCTAssertFalse(
             FullConfigPayloadPolicy.isValidPayload(
                 ["dnsOverrides": [["domain": "a.example", "createdAt": Date()]]]
+            )
+        )
+    }
+
+    func testAgentAdmissionRejectsPayloadsJSONSerializationCannotEncode() {
+        XCTAssertNotNil(
+            MacDNSAgent.fullConfigAdmissionRejection(
+                for: ["isEnabled": true, "timestamp": Date()]
             )
         )
     }

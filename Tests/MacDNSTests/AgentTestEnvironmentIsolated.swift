@@ -10,55 +10,6 @@ import Shared
 // Test doubles for the external dependency seams of `AgentTestEnvironment`,
 // and the isolated environment built from them.
 
-/// Test-only FFI shim preserving the `ForwardingTransitionPolicy.nextApprovalRestorationIntent`
-/// regression check in unmodified `Fatia20CaptiveAcceptanceTests` against the Rust captive core.
-struct ForwardingTransitionIntent: Equatable {
-    let stopGeneration: UInt64
-    let transitionGeneration: UInt64
-}
-
-enum ForwardingTransitionPolicy {
-    static func nextApprovalRestorationIntent(
-        currentStopGeneration: UInt64,
-        currentTransitionGeneration: UInt64,
-        currentLifecycleGeneration: UInt64,
-        expectedLifecycleGeneration: UInt64,
-        isStopping: Bool,
-        resolverRunning: Bool,
-        captiveBypassEnabled: Bool,
-        dylib: CoreDylib = .shared
-    ) -> ForwardingTransitionIntent? {
-        let op = "forwarding_next_approval_restoration_intent"
-        let meta: [String: Any] = [
-            "op": op,
-            "current_stop_generation": NSNumber(value: currentStopGeneration),
-            "current_transition_generation": NSNumber(value: currentTransitionGeneration),
-            "current_lifecycle_generation": NSNumber(value: currentLifecycleGeneration),
-            "expected_lifecycle_generation": NSNumber(value: expectedLifecycleGeneration),
-            "is_stopping": isStopping,
-            "resolver_running": resolverRunning,
-            "captive_bypass_enabled": captiveBypassEnabled,
-        ]
-        guard
-            case .success(let data) = CaptiveOp.run(meta, dylib: dylib),
-            case .success(let accepted) = CaptiveOp.boolean(data, "accepted", op: op),
-            accepted,
-            case .success(let stopGeneration) = CaptiveOp.nullableUInt64(data, "stop_generation", op: op),
-            case .success(let transitionGeneration) = CaptiveOp.nullableUInt64(
-                data, "transition_generation", op: op
-            ),
-            let stopGeneration,
-            let transitionGeneration
-        else {
-            return nil
-        }
-        return ForwardingTransitionIntent(
-            stopGeneration: stopGeneration,
-            transitionGeneration: transitionGeneration
-        )
-    }
-}
-
 final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Sendable {
     private let lock = NSLock()
     private var allowed: Bool
@@ -355,7 +306,8 @@ extension AgentTestEnvironment {
         ephemeralRoutesProvider: @escaping () -> EphemeralSearchDomainRoutes = { .empty },
         networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor(),
         configCore: CoreDylib = .shared,
-        captiveProtectionRestoreRetryInterval: TimeInterval? = nil
+        captiveProtectionRestoreRetryInterval: TimeInterval? = nil,
+        blocklistNetworkReadyGate: NetworkReadyWorkGate? = nil
     ) -> AgentTestEnvironment {
         // Closed unless the test passes its own gate, so an isolated agent
         // never starts a live download before the test opens one.
@@ -390,7 +342,7 @@ extension AgentTestEnvironment {
             resolver: ResolverModule.shared,
             store: store,
             blocklistsDir: blocklistsDir.path,
-            networkReadyGate: resolvedNetworkReadyGate
+            networkReadyGate: blocklistNetworkReadyGate ?? resolvedNetworkReadyGate
         )
         let allowlistManager = AllowlistManager(
             resolver: ResolverModule.shared,

@@ -9,43 +9,9 @@ import XCTest
 @testable import MacDNSAgent
 
 /// `DNSPolicyStructuralPolicy` as the 1B facade over `policy_validate_structural`:
-/// the op's `approved` column through the real dylib, the two-key projection
-/// and merge, and the explicit failure when the dylib is unreachable.
+/// the two-key projection and merge, and the explicit failure when the dylib is
+/// unreachable. Fixture vectors live in `macdns-config/tests/validate_fixtures.rs`.
 final class DNSPolicyStructuralFacadeTests: XCTestCase {
-    private static let meta = Data(#"{"op":"policy_validate_structural"}"#.utf8)
-
-    /// Gate 2B on the Swift side: every fixture vector sent as is to the op,
-    /// numbers checked on the text the op wrote, because Foundation would
-    /// round `7.1` back to `7.0999999999999996` when decoding it.
-    func testOpAnswersTheApprovedColumnThroughTheDylib() throws {
-        let fixture = try ConfigABIFixture.load("policy_validate_structural")
-        for vector in fixture.vectors {
-            let label = "policy_validate_structural/\(vector.name)"
-            var decoded = try data(doc1: try XCTUnwrap(vector.doc1, label))
-            let expected = vector.expectation(.approved)
-            var documentText: String?
-            if let encoded = decoded.removeValue(forKey: "document_b64") as? String {
-                let bytes = try XCTUnwrap(Data(base64Encoded: encoded), label)
-                documentText = String(decoding: bytes, as: UTF8.self)
-                decoded["document"] = try JSONSerialization.jsonObject(with: bytes)
-            } else {
-                decoded["document"] = NSNull()
-            }
-            XCTAssertTrue(
-                ConfigABIJSON.matches(actual: decoded, expected: expected),
-                "\(label): got \(ConfigABIJSON.text(decoded)), expected \(ConfigABIJSON.text(expected))"
-            )
-            for check in vector.numberChecks {
-                let key = try XCTUnwrap(check.path.last as? String, label)
-                let text = try XCTUnwrap(documentText, label)
-                XCTAssertTrue(
-                    Self.holdsNumber(text, key: key, decimal: check.approvedDecimal),
-                    "\(label): \(key) is not \(check.approvedDecimal) in \(text)"
-                )
-            }
-        }
-    }
-
     func testOnlyKnownFieldsCrossAndEveryOtherKeyIsMergedBackUntouched() throws {
         let unknownNumber = NSNumber(value: 7.1)
         let nested: [String: Any] = ["a": [1, 2], "b": NSNull()]
@@ -193,27 +159,6 @@ final class DNSPolicyStructuralFacadeTests: XCTestCase {
             DNSPolicyStructuralPolicy.validateAndNormalize(["isEnabled": true], dylib: dylib)
         )
         XCTAssertNotNil(DNSPolicyStructuralPolicy.validateAndNormalize(["isEnabled": true]))
-    }
-
-    private func data(doc1: Data) throws -> [String: Any] {
-        guard case .success(.ok(let data)) = ConfigBindings.validate(meta: Self.meta, doc1: doc1) else {
-            XCTFail("policy_validate_structural did not answer with data")
-            return [:]
-        }
-        return try XCTUnwrap(data as? [String: Any])
-    }
-
-    /// `"key":decimal` followed by the end of the value, in compact JSON.
-    private static func holdsNumber(_ text: String, key: String, decimal: String) -> Bool {
-        let needle = "\"\(key)\":\(decimal)"
-        var searchStart = text.startIndex
-        while let range = text.range(of: needle, range: searchStart..<text.endIndex) {
-            if range.upperBound == text.endIndex || ",}]".contains(text[range.upperBound]) {
-                return true
-            }
-            searchStart = range.upperBound
-        }
-        return false
     }
 }
 

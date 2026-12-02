@@ -694,4 +694,218 @@ mod tests {
         );
         assert!(err.check_for_updates().await.is_none());
     }
+
+    // --- Section 5 cases ported from Fatia30AgentAcceptanceTests.swift ---
+
+    fn make_appcast_xml(short_version: &str, build_version: &str) -> Vec<u8> {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>MacDNS Updates</title>
+    <item>
+      <title>Version {short_version}</title>
+      <sparkle:version>{build_version}</sparkle:version>
+      <sparkle:shortVersionString>{short_version}</sparkle:shortVersionString>
+    </item>
+  </channel>
+</rss>"#
+        )
+        .into_bytes()
+    }
+
+    type ScriptedHttpHandler =
+        Arc<dyn Fn(usize, &str) -> Result<UpdateHttpResponse, UpdateHttpError> + Send + Sync>;
+
+    struct ScriptedTransport {
+        urls: Mutex<Vec<String>>,
+        handler: ScriptedHttpHandler,
+    }
+
+    impl ScriptedTransport {
+        fn new(
+            handler: impl Fn(usize, &str) -> Result<UpdateHttpResponse, UpdateHttpError>
+                + Send
+                + Sync
+                + 'static,
+        ) -> Self {
+            Self {
+                urls: Mutex::new(Vec::new()),
+                handler: Arc::new(handler),
+            }
+        }
+
+        fn recorded_urls(&self) -> Vec<String> {
+            self.urls.lock().unwrap().clone()
+        }
+    }
+
+    impl UpdateHttpTransport for ScriptedTransport {
+        fn get<'a>(
+            &'a self,
+            url: &'a str,
+            _timeout: Duration,
+        ) -> BoxFuture<'a, Result<UpdateHttpResponse, UpdateHttpError>> {
+            let attempt = {
+                let mut urls = self.urls.lock().unwrap();
+                urls.push(url.to_owned());
+                urls.len()
+            };
+            let result = (self.handler)(attempt, url);
+            Box::pin(async move { result })
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_check_blocks_behind_gate_fetches_appcast_and_notifies_on_newer_version() {
+        let xml = make_appcast_xml("2.5.0", "250");
+        let transport = Arc::new(ScriptedTransport::new(move |_, _| {
+            Ok(UpdateHttpResponse {
+                status_code: 200,
+                body: xml.clone(),
+            })
+        }));
+        let feed_url = "https://updates.example.test/appcast.xml";
+        let checker = Arc::new(UpdateChecker::new(
+            feed_url,
+            Arc::clone(&transport) as Arc<dyn UpdateHttpTransport>,
+            Arc::new(|| "2.4.0".to_owned()),
+        ));
+
+        let notify_count = Arc::new(AtomicUsize::new(0));
+        let notified = Arc::new(Notify::new());
+        {
+            let nc = Arc::clone(&notify_count);
+            let n = Arc::clone(&notified);
+            checker.set_on_update_available(Some(Arc::new(move || {
+                if nc.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
+                    n.notify_one();
+                }
+            })));
+        }
+
+        let gate = NetworkReadyGate::new();
+        let cancel = CancelToken::new();
+        let checker_for_task = Arc::clone(&checker);
+        let gate_for_task = gate.clone();
+        let cancel_for_task = cancel.clone();
+        let scheduled = tokio::spawn(async move {
+            UpdateChecker::run_scheduled_checks(
+                Duration::from_secs(3600),
+                gate_for_task,
+                Some(cancel_for_task),
+                move || {
+                    let c = Arc::clone(&checker_for_task);
+                    async move {
+                        let _ = c.check_for_updates().await;
+                    }
+                },
+            )
+            .await;
+        });
+
+        // While gate is closed, no request fires, cache stays empty, and hook does not fire.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(transport.recorded_urls().is_empty());
+        assert!(checker.get_cached_update_info().is_none());
+        assert_eq!(notify_count.load(AtomicOrdering::SeqCst), 0);
+
+        // Open gate -> fetches appcast, caches UpdateInfo, fires on_update_available once.
+        assert!(gate.mark_ready("test-ready", None));
+        tokio::time::timeout(Duration::from_secs(5), notified.notified())
+            .await
+            .expect("on_update_available must fire once gate opens");
+
+        cancel.cancel();
+        scheduled.await.unwrap();
+
+        assert_eq!(transport.recorded_urls(), vec![feed_url.to_owned()]);
+        let cached = checker
+            .get_cached_update_info()
+            .expect("cached update info must be populated");
+        assert_eq!(cached.current_version, "2.4.0");
+        assert_eq!(cached.latest_version, "2.5.0");
+        assert!(cached.is_update_available);
+        assert_eq!(notify_count.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_transient_http_500_within_bounded_delays_and_succeeds_on_200() {
+        let xml = make_appcast_xml("3.1.0", "310");
+        let transport = Arc::new(ScriptedTransport::new(move |attempt, _| {
+            if attempt < 3 {
+                Ok(UpdateHttpResponse {
+                    status_code: 500,
+                    body: b"temporary failure".to_vec(),
+                })
+            } else {
+                Ok(UpdateHttpResponse {
+                    status_code: 200,
+                    body: xml.clone(),
+                })
+            }
+        }));
+        let checker = UpdateChecker::new(
+            "https://updates.example.test/appcast.xml",
+            Arc::clone(&transport) as Arc<dyn UpdateHttpTransport>,
+            Arc::new(|| "3.0.0".to_owned()),
+        );
+
+        let info = UpdateChecker::with_bounded_retry(&[0.01, 0.01, 0.01], None, || {
+            checker.check_for_updates()
+        })
+        .await
+        .expect("bounded retry must succeed on third attempt");
+
+        assert_eq!(info.current_version, "3.0.0");
+        assert_eq!(info.latest_version, "3.1.0");
+        assert!(info.is_update_available);
+        assert_eq!(transport.recorded_urls().len(), 3);
+
+        let cached = checker
+            .get_cached_update_info()
+            .expect("cached update info must reflect successful retry");
+        assert_eq!(cached.latest_version, "3.1.0");
+        assert!(cached.is_update_available);
+    }
+
+    #[tokio::test]
+    async fn does_not_notify_when_latest_version_equals_current_version() {
+        let xml = make_appcast_xml("2.4.0", "240");
+        let transport = Arc::new(StaticTransport {
+            response: Ok(UpdateHttpResponse {
+                status_code: 200,
+                body: xml,
+            }),
+        });
+        let checker = UpdateChecker::new(
+            "https://updates.example.test/appcast.xml",
+            transport,
+            Arc::new(|| "2.4.0".to_owned()),
+        );
+
+        let notify_count = Arc::new(AtomicUsize::new(0));
+        let nc = Arc::clone(&notify_count);
+        checker.set_on_update_available(Some(Arc::new(move || {
+            nc.fetch_add(1, AtomicOrdering::SeqCst);
+        })));
+
+        let info = checker
+            .check_for_updates()
+            .await
+            .expect("check_for_updates must return info");
+        assert_eq!(info.current_version, "2.4.0");
+        assert_eq!(info.latest_version, "2.4.0");
+        assert!(!info.is_update_available);
+
+        let cached = checker
+            .get_cached_update_info()
+            .expect("cached update info must be stored");
+        assert!(!cached.is_update_available);
+        assert_eq!(
+            notify_count.load(AtomicOrdering::SeqCst),
+            0,
+            "on_update_available must not fire when already up to date"
+        );
+    }
 }

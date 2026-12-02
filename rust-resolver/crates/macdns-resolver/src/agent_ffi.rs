@@ -100,7 +100,7 @@ static AGENT_HOST_CALLBACK: Mutex<Option<AgentHostCallback>> = Mutex::new(None);
 static NEXT_AGENT_HANDLE: AtomicU64 = AtomicU64::new(1);
 static AGENT_HANDLES: OnceLock<Mutex<HashMap<u64, Arc<AgentFfiHandle>>>> = OnceLock::new();
 
-fn agent_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn agent_runtime() -> &'static tokio::runtime::Runtime {
     AGENT_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -480,7 +480,7 @@ fn allocate_agent_handle() -> u64 {
 
 /// In-process resolver backend calling `macdns-resolver`'s internal Rust
 /// functions directly (never through `extern "C"` FFI exports).
-struct ResolverBackendImpl {
+pub(crate) struct ResolverBackendImpl {
     default_state_file: String,
     default_blocklists_dir: String,
     resolver_cache_file: Option<String>,
@@ -488,7 +488,7 @@ struct ResolverBackendImpl {
 }
 
 impl ResolverBackendImpl {
-    fn new(
+    pub(crate) fn new(
         default_state_file: String,
         default_blocklists_dir: String,
         resolver_cache_file: Option<String>,
@@ -869,18 +869,18 @@ impl CaptiveDetectorBackend for HostCaptiveDetector {
     }
 }
 
-/// Production captive probe runtime wired directly to `FfiAgentPlatformHost`
+/// Production captive probe runtime wired directly to `AgentPlatformHost`
 /// and in-process resolver probes (no global `DHCP_SERVERS` round-trip).
 struct AgentCaptiveProbeRuntime {
-    host: Arc<FfiAgentPlatformHost>,
+    host: Arc<dyn AgentPlatformHost>,
     http_probe_timeout: Duration,
     http_client: Option<ReqwestHttpProbeClient>,
-    #[cfg(feature = "test-hooks")]
+    #[cfg(any(test, feature = "test-hooks"))]
     test_http_client: Option<ReqwestHttpProbeClient>,
 }
 
 impl AgentCaptiveProbeRuntime {
-    fn new(host: Arc<FfiAgentPlatformHost>, http_probe_timeout: Duration) -> Self {
+    fn new(host: Arc<dyn AgentPlatformHost>, http_probe_timeout: Duration) -> Self {
         let http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
             Ok(client) => Some(client),
             Err(error) => {
@@ -888,7 +888,7 @@ impl AgentCaptiveProbeRuntime {
                 None
             }
         };
-        #[cfg(feature = "test-hooks")]
+        #[cfg(any(test, feature = "test-hooks"))]
         let test_http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
             Ok(mut client) => {
                 client.set_honor_debug_file(false);
@@ -903,7 +903,7 @@ impl AgentCaptiveProbeRuntime {
             host,
             http_probe_timeout,
             http_client,
-            #[cfg(feature = "test-hooks")]
+            #[cfg(any(test, feature = "test-hooks"))]
             test_http_client,
         }
     }
@@ -912,7 +912,7 @@ impl AgentCaptiveProbeRuntime {
 impl CaptiveProbeRuntime for AgentCaptiveProbeRuntime {
     fn probe_http(&self) -> Pin<Box<dyn Future<Output = CaptiveHttpProbeEvidence> + Send + '_>> {
         Box::pin(async move {
-            #[cfg(feature = "test-hooks")]
+            #[cfg(any(test, feature = "test-hooks"))]
             {
                 if let Some(override_url) = crate::captive_ffi::current_test_probe_url() {
                     let Some(client) = self.test_http_client.as_ref() else {
@@ -921,8 +921,7 @@ impl CaptiveProbeRuntime for AgentCaptiveProbeRuntime {
                     return client.probe_url(&override_url).await;
                 }
             }
-            let platform_cb = crate::captive_ffi::current_http_transport_callback()
-                .or_else(current_http_transport_callback);
+            let platform_cb = current_http_transport_callback();
             if let Some(cb) = platform_cb {
                 let client = TransportHttpProbeClient::new(
                     Arc::new(FfiCaptiveHttpTransport::new(cb)),
@@ -1016,7 +1015,7 @@ impl CaptiveProbeRuntime for AgentCaptiveProbeRuntime {
 
 /// Direct in-process event sink connecting `CaptiveDetectorHandle` to
 /// `AgentEngine` without a Swift bounce.
-struct AgentCaptiveEventSink {
+pub(crate) struct AgentCaptiveEventSink {
     engine: Weak<AgentEngine>,
     detector: Weak<OnceLock<CaptiveDetectorHandle>>,
     delivery_lock: Arc<Mutex<()>>,
@@ -1072,7 +1071,7 @@ impl CaptiveEventSink for AgentCaptiveEventSink {
 
 /// Production [`CaptiveDetectorBackend`] backed by a live
 /// `macdns_captive::detector::CaptiveDetectorHandle`.
-struct LiveCaptiveDetector {
+pub(crate) struct LiveCaptiveDetector {
     detector: Arc<OnceLock<CaptiveDetectorHandle>>,
     delivery_lock: Arc<Mutex<()>>,
 }
@@ -1129,6 +1128,54 @@ impl Drop for LiveCaptiveDetector {
             d.shutdown();
         }
     }
+}
+
+/// Constructs the production [`LiveCaptiveDetector`] and [`AgentCaptiveEventSink`]
+/// backed by `probe_runtime` and wired to `engine`.
+fn build_live_captive_detector_with_runtime(
+    engine: &Arc<AgentEngine>,
+    captive_cfg: CaptivePortalConfig,
+    probe_runtime: Arc<dyn CaptiveProbeRuntime>,
+) -> (
+    Arc<LiveCaptiveDetector>,
+    Arc<OnceLock<CaptiveDetectorHandle>>,
+    Arc<AgentCaptiveEventSink>,
+) {
+    let detector_cell = Arc::new(OnceLock::new());
+    let delivery_lock = Arc::new(Mutex::new(()));
+    let sink = Arc::new(AgentCaptiveEventSink {
+        engine: Arc::downgrade(engine),
+        detector: Arc::downgrade(&detector_cell),
+        delivery_lock: Arc::clone(&delivery_lock),
+    });
+    let detector_handle = CaptiveDetectorHandle::spawn(
+        crate::captive_ffi::captive_runtime().handle(),
+        captive_cfg,
+        probe_runtime,
+        Arc::clone(&sink) as Arc<dyn CaptiveEventSink>,
+    );
+    let _ = detector_cell.set(detector_handle);
+    let detector_backend = Arc::new(LiveCaptiveDetector {
+        detector: Arc::clone(&detector_cell),
+        delivery_lock,
+    });
+    (detector_backend, detector_cell, sink)
+}
+
+/// Constructs the production [`LiveCaptiveDetector`], [`AgentCaptiveProbeRuntime`],
+/// and [`AgentCaptiveEventSink`] wired to `engine` and `host`.
+pub(crate) fn build_live_captive_detector(
+    engine: &Arc<AgentEngine>,
+    host: Arc<dyn AgentPlatformHost>,
+    captive_cfg: CaptivePortalConfig,
+) -> Arc<LiveCaptiveDetector> {
+    let probe_runtime = Arc::new(AgentCaptiveProbeRuntime::new(
+        host,
+        captive_cfg.http_probe_timeout,
+    ));
+    let (detector_backend, _, _) =
+        build_live_captive_detector_with_runtime(engine, captive_cfg, probe_runtime);
+    detector_backend
 }
 
 /// Wraps `StateFileBlocklistSettingsStore` so session-bound mutations run under
@@ -1335,29 +1382,9 @@ impl AgentFfiHandle {
             if config.use_host_captive_detector {
                 engine.set_captive_detector(Arc::new(HostCaptiveDetector(host)));
             } else {
-                let captive_cfg = CaptivePortalConfig::default();
-                let detector_cell = Arc::new(OnceLock::new());
-                let delivery_lock = Arc::new(Mutex::new(()));
-                let sink = Arc::new(AgentCaptiveEventSink {
-                    engine: Arc::downgrade(&engine),
-                    detector: Arc::downgrade(&detector_cell),
-                    delivery_lock: Arc::clone(&delivery_lock),
-                });
-                let probe_runtime = Arc::new(AgentCaptiveProbeRuntime::new(
-                    host,
-                    captive_cfg.http_probe_timeout,
-                ));
-                let detector_handle = CaptiveDetectorHandle::spawn(
-                    crate::captive_ffi::captive_runtime().handle(),
-                    captive_cfg,
-                    probe_runtime,
-                    sink,
-                );
-                let _ = detector_cell.set(detector_handle);
-                engine.set_captive_detector(Arc::new(LiveCaptiveDetector {
-                    detector: detector_cell,
-                    delivery_lock,
-                }));
+                let detector =
+                    build_live_captive_detector(&engine, host, CaptivePortalConfig::default());
+                engine.set_captive_detector(detector);
             }
             if !config.use_host_license_admission {
                 if let Some(license_path) = config.license_file.as_deref().filter(|s| !s.is_empty())
@@ -3610,5 +3637,506 @@ mod tests {
 
         assert_eq!(dns_agent_destroy(with_lic), 1);
         assert_eq!(dns_agent_set_http_transport_callback(None), 1);
+    }
+
+    #[test]
+    fn detector_wiring_uses_direct_provider_probe_without_shelling_out() {
+        let agent_ffi_full = include_str!("agent_ffi.rs");
+        let agent_ffi_prod = agent_ffi_full
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(agent_ffi_full);
+        let captive_ffi_full = include_str!("captive_ffi.rs");
+        let captive_ffi_prod = captive_ffi_full
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .unwrap_or(captive_ffi_full);
+        let detector_full = include_str!("../../macdns-captive/src/detector.rs");
+        let detector_prod = detector_full
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(detector_full);
+
+        assert!(agent_ffi_prod.contains("probe_direct_doh_in_process"));
+        assert!(agent_ffi_prod.contains("CaptiveConnectivityPolicy::needs_network_dns_probe"));
+        assert!(agent_ffi_prod.contains("probe_network_dns_in_process"));
+        assert!(agent_ffi_prod.contains("host.dhcp_dns_servers()"));
+
+        let forbidden_exact = [concat!("Process", "()"), concat!("Command", "::new")];
+        let forbidden_ci = [
+            concat!("/usr/bin/", "dig"),
+            concat!("@127.", "0.0.1"),
+            concat!("stale ", "from"),
+        ];
+        for (name, contents) in [
+            ("agent_ffi.rs", agent_ffi_prod),
+            ("captive_ffi.rs", captive_ffi_prod),
+            ("detector.rs", detector_prod),
+        ] {
+            for needle in forbidden_exact {
+                assert!(
+                    !contents.contains(needle),
+                    "{name} must not derive health from {needle}"
+                );
+            }
+            let lower = contents.to_ascii_lowercase();
+            for needle in forbidden_ci {
+                assert!(
+                    !lower.contains(needle),
+                    "{name} must not derive health from {needle}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn agent_ffi_detector_transition_emits_notice_with_network_dns_evidence() {
+        use macdns_captive::detector::CaptiveTransitionDiagnostics;
+        use std::ffi::CStr;
+        use std::os::raw::c_char;
+
+        static CAPTURED: Mutex<Vec<(i32, String, String)>> = Mutex::new(Vec::new());
+        extern "C" fn capture_notice(level: i32, target: *const c_char, message: *const c_char) {
+            let target = unsafe { CStr::from_ptr(target) }
+                .to_string_lossy()
+                .into_owned();
+            let message = unsafe { CStr::from_ptr(message) }
+                .to_string_lossy()
+                .into_owned();
+            CAPTURED
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((level, target, message));
+        }
+
+        struct NoopRuntime;
+        impl CaptiveProbeRuntime for NoopRuntime {
+            fn probe_http(
+                &self,
+            ) -> Pin<Box<dyn Future<Output = CaptiveHttpProbeEvidence> + Send + '_>> {
+                Box::pin(async { CaptiveHttpProbeEvidence::Normal })
+            }
+            fn probe_resolver_and_network(
+                &self,
+                _http: CaptiveHttpProbeEvidence,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = (
+                                DirectDoHProbeEvidence,
+                                NetworkDnsProbeEvidence,
+                                ResolverProbeAvailability,
+                            ),
+                        > + Send
+                        + '_,
+                >,
+            > {
+                Box::pin(async {
+                    (
+                        DirectDoHProbeEvidence::Success,
+                        NetworkDnsProbeEvidence::NotRun,
+                        ResolverProbeAvailability::Available { warming_up: false },
+                    )
+                })
+            }
+        }
+        struct NoopSink;
+        impl CaptiveEventSink for NoopSink {
+            fn emit(&self, _event: CaptiveDetectorEvent) {}
+        }
+
+        let dir = TempDir::new().unwrap();
+        let state_file = dir.path().join("state.json");
+        let blocklists_dir = dir.path().join("blocklists");
+        std::fs::create_dir_all(&blocklists_dir).unwrap();
+        let resolver = Arc::new(ResolverBackendImpl::new(
+            state_file.to_string_lossy().into_owned(),
+            blocklists_dir.to_string_lossy().into_owned(),
+            None,
+            None,
+        ));
+        let host = Arc::new(FfiAgentPlatformHost::new(0, false, false));
+        let cfg = AgentEngineConfig::new(
+            state_file.clone(),
+            dir.path().join("blocklist_settings.json"),
+            blocklists_dir.to_string_lossy(),
+        );
+        let engine = Arc::new(AgentEngine::new(
+            cfg,
+            resolver,
+            host,
+            Arc::new(SystemAgentClock),
+            NetworkReadyGate::new(),
+            None,
+            Some(agent_runtime().handle().clone()),
+        ));
+
+        let detector_cell = Arc::new(OnceLock::new());
+        let detector_handle = CaptiveDetectorHandle::spawn(
+            crate::captive_ffi::captive_runtime().handle(),
+            CaptivePortalConfig::default(),
+            Arc::new(NoopRuntime),
+            Arc::new(NoopSink),
+        );
+        let probe_gen = detector_handle.current_probe_generation();
+        let _ = detector_cell.set(detector_handle);
+
+        let sink = AgentCaptiveEventSink {
+            engine: Arc::downgrade(&engine),
+            detector: Arc::downgrade(&detector_cell),
+            delivery_lock: Arc::new(Mutex::new(())),
+        };
+
+        let _log_guard = crate::log_hooks::install_test_log_callback(capture_notice);
+        CAPTURED.lock().unwrap_or_else(|p| p.into_inner()).clear();
+
+        sink.emit(CaptiveDetectorEvent::OutcomeConfirmed {
+            old_outcome: None,
+            new_outcome: CaptiveConnectivityOutcome::CompatibilityRequired {
+                portal_cleared: false,
+            },
+            probe_generation: probe_gen,
+            lifecycle_generation: 7,
+            diagnostics: CaptiveTransitionDiagnostics {
+                http: CaptiveHttpProbeEvidence::Normal,
+                direct_doh: DirectDoHProbeEvidence::Failure,
+                network_dns: NetworkDnsProbeEvidence::Answered,
+                warming_up: false,
+                trigger: CaptiveRecheckTrigger::ServiceStart,
+                announcing_polling: true,
+                polling_interval_secs: 10,
+            },
+        });
+
+        let captured = CAPTURED.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(
+            captured.iter().any(|(level, target, msg)| *level == 5
+                && target == "macdns_captive"
+                && msg.contains("Captive connectivity transition http=")
+                && msg.contains("network-dns=answered")),
+            "expected level-5 macdns_captive notice with network-dns evidence, got: {captured:?}"
+        );
+        assert!(
+            captured.iter().any(|(level, target, msg)| *level == 5
+                && target == "macdns_captive"
+                && msg.contains("Captive portal detected, polling every")),
+            "expected level-5 macdns_captive polling notice, got: {captured:?}"
+        );
+
+        // Source-level persistence checks matching NetworkTransitionLogPersistenceTests.
+        let agent_ffi_src = include_str!("agent_ffi.rs");
+        assert!(agent_ffi_src.contains("format_detector_transition_notice("));
+        assert!(agent_ffi_src.contains("format_detector_polling_notice("));
+        assert!(
+            agent_ffi_src.contains("crate::log_hooks::emit_notice(\"macdns_captive\", &notice)")
+        );
+        assert!(agent_ffi_src
+            .contains("crate::log_hooks::emit_notice(\"macdns_captive\", &poll_notice)"));
+
+        let captive_orch_src = include_str!("../../macdns-agent/src/captive_orch.rs");
+        let transition_line = captive_orch_src
+            .lines()
+            .find(|line| line.contains("Captive connectivity transition http="))
+            .expect("captive_orch.rs must format detector transitions");
+        assert!(
+            transition_line.contains("network-dns={network_dns}"),
+            "transition notice must include network-dns={{network_dns}}: {transition_line}"
+        );
+    }
+
+    #[test]
+    fn captive_event_sink_drops_stale_healthy_after_invalidation_and_blocks_invalidation_during_delivery(
+    ) {
+        use crate::resolver_agent_e2e_tests::helpers::{
+            allocate_free_loopback_port, HoldableBlocklistServer, IsolatedPaths, LoopbackDohServer,
+            ResolverE2eGuard, TestPlatformHost,
+        };
+        use macdns_captive::detector::CaptiveTransitionDiagnostics;
+        use std::ffi::CStr;
+        use std::os::raw::c_char;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Condvar;
+        use std::time::Instant;
+
+        struct DeliveryBarrier {
+            armed: AtomicBool,
+            entered: (Mutex<bool>, Condvar),
+            release: (Mutex<bool>, Condvar),
+        }
+
+        impl DeliveryBarrier {
+            fn new() -> Self {
+                Self {
+                    armed: AtomicBool::new(false),
+                    entered: (Mutex::new(false), Condvar::new()),
+                    release: (Mutex::new(false), Condvar::new()),
+                }
+            }
+
+            fn arm(&self) {
+                *self.entered.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
+                *self.release.0.lock().unwrap_or_else(|p| p.into_inner()) = false;
+                self.armed.store(true, Ordering::SeqCst);
+            }
+
+            fn release_all(&self) {
+                self.armed.store(false, Ordering::SeqCst);
+                let (lock, cv) = &self.release;
+                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                cv.notify_all();
+            }
+
+            fn wait_entered(&self, timeout: Duration) -> bool {
+                let (lock, cv) = &self.entered;
+                let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let (guard, _) = cv
+                    .wait_timeout_while(guard, timeout, |entered| !*entered)
+                    .unwrap_or_else(|p| p.into_inner());
+                *guard
+            }
+
+            fn on_matching_notice(&self) {
+                if self
+                    .armed
+                    .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    return;
+                }
+                {
+                    let (lock, cv) = &self.entered;
+                    *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                    cv.notify_all();
+                }
+                let (lock, cv) = &self.release;
+                let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(5), |done| !*done);
+            }
+        }
+
+        struct ReleaseOnDrop(&'static DeliveryBarrier);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.release_all();
+            }
+        }
+
+        static BARRIER: OnceLock<DeliveryBarrier> = OnceLock::new();
+        extern "C" fn pause_on_captive_notice(
+            level: i32,
+            target: *const c_char,
+            _message: *const c_char,
+        ) {
+            if level != 5 {
+                return;
+            }
+            let target = unsafe { CStr::from_ptr(target) }.to_string_lossy();
+            if target == "macdns_captive" {
+                if let Some(barrier) = BARRIER.get() {
+                    barrier.on_matching_notice();
+                }
+            }
+        }
+
+        /// Probe runtime that always asks the detector to retry so background
+        /// probes never emit `OutcomeConfirmed` and race explicit `sink.emit`.
+        struct PendingRuntime;
+        impl CaptiveProbeRuntime for PendingRuntime {
+            fn probe_http(
+                &self,
+            ) -> Pin<Box<dyn Future<Output = CaptiveHttpProbeEvidence> + Send + '_>> {
+                Box::pin(async { CaptiveHttpProbeEvidence::Inconclusive })
+            }
+
+            fn probe_resolver_and_network(
+                &self,
+                _http: CaptiveHttpProbeEvidence,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = (
+                                DirectDoHProbeEvidence,
+                                NetworkDnsProbeEvidence,
+                                ResolverProbeAvailability,
+                            ),
+                        > + Send
+                        + '_,
+                >,
+            > {
+                Box::pin(async {
+                    (
+                        DirectDoHProbeEvidence::NotRun,
+                        NetworkDnsProbeEvidence::NotRun,
+                        ResolverProbeAvailability::Available { warming_up: true },
+                    )
+                })
+            }
+        }
+
+        let _e2e_guard = ResolverE2eGuard::acquire();
+        let doh = LoopbackDohServer::start();
+        let blocklist_srv = HoldableBlocklistServer::start();
+        crate::providers::set_local_doh_upstream(doh.url(), doh.ca_pem()).unwrap();
+        crate::blocklist_scheduler::sources::set_validated_base_url_override(
+            &blocklist_srv.base_url(),
+        )
+        .unwrap();
+
+        let paths = IsolatedPaths::new();
+        let port = allocate_free_loopback_port();
+        let host = Arc::new(TestPlatformHost::new());
+        let (engine, _resolver) = paths.build_engine(port, Arc::clone(&host), None);
+
+        let captive_cfg = CaptivePortalConfig {
+            determination_interval: Duration::from_secs(60),
+            error_retry_interval: Duration::from_secs(60),
+            captive_polling_interval: Duration::from_secs(60),
+            ..CaptivePortalConfig::default()
+        };
+        let (live_detector, detector_cell, sink) = build_live_captive_detector_with_runtime(
+            &engine,
+            captive_cfg,
+            Arc::new(PendingRuntime),
+        );
+        engine.set_captive_detector(Arc::clone(&live_detector) as Arc<dyn CaptiveDetectorBackend>);
+
+        assert!(
+            engine.start_services(false, None, None, false),
+            "engine must start resolver for captive sink generation test"
+        );
+        engine.drain_captive_queue();
+        assert!(
+            !engine.network_ready_gate().is_ready(),
+            "network_ready gate must begin closed"
+        );
+
+        let detector_handle = detector_cell
+            .get()
+            .expect("detector handle must be initialized");
+        let stale_probe_gen = detector_handle.current_probe_generation();
+        let lifecycle_gen = engine.snapshot_lifecycle_state().lifecycle_generation;
+
+        let healthy_diagnostics = CaptiveTransitionDiagnostics {
+            http: CaptiveHttpProbeEvidence::Normal,
+            direct_doh: DirectDoHProbeEvidence::Success,
+            network_dns: NetworkDnsProbeEvidence::NotRun,
+            warming_up: false,
+            trigger: CaptiveRecheckTrigger::ServiceStart,
+            announcing_polling: false,
+            polling_interval_secs: 10,
+        };
+
+        // (a) Advance probe_generation via production invalidation, then deliver
+        // an already-confirmed Healthy event carrying the stale pre-invalidation
+        // probe_generation. The sink's generation check under delivery_lock must
+        // drop it without opening network_ready.
+        live_detector.invalidate_for_network_transition();
+        let current_probe_gen = detector_handle.current_probe_generation();
+        assert!(
+            current_probe_gen > stale_probe_gen,
+            "invalidation must advance probe_generation (before={stale_probe_gen}, after={current_probe_gen})"
+        );
+
+        sink.emit(CaptiveDetectorEvent::OutcomeConfirmed {
+            old_outcome: None,
+            new_outcome: CaptiveConnectivityOutcome::Healthy,
+            probe_generation: stale_probe_gen,
+            lifecycle_generation: lifecycle_gen,
+            diagnostics: healthy_diagnostics,
+        });
+        engine.drain_captive_queue();
+        assert!(
+            !engine.network_ready_gate().is_ready(),
+            "stale confirmed Healthy event delivered after invalidation must NOT open network_ready"
+        );
+        assert_eq!(
+            host.on_network_ready_count.load(Ordering::SeqCst),
+            0,
+            "stale confirmed Healthy event must not invoke host on_network_ready"
+        );
+
+        // (b) Pause an in-flight delivery inside AgentCaptiveEventSink::emit
+        // while delivery_lock is held, then invoke production invalidation on
+        // another thread and assert it waits until delivery releases the lock.
+        let barrier = BARRIER.get_or_init(DeliveryBarrier::new);
+        let _log_guard = crate::log_hooks::install_test_log_callback(pause_on_captive_notice);
+        let _release_guard = ReleaseOnDrop(barrier);
+        barrier.arm();
+
+        let sink_for_thread = Arc::clone(&sink);
+        let delivery_thread = std::thread::spawn(move || {
+            sink_for_thread.emit(CaptiveDetectorEvent::OutcomeConfirmed {
+                old_outcome: None,
+                new_outcome: CaptiveConnectivityOutcome::Healthy,
+                probe_generation: current_probe_gen,
+                lifecycle_generation: lifecycle_gen,
+                diagnostics: healthy_diagnostics,
+            });
+        });
+        assert!(
+            barrier.wait_entered(Duration::from_secs(2)),
+            "in-flight delivery must enter AgentCaptiveEventSink notice emission while holding delivery_lock"
+        );
+
+        let inv_done = Arc::new((Mutex::new(false), Condvar::new()));
+        let inv_done_bg = Arc::clone(&inv_done);
+        let det_for_inv = Arc::clone(&live_detector);
+        let invalidation_thread = std::thread::spawn(move || {
+            det_for_inv.invalidate_for_network_transition();
+            let (lock, cv) = &*inv_done_bg;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cv.notify_all();
+        });
+
+        {
+            let (lock, cv) = &*inv_done;
+            let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            let (guard, _) = cv
+                .wait_timeout_while(guard, Duration::from_millis(150), |done| !*done)
+                .unwrap_or_else(|p| p.into_inner());
+            assert!(
+                !*guard,
+                "invalidate_for_network_transition must stay blocked while sink.emit holds delivery_lock"
+            );
+        }
+        assert_eq!(
+            detector_handle.current_probe_generation(),
+            current_probe_gen,
+            "probe_generation must not advance while invalidation is blocked on delivery_lock"
+        );
+
+        let released_at = Instant::now();
+        barrier.release_all();
+
+        delivery_thread
+            .join()
+            .expect("in-flight delivery thread must complete cleanly");
+        invalidation_thread
+            .join()
+            .expect("invalidation thread must complete promptly once delivery_lock is released");
+        assert!(
+            *inv_done.0.lock().unwrap_or_else(|p| p.into_inner()),
+            "invalidation must complete after delivery releases delivery_lock"
+        );
+        assert!(
+            released_at.elapsed() < Duration::from_secs(2),
+            "invalidation must complete promptly after delivery release, took {:?}",
+            released_at.elapsed()
+        );
+        assert!(
+            detector_handle.current_probe_generation() > current_probe_gen,
+            "invalidation must advance probe_generation once delivery finishes"
+        );
+
+        // Positive control: the current-generation Healthy event from (b) WAS
+        // delivered and opens network_ready on this engine, confirming (a) was
+        // genuinely blocked by the sink's probe_generation guard.
+        engine.drain_captive_queue();
+        assert!(
+            engine.network_ready_gate().is_ready(),
+            "current-generation Healthy event must release network_ready"
+        );
+
+        assert!(engine.stop_all_services(false, false, None, false));
     }
 }

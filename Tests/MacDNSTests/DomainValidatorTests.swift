@@ -6,144 +6,54 @@ import XCTest
 
 @testable import MacDNS
 
+/// Thin Swift facade smoke checks verifying that `DomainValidator`,
+/// `DNSPolicySemanticPolicy`, and `DNSResolverAddressParser` delegate to
+/// `ConfigOp`. Exhaustive domain and address vectors live in `macdns-config`
+/// and `macdns-resolver/src/domain_name.rs`.
 final class DomainValidatorTests: XCTestCase {
-    func testTXTRejectsPayloadOver255UTF8Bytes() {
-        let result = DomainValidator.validateOverrideValue(
+    func testDomainValidatorDelegatesToConfigOp() {
+        XCTAssertTrue(DomainValidator.isValid("example.com"))
+        XCTAssertFalse(DomainValidator.isValid("a..b.com"))
+        XCTAssertEqual(DomainValidator.canonicalHost("münchen.de"), "xn--mnchen-3ya.de")
+        XCTAssertNotNil(DomainValidator.publicTLDWarning(forOverrideDomain: "Dev"))
+        XCTAssertNil(DomainValidator.publicTLDWarning(forOverrideDomain: "server"))
+
+        if case .success = DomainValidator.validateOverrideValue(
             String(repeating: "😀", count: 64),
             forType: "TXT"
-        )
+        ) {
+            XCTFail("TXT payload larger than 255 UTF-8 bytes must be rejected")
+        }
 
-        guard case .failure = result else {
-            return XCTFail("TXT payload larger than one DNS character-string was accepted")
+        if case .failure = DomainValidator.validateIP("10.0.0.53") {
+            XCTFail("usable IPv4 forward target must be accepted")
+        }
+        if case .success = DomainValidator.validateIP("0.0.0.0") {
+            XCTFail("unusable IPv4 forward target must be rejected")
         }
     }
 
-    // MARK: - Parity vectors shared with rust-resolver/src/domain_name.rs
-
-    func testEmptyLabelsAreRejected() {
-        for candidate in ["a..b.com", ".a.com", "a.com..", "."] {
-            XCTAssertFalse(DomainValidator.isValid(candidate), "\(candidate) must be rejected")
-        }
+    func testSharedPolicyAndAddressFacadesDelegateToConfigOp() throws {
+        let canonical = try DNSPolicySemanticPolicy.canonicalName("MÜNCHEN.DE", role: .overrideOwner).get()
+        XCTAssertEqual(canonical, "xn--mnchen-3ya.de")
+        XCTAssertTrue(DNSResolverAddressParser.isUsableForwardTarget("10.0.0.53"))
+        XCTAssertFalse(DNSResolverAddressParser.isUsableForwardTarget("0.0.0.0"))
     }
 
-    func testLongIDNLabelIsRejectedOnEncodedOctets() {
-        // 30 spread-out CJK code points stay under the 63-character limit a
-        // per-Character check would apply, but exceed 63 punycode octets.
-        let longLabel = idnLabel(count: 30)
-        XCTAssertEqual(longLabel.count, 30)
-        XCTAssertFalse(DomainValidator.isValid("\(longLabel).de"))
-
-        let shortLabel = idnLabel(count: 20)
-        XCTAssertTrue(DomainValidator.isValid("\(shortLabel).de"))
-    }
-
-    func testIDNAndPunycodeShareOneCanonicalForm() {
-        XCTAssertEqual(DomainValidator.canonicalHost("münchen.de"), "xn--mnchen-3ya.de")
-        XCTAssertEqual(
-            DomainValidator.canonicalHost("MÜNCHEN.DE"),
-            DomainValidator.canonicalHost("xn--mnchen-3ya.de")
+    func testDNSResolverAddressParserDecodesFoundationDHCPOption6DataAcrossABI() {
+        // 10.0.0.53 (usable), 0.0.0.0 (unusable), 192.168.1.1 (usable),
+        // 10.0.0.53 (duplicate), plus 2 trailing partial bytes.
+        let option6 = Data([
+            10, 0, 0, 53,
+            0, 0, 0, 0,
+            192, 168, 1, 1,
+            10, 0, 0, 53,
+            8, 8,
+        ])
+        let servers = DNSResolverAddressParser.serverAddresses(
+            globalDNS: ["ServerAddresses": ["192.0.2.1", "255.255.255.255"]],
+            dhcpOption6: option6
         )
-    }
-
-    func testIDNDuplicatePairIsRejectedByTheUI() {
-        let existing = [DNSOverride(domain: "münchen.de", value: "10.0.0.1", qtype: "A")]
-
-        XCTAssertNotNil(
-            DomainValidator.validateCNAMEExclusivity(
-                domain: "xn--mnchen-3ya.de",
-                qtype: "A",
-                existingOverrides: existing
-            ),
-            "the punycode form of an existing IDN override must be reported as a duplicate"
-        )
-        XCTAssertNil(
-            DomainValidator.validateCNAMEExclusivity(
-                domain: "other.de",
-                qtype: "A",
-                existingOverrides: existing
-            )
-        )
-    }
-
-    func testSingleLabelDomainsAreLimitedToReservedTLDs() {
-        XCTAssertTrue(DomainValidator.isValid("intranet"))
-        XCTAssertTrue(DomainValidator.isValid("corp"))
-        XCTAssertFalse(DomainValidator.isValid("com"))
-    }
-
-    func testOverrideOwnersAcceptAnySingleLabelHost() {
-        XCTAssertTrue(DomainValidator.isValid("server", allowsSingleLabelHost: true))
-        XCTAssertFalse(DomainValidator.isValid("server"))
-        XCTAssertFalse(DomainValidator.isValid("*.server", allowsSingleLabelHost: true))
-        XCTAssertFalse(DomainValidator.isValid("123", allowsSingleLabelHost: true))
-    }
-
-    func testPublicTLDWarningOnlyForSingleLabelsThatArePublicTLDs() {
-        XCTAssertNil(DomainValidator.publicTLDWarning(forOverrideDomain: "server"))
-        XCTAssertNil(DomainValidator.publicTLDWarning(forOverrideDomain: "test"))
-        XCTAssertNil(DomainValidator.publicTLDWarning(forOverrideDomain: "api.dev"))
-        XCTAssertEqual(
-            DomainValidator.publicTLDWarning(forOverrideDomain: "Dev"),
-            "\"dev\" is also a public top-level domain. Only the bare name dev is overridden. Sites under .dev keep resolving."
-        )
-        XCTAssertEqual(
-            DomainValidator.publicTLDWarning(forOverrideDomain: "box"),
-            "\"box\" is also a public top-level domain. Only the bare name box is overridden. Sites under .box keep resolving."
-        )
-        XCTAssertNil(DomainValidator.publicTLDWarning(forOverrideDomain: "*.dev"))
-    }
-
-    /// A reserved TLD claims every name under it and may be a single-label
-    /// wildcard or forward zone, so it must never be a delegated public TLD.
-    func testReservedTLDsAreNotDelegatedPublicTLDs() {
-        XCTAssertEqual(DomainValidator.reservedTLDs.intersection(PublicTopLevelDomains.all), [])
-    }
-
-    func testSingleLabelWildcardsAreLimitedToReservedTLDs() {
-        XCTAssertTrue(DomainValidator.isValid("*.test"))
-        XCTAssertFalse(DomainValidator.isValid("*.com"))
-        XCTAssertTrue(DomainValidator.isValid("*.example.com"))
-    }
-
-    func testPurelyNumericTLDIsRejected() {
-        XCTAssertFalse(DomainValidator.isValid("example.123"))
-        XCTAssertTrue(DomainValidator.isValid("123.example.com"))
-    }
-
-    func testNonASCIILabelSeparatorIsRejected() {
-        XCTAssertFalse(DomainValidator.isValid("example。com"))
-    }
-
-    // MARK: - Forward target addresses
-
-    func testUnusableForwardTargetsAreRejected() {
-        for ip in ["0.0.0.0", "255.255.255.255", "224.0.0.251", "::", "ff02::fb"] {
-            guard case .failure = DomainValidator.validateIP(ip) else {
-                return XCTFail("\(ip) must not be accepted as a forward target")
-            }
-        }
-    }
-
-    func testLoopbackAndHostOwnedForwardTargetsAreAccepted() {
-        for ip in ["127.0.0.1", "::1", "10.0.0.1", "192.168.1.1", "2001:db8::53"] {
-            guard case .success = DomainValidator.validateIP(ip) else {
-                return XCTFail("\(ip) must remain a valid forward target")
-            }
-        }
-    }
-
-    func testBlackholeOverrideValuesStayValid() {
-        // 0.0.0.0 is a legitimate A override value even though it is not a
-        // usable forward target.
-        guard case .success = DomainValidator.validateOverrideValue("0.0.0.0", forType: "A") else {
-            return XCTFail("0.0.0.0 must remain a valid A override value")
-        }
-    }
-
-    private func idnLabel(count: UInt32) -> String {
-        String(
-            String.UnicodeScalarView(
-                (0..<count).compactMap { Unicode.Scalar(0x4E00 + $0 * 0x40) }
-            ))
+        XCTAssertEqual(servers, ["192.0.2.1", "10.0.0.53", "192.168.1.1"])
     }
 }

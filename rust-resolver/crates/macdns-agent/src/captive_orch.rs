@@ -2177,3 +2177,423 @@ impl AgentEngine {
             .post_darwin_notification(DarwinNotificationKind::CaptivePortalResolved);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::AgentEngineConfig;
+    use crate::network_ready::NetworkReadyGate;
+    use crate::traits::{
+        AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
+        BlocklistResolverBackend, CaptiveDetectorBackend, ProxyControlStateReport,
+        ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot,
+        SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use tempfile::TempDir;
+
+    fn prod_source() -> &'static str {
+        let src = include_str!("captive_orch.rs");
+        src.split_once("#[cfg(test)]").map_or(src, |(prod, _)| prod)
+    }
+
+    fn method_body<'a>(src: &'a str, declaration: &str) -> &'a str {
+        let start = src
+            .find(declaration)
+            .unwrap_or_else(|| panic!("{declaration} not found in captive_orch.rs"));
+        let rest = &src[start + declaration.len()..];
+        let end = rest.find("\n    }").unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    fn kept_bypass_has_scoped_rearm(body: &str) -> bool {
+        let Some(start) = body.find("CaptiveFullBypassContinuation::KeepBypass => {") else {
+            return false;
+        };
+        let rest = &body[start + "CaptiveFullBypassContinuation::KeepBypass => {".len()..];
+        let Some(end) = rest.find("\n            }") else {
+            return false;
+        };
+        rest[..end].trim() == "self.rearm_captive_approval_expiry_timer(approval.as_ref());"
+    }
+
+    fn restoration_has_scoped_retry(body: &str) -> bool {
+        let condition = "if after_snap.captive_portal_bypass_enabled {";
+        let Some(start) = body.find(condition) else {
+            return false;
+        };
+        let rest = &body[start + condition.len()..];
+        let Some(end) = rest.find("\n        }") else {
+            return false;
+        };
+        let branch = &rest[..end];
+        let call = "self.start_captive_approval_expiry_timer(retry_secs);";
+        let Some(retry_pos) = branch.find(call) else {
+            return false;
+        };
+        let before_retry = &branch[..retry_pos];
+        let after_approval_guard = before_retry
+            .find("            }")
+            .map_or(before_retry, |idx| {
+                &before_retry[idx + "            }".len()..]
+            });
+        !after_approval_guard
+            .lines()
+            .any(|line| line.trim_start().starts_with("return"))
+    }
+
+    #[test]
+    fn approval_wiring_and_wall_clock_source_guards() {
+        let src = prod_source();
+
+        // 1. Grant is network-bound and refuses unidentifiable networks.
+        let approve_body = method_body(src, "pub fn approve_captive_bypass");
+        assert!(approve_body.contains("self.host.current_network_identity()"));
+        assert!(approve_body.contains("CaptivePortalFullBypassApproval::grant(identity, now)"));
+        assert!(approve_body.contains("return false;"));
+
+        // 2. Approval expiry uses wall-clock time, never monotonic Instant::now().
+        let timer_body = method_body(src, "pub fn start_captive_approval_expiry_timer");
+        assert!(timer_body.contains("self.clock.now_unix_secs()"));
+        assert!(!timer_body.contains("Instant::now()"));
+
+        // 3. Wake reconciles both license deadlines and captive approval expiry.
+        let wake_body = method_body(src, "pub fn system_did_wake");
+        assert!(wake_body.contains("self.license_reconcile_after_wake()"));
+        assert!(wake_body.contains("CaptiveOrchTask::ReconcileApproval"));
+
+        // 4. Direct DoH recovery reconciles effective forwarding mode when invalidated mid-flight.
+        let recovery_body = method_body(src, "fn complete_verified_direct_doh_recovery");
+        assert!(recovery_body.contains("self.reconcile_effective_forwarding_mode("));
+
+        // 5. Revocation checks CAS clear before restoring protection (never erases replacement grant),
+        //    and KeepBypass directly rearms the wall-clock deadline.
+        let reconcile_body = method_body(src, "fn reconcile_captive_full_bypass_authorization");
+        let revoke_pos = reconcile_body
+            .find("CaptiveFullBypassContinuation::RevokeBypass => {")
+            .expect("RevokeBypass branch must exist");
+        let revocation = &reconcile_body[revoke_pos..];
+        let clear_pos = revocation
+            .find("if !self.clear_captive_full_bypass_approval(approval_record.as_ref()) {")
+            .expect("CAS clear guard must run in RevokeBypass");
+        let restore_pos = revocation
+            .find("self.restore_protection_after_approval_lapsed(")
+            .expect("restore_protection_after_approval_lapsed must run in RevokeBypass");
+        assert!(
+            clear_pos < restore_pos,
+            "CAS clear guard must run before restoring protection"
+        );
+        assert!(
+            kept_bypass_has_scoped_rearm(reconcile_body),
+            "KeepBypass branch must directly rearm the wall-clock deadline"
+        );
+
+        // Negative mutation checks on the KeepBypass rearm guard.
+        let moved_rearm = reconcile_body.replacen(
+            "CaptiveFullBypassContinuation::KeepBypass => {\n                self.rearm_captive_approval_expiry_timer(approval.as_ref());\n            }",
+            "CaptiveFullBypassContinuation::KeepBypass => {\n                return;\n            }",
+            1,
+        );
+        assert_ne!(moved_rearm, reconcile_body);
+        assert!(!kept_bypass_has_scoped_rearm(&moved_rearm));
+
+        // 6. Restoration schedules retry strictly inside the still-bypassed branch.
+        let restore_body = method_body(src, "fn restore_protection_after_approval_lapsed");
+        assert!(
+            restoration_has_scoped_retry(restore_body),
+            "restoration retry must be scoped under `if after_snap.captive_portal_bypass_enabled`"
+        );
+        let call = "self.start_captive_approval_expiry_timer(retry_secs);";
+        let moved_retry = format!("{}\n{call}", restore_body.replace(call, ""));
+        assert!(!restoration_has_scoped_retry(&moved_retry));
+        let inverted_retry = restore_body.replace(
+            "if after_snap.captive_portal_bypass_enabled {",
+            "if !after_snap.captive_portal_bypass_enabled {",
+        );
+        assert_ne!(inverted_retry, restore_body);
+        assert!(!restoration_has_scoped_retry(&inverted_retry));
+    }
+
+    struct UnitClock(Mutex<f64>);
+    impl UnitClock {
+        fn new(t: f64) -> Self {
+            Self(Mutex::new(t))
+        }
+        fn advance(&self, dt: f64) {
+            *self.0.lock().unwrap() += dt;
+        }
+        fn now(&self) -> f64 {
+            *self.0.lock().unwrap()
+        }
+    }
+    impl AgentClock for UnitClock {
+        fn now_unix_secs(&self) -> f64 {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    struct UnitResolver {
+        running: AtomicBool,
+        set_bypass_ok: AtomicBool,
+        session_gen: AtomicU64,
+    }
+    impl UnitResolver {
+        fn new() -> Self {
+            Self {
+                running: AtomicBool::new(false),
+                set_bypass_ok: AtomicBool::new(true),
+                session_gen: AtomicU64::new(0),
+            }
+        }
+    }
+    impl BlocklistResolverBackend for UnitResolver {
+        fn is_running(&self) -> bool {
+            self.running.load(Ordering::SeqCst)
+        }
+        fn lifecycle_state(&self) -> ResolverLifecycleState {
+            if self.running.load(Ordering::SeqCst) {
+                ResolverLifecycleState::Serving
+            } else {
+                ResolverLifecycleState::Stopped
+            }
+        }
+        fn current_session_generation(&self) -> u64 {
+            self.session_gen.load(Ordering::SeqCst)
+        }
+        fn configure_blocklist(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: u64,
+        ) -> SessionBlocklistApplyResult {
+            SessionBlocklistApplyResult::Applied
+        }
+        fn reload_blocklist(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: u64,
+        ) -> SessionBlocklistApplyResult {
+            SessionBlocklistApplyResult::Applied
+        }
+        fn force_blocklist_update(&self, _: u64) -> SessionBlocklistUpdateResult {
+            SessionBlocklistUpdateResult::Unchanged
+        }
+    }
+    impl AllowlistResolverBackend for UnitResolver {
+        fn list_allowed_domains(&self) -> Result<Vec<String>, AllowlistListError> {
+            Ok(Vec::new())
+        }
+        fn replace_allowed_domains(&self, _: &[String]) -> bool {
+            true
+        }
+    }
+    impl AgentResolverBackend for UnitResolver {
+        fn start(&self, _: u16, _: &ResolverOptions) -> Result<(), String> {
+            self.session_gen.fetch_add(1, Ordering::SeqCst);
+            self.running.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn stop(&self, _: bool, _: Option<u64>) -> bool {
+            self.running.store(false, Ordering::SeqCst);
+            self.session_gen.store(0, Ordering::SeqCst);
+            true
+        }
+        fn wait_until_stopped(&self, _: u64) -> bool {
+            true
+        }
+        fn can_apply_resolver_options(&self, _: &ResolverOptions) -> bool {
+            true
+        }
+        fn update_resolver_options(&self, _: &ResolverOptions) -> bool {
+            true
+        }
+        fn apply_policy_snapshot(&self, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn disable_forwarding(&self) -> bool {
+            true
+        }
+        fn set_proxy_bypass_requested(&self, _: bool) -> bool {
+            self.set_bypass_ok.load(Ordering::SeqCst)
+        }
+        fn start_blocklist_scheduler(&self, _: u64) -> bool {
+            true
+        }
+        fn configure_history(&self, _: bool, _: u32, _: u32, _: u32) -> bool {
+            true
+        }
+        fn query_history(&self, _: &str) -> Result<String, String> {
+            Ok("{}".to_owned())
+        }
+        fn clear_history(&self) -> bool {
+            true
+        }
+        fn flush_cache(&self) -> bool {
+            true
+        }
+        fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
+            None
+        }
+        fn start_maintenance_timer(&self) {}
+        fn stop_maintenance_timer(&self) {}
+    }
+
+    struct UnitHost {
+        dir: std::path::PathBuf,
+        identity: Mutex<Option<String>>,
+    }
+    impl AgentPlatformHost for UnitHost {
+        fn ensure_directories_exist(&self) -> Result<(), String> {
+            std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(self.dir.join("blocklists")).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        fn start_network_monitor(&self, _: u64) -> bool {
+            true
+        }
+        fn stop_network_monitor(&self) {}
+        fn start_wake_monitor(&self, _: u64) {}
+        fn stop_wake_monitor(&self) {}
+        fn is_network_connected(&self) -> bool {
+            true
+        }
+        fn proxy_control_ensure_session(&self) {}
+        fn proxy_control_disconnect(&self) {}
+        fn proxy_control_state_report(&self, _: u64) -> ProxyControlStateReport {
+            ProxyControlStateReport::default()
+        }
+        fn post_darwin_notification(&self, _: DarwinNotificationKind) {}
+        fn license_cached_service_allowed(&self) -> bool {
+            true
+        }
+        fn license_set_services_running(&self, _: bool) {}
+        fn current_network_identity(&self) -> Option<String> {
+            self.identity.lock().unwrap().clone()
+        }
+    }
+
+    struct UnitDetector(Mutex<CaptivePortalStatus>);
+    impl CaptiveDetectorBackend for UnitDetector {
+        fn invalidate_for_network_transition(&self) {}
+        fn supersede_pending_callbacks(&self) {}
+        fn get_current_status(&self) -> CaptivePortalStatus {
+            *self.0.lock().unwrap()
+        }
+        fn force_recheck(&self, _: CaptiveRecheckTrigger, _: u64) {}
+        fn schedule_retry_after_resolver_prep_failure(&self, _: u64, _: i32, _: i32) {}
+    }
+
+    #[test]
+    fn wall_clock_rearm_replacement_grant_and_still_bypassed_retry_behavior() {
+        let dir = TempDir::new().unwrap();
+        let clock = Arc::new(UnitClock::new(1_700_000_000.0));
+        let resolver = Arc::new(UnitResolver::new());
+        let host = Arc::new(UnitHost {
+            dir: dir.path().to_path_buf(),
+            identity: Mutex::new(Some("wifi:unit-hotel".to_owned())),
+        });
+        let detector = Arc::new(UnitDetector(Mutex::new(CaptivePortalStatus::Captive)));
+
+        let mut config = AgentEngineConfig::new(
+            dir.path().join("state.json"),
+            dir.path().join("blocklist_settings.json"),
+            dir.path().join("blocklists").to_string_lossy().into_owned(),
+        );
+        config.captive_protection_restore_retry_interval = Duration::from_secs(15);
+
+        let engine = Arc::new(
+            AgentEngine::new(
+                config,
+                Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+                Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+                Arc::clone(&clock) as Arc<dyn AgentClock>,
+                NetworkReadyGate::already_ready(),
+                None,
+                None,
+            )
+            .with_captive_detector(detector),
+        );
+        engine.bootstrap_required_files();
+        assert!(engine.start_services(true, None, None, false));
+        engine.drain_captive_queue();
+
+        // 1. Grant sets wall-clock deadline (now + 900s) and activates bypass.
+        let granted_at = clock.now();
+        assert!(engine.approve_captive_bypass());
+        engine.drain_captive_queue();
+        assert!(
+            engine
+                .snapshot_lifecycle_state()
+                .captive_portal_bypass_enabled
+        );
+        let initial_deadline = engine
+            .captive_approval_timer_deadline_unix_secs()
+            .expect("wall-clock timer armed");
+        assert!((initial_deadline - (granted_at + 900.0)).abs() < 1e-6);
+
+        // 2. KeepBypass rearms wall-clock timer to the exact remaining wall-clock deadline.
+        clock.advance(400.0);
+        engine.stop_captive_approval_expiry_timer();
+        assert!(engine.captive_approval_timer_deadline_unix_secs().is_none());
+        engine.reconcile_captive_full_bypass_authorization();
+        let rearmed = engine
+            .captive_approval_timer_deadline_unix_secs()
+            .expect("KeepBypass must rearm deadline");
+        assert!((rearmed - (granted_at + 900.0)).abs() < 1e-6);
+
+        // 3. Replacement grant is never erased by clearing an older record.
+        let old_record = engine
+            .snapshot_lifecycle_state()
+            .captive_full_bypass_approval
+            .clone()
+            .unwrap();
+        clock.advance(10.0);
+        assert!(engine.approve_captive_bypass());
+        engine.drain_captive_queue();
+        let new_record = engine
+            .snapshot_lifecycle_state()
+            .captive_full_bypass_approval
+            .clone()
+            .unwrap();
+        assert_ne!(old_record, new_record);
+        assert!(!engine.clear_captive_full_bypass_approval(Some(&old_record)));
+        assert_eq!(
+            engine
+                .snapshot_lifecycle_state()
+                .captive_full_bypass_approval
+                .as_ref(),
+            Some(&new_record)
+        );
+
+        // 4. When restoration fails to publish readiness (still bypassed, no approval),
+        //    retry timer IS armed at wall-clock `now + retry_interval`.
+        resolver.set_bypass_ok.store(false, Ordering::SeqCst);
+        clock.advance(901.0);
+        let expiry_now = clock.now();
+        engine.reconcile_captive_full_bypass_authorization();
+        assert!(
+            engine
+                .snapshot_lifecycle_state()
+                .captive_portal_bypass_enabled
+        );
+        let retry_deadline = engine
+            .captive_approval_timer_deadline_unix_secs()
+            .expect("retry timer must arm while still bypassed");
+        assert!((retry_deadline - (expiry_now + 15.0)).abs() < 1e-6);
+
+        // 5. Once readiness succeeds, bypass clears and NO retry timer remains armed.
+        resolver.set_bypass_ok.store(true, Ordering::SeqCst);
+        engine.stop_captive_approval_expiry_timer();
+        engine.reconcile_captive_full_bypass_authorization();
+        assert!(
+            !engine
+                .snapshot_lifecycle_state()
+                .captive_portal_bypass_enabled
+        );
+        assert!(
+            engine.captive_approval_timer_deadline_unix_secs().is_none(),
+            "no retry timer may be armed once bypass has been exited"
+        );
+    }
+}

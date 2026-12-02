@@ -7,7 +7,7 @@ These fixtures pin the C-ABI that `macdns-config` exposes to the App and the Age
 | `validate-protocol-*.json` | ABI transport | The envelope and every protocol error (`null_input`, `invalid_utf8`, `payload_too_large`, `depth_exceeded`, `invalid_json`, `unknown_op`, `invalid_argument`). Their `description` field defines their own format. |
 | `validate-<op>.json` | Gate 2A characterization | The `meta` and `doc1` each op accepts and the `data` it returns. One file per op. |
 
-`ConfigABICharacterizationTests` runs every `validate-<op>.json` against the Swift code. The Rust port runs the same files in `cargo test -p macdns-config`.
+`macdns-config` runs every `validate-<op>.json` fixture in `cargo test -p macdns-config` (`tests/validate_fixtures.rs`).
 
 ## Envelope
 
@@ -245,7 +245,7 @@ These fixtures pin the store ops of Fatia 1C: the `state.json` persistence engin
 | `store-<op>.json` | The `meta`, `doc1`, `doc2` and files each op takes, the `data` it returns and the files it leaves. One file per op, except `full_config_transaction`, which holds sequences. |
 | `../state-golden/<name>.json` | One `state.json` and six runs over it: every reader, the bootstrap and the App and Agent writers. |
 
-`StateStoreCharacterizationTests` runs every `baseline` column against the Swift code of today. The Rust port runs the same files in `cargo test -p macdns-config` and uses `approved` where present, `baseline` otherwise.
+`macdns-config` runs every `store-<op>.json` and `state-golden/*.json` fixture in `cargo test -p macdns-config` (`tests/store_fixtures.rs`), using `approved` where present and `baseline` otherwise.
 
 ## Envelope and limits
 

@@ -155,11 +155,32 @@ fn build_zone_opts() -> ResolverOpts {
     opts
 }
 
+#[cfg(test)]
+static TEST_ZONE_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_test_zone_port(port: u16) {
+    TEST_ZONE_PORT.store(port, std::sync::atomic::Ordering::Release);
+}
+
 fn build_zone_resolver(
     ip: IpAddr,
     scope: Option<Arc<SessionScope>>,
 ) -> Result<SessionResolver, String> {
-    let cfg = ResolverConfig::from_parts(None, vec![], vec![NameServerConfig::udp_and_tcp(ip)]);
+    #[cfg(test)]
+    let name_server = {
+        let mut ns = NameServerConfig::udp_and_tcp(ip);
+        let port = TEST_ZONE_PORT.load(std::sync::atomic::Ordering::Acquire);
+        if port != 0 {
+            for connection in &mut ns.connections {
+                connection.port = port;
+            }
+        }
+        ns
+    };
+    #[cfg(not(test))]
+    let name_server = NameServerConfig::udp_and_tcp(ip);
+    let cfg = ResolverConfig::from_parts(None, vec![], vec![name_server]);
     SessionResolver::builder_with_config(cfg, SessionRuntimeProvider::for_optional_scope(scope))
         .with_options(build_zone_opts())
         .build()

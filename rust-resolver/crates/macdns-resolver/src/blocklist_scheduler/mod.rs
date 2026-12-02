@@ -965,7 +965,7 @@ pub(crate) fn stamp_last_updated_if_current(
 
 /// [`stamp_last_updated_if_current`] for a refresh of the live generation
 /// completing now, at `cf_time`. `None` when no generation is live.
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn stamp_refresh_for_active_session(
     state_path: &Path,
     cf_time: f64,

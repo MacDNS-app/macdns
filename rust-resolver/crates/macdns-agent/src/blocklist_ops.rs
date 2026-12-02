@@ -2109,4 +2109,413 @@ mod tests {
         assert!(!store.settings().enabled);
         assert_eq!(resolver.refreshes.load(Ordering::SeqCst), 0);
     }
+
+    // === 9 cases ported from AgentConfigurationSafetyTests / Fatia30 / Fatia0 ===
+
+    struct ConfigurableBlocklistResolver {
+        running: AtomicBool,
+        lifecycle: Mutex<ResolverLifecycleState>,
+        session_gen: std::sync::atomic::AtomicU64,
+        configure_calls: AtomicUsize,
+        configure_result: Mutex<SessionBlocklistApplyResult>,
+        on_first_configure: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        reload_result: Mutex<SessionBlocklistApplyResult>,
+        on_reload: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        core_admits_session: AtomicBool,
+    }
+
+    impl ConfigurableBlocklistResolver {
+        fn new() -> Self {
+            Self {
+                running: AtomicBool::new(true),
+                lifecycle: Mutex::new(ResolverLifecycleState::Serving),
+                session_gen: std::sync::atomic::AtomicU64::new(1),
+                configure_calls: AtomicUsize::new(0),
+                configure_result: Mutex::new(SessionBlocklistApplyResult::Applied),
+                on_first_configure: Mutex::new(None),
+                reload_result: Mutex::new(SessionBlocklistApplyResult::Applied),
+                on_reload: Mutex::new(None),
+                core_admits_session: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl BlocklistResolverBackend for ConfigurableBlocklistResolver {
+        fn is_running(&self) -> bool {
+            self.running.load(Ordering::SeqCst)
+        }
+        fn lifecycle_state(&self) -> ResolverLifecycleState {
+            *self.lifecycle.lock().unwrap()
+        }
+        fn current_session_generation(&self) -> u64 {
+            self.session_gen.load(Ordering::SeqCst)
+        }
+        fn configure_blocklist(
+            &self,
+            _state_file: &str,
+            _blocklists_dir: Option<&str>,
+            _expected_session: u64,
+        ) -> SessionBlocklistApplyResult {
+            let call = self.configure_calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                if let Some(cb) = self.on_first_configure.lock().unwrap().take() {
+                    cb();
+                }
+            }
+            *self.configure_result.lock().unwrap()
+        }
+        fn reload_blocklist(
+            &self,
+            _state_file: Option<&str>,
+            _blocklists_dir: Option<&str>,
+            _expected_session: u64,
+        ) -> SessionBlocklistApplyResult {
+            if let Some(cb) = self.on_reload.lock().unwrap().take() {
+                cb();
+            }
+            *self.reload_result.lock().unwrap()
+        }
+        fn force_blocklist_update(&self, _expected_session: u64) -> SessionBlocklistUpdateResult {
+            SessionBlocklistUpdateResult::Unchanged
+        }
+        fn core_admission_session(&self, session: u64) -> Option<u64> {
+            self.core_admits_session
+                .load(Ordering::SeqCst)
+                .then_some(session)
+        }
+    }
+
+    #[tokio::test]
+    async fn blocklist_settings_rollback_when_resolver_rejects_configuration() {
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        *resolver.configure_result.lock().unwrap() = SessionBlocklistApplyResult::Failed;
+
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let (_d, store, orch, dir_path) = make_stopped_env(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            disabled_settings(&blocklists_dir),
+        );
+        let initial = disabled_settings(&dir_path);
+        let next = ads_settings(&dir_path);
+
+        assert!(!orch.update_settings(next, false).await);
+        assert_eq!(orch.get_settings(), initial);
+        assert_eq!(store.settings(), initial);
+    }
+
+    #[tokio::test]
+    async fn configure_failure_rollback_does_not_overwrite_newer_settings() {
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        *resolver.configure_result.lock().unwrap() = SessionBlocklistApplyResult::Failed;
+
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let (_d, store, orch, dir_path) = make_stopped_env(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            disabled_settings(&blocklists_dir),
+        );
+        let newer = malware_settings(&dir_path);
+        let store_for_cb = Arc::clone(&store);
+        let newer_for_cb = newer.clone();
+        *resolver.on_first_configure.lock().unwrap() = Some(Box::new(move || {
+            let outcome = store_for_cb.mutate(None, LastUpdatedPolicy::PreservePersisted, &|_| {
+                Some(newer_for_cb.clone())
+            });
+            assert!(matches!(outcome, BlocklistSettingsMutation::Replaced(_)));
+        }));
+
+        assert!(!orch.update_settings(ads_settings(&dir_path), false).await);
+        assert_eq!(orch.get_settings(), newer);
+        assert_eq!(store.settings(), newer);
+    }
+
+    #[tokio::test]
+    async fn reload_failure_rolls_back_blocklist_settings() {
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        *resolver.reload_result.lock().unwrap() = SessionBlocklistApplyResult::Failed;
+
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let (_d, store, orch, dir_path) = make_stopped_env(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            ads_settings(&blocklists_dir),
+        );
+        let old_settings = ads_settings(&dir_path);
+        let mut failed_settings = old_settings.clone();
+        failed_settings.enabled = false;
+
+        assert!(!orch.update_settings(failed_settings, true).await);
+        assert_eq!(orch.get_settings(), old_settings);
+        assert_eq!(store.settings(), old_settings);
+    }
+
+    #[tokio::test]
+    async fn reload_failure_rollback_does_not_overwrite_newer_settings() {
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        *resolver.reload_result.lock().unwrap() = SessionBlocklistApplyResult::Failed;
+
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let (_d, store, orch, dir_path) = make_stopped_env(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            ads_settings(&blocklists_dir),
+        );
+        let newer = malware_settings(&dir_path);
+        let store_for_cb = Arc::clone(&store);
+        let newer_for_cb = newer.clone();
+        *resolver.on_reload.lock().unwrap() = Some(Box::new(move || {
+            let outcome = store_for_cb.mutate(None, LastUpdatedPolicy::PreservePersisted, &|_| {
+                Some(newer_for_cb.clone())
+            });
+            assert!(matches!(outcome, BlocklistSettingsMutation::Replaced(_)));
+        }));
+        let mut failed_settings = ads_settings(&dir_path);
+        failed_settings.enabled = false;
+
+        assert!(!orch.update_settings(failed_settings, true).await);
+        assert_eq!(orch.get_settings(), newer);
+        assert_eq!(store.settings(), newer);
+    }
+
+    #[tokio::test]
+    async fn blocklist_settings_disk_write_failure_does_not_configure_resolver() {
+        let dir = TempDir::new().unwrap();
+        let state_file = dir.path().join("missing-parent").join("state.json");
+        let projection_file = dir.path().join("blocklist_settings.json");
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        let store = Arc::new(StateFileBlocklistSettingsStore::new(
+            state_file.clone(),
+            projection_file.clone(),
+            blocklists_dir.clone(),
+            Arc::new(SystemAgentClock),
+        ));
+        let orch = BlocklistOrchestrator::new(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            Arc::clone(&store) as Arc<dyn BlocklistSettingsStore>,
+            blocklists_dir.clone(),
+            NetworkReadyGate::already_ready(),
+        );
+        let new_settings = ads_settings(&blocklists_dir);
+
+        assert!(!orch.update_settings(new_settings.clone(), false).await);
+        assert_ne!(orch.get_settings(), new_settings);
+        assert_eq!(resolver.configure_calls.load(Ordering::SeqCst), 0);
+        assert!(!state_file.exists());
+        assert!(!projection_file.exists());
+    }
+
+    #[test]
+    fn blocklist_rollback_ignores_last_updated_when_configuration_still_matches() {
+        let env = TestEnv::new();
+        let mut refreshed = ads_settings(&env.blocklists_dir);
+        refreshed.last_updated = Some(unix_to_cf(1_234.0));
+        // Seed with Replace so `last_updated` is written to disk.
+        let outcome = env.store.mutate(None, LastUpdatedPolicy::Replace, &|_| {
+            Some(refreshed.clone())
+        });
+        assert!(matches!(outcome, BlocklistSettingsMutation::Replaced(_)));
+        assert_eq!(env.persisted().last_updated, Some(unix_to_cf(1_234.0)));
+
+        let failed_settings = ads_settings(&env.blocklists_dir);
+        let old_settings = disabled_settings(&env.blocklists_dir);
+        assert!(env.orch.rollback(&failed_settings, &old_settings, None));
+        assert_eq!(env.orch.get_settings(), old_settings);
+        assert_eq!(env.persisted(), old_settings);
+    }
+
+    #[tokio::test]
+    async fn force_blocklist_update_returns_false_while_resolver_stopped() {
+        let resolver = Arc::new(StoppedResolver::new());
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let (_d, _store, orch, _dir_path) = make_stopped_env(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            ads_settings(&blocklists_dir),
+        );
+
+        assert!(!orch.force_update().await);
+        assert_eq!(resolver.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn blocklist_edit_while_draining_is_rejected_without_waiting_on_state_lock() {
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        *resolver.lifecycle.lock().unwrap() = ResolverLifecycleState::Draining;
+        resolver.running.store(false, Ordering::SeqCst);
+
+        let dir = TempDir::new().unwrap();
+        let state_file = dir.path().join("state.json");
+        let projection_file = dir.path().join("blocklist_settings.json");
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let store = Arc::new(StateFileBlocklistSettingsStore::new(
+            state_file.clone(),
+            projection_file,
+            blocklists_dir.clone(),
+            Arc::new(SystemAgentClock),
+        ));
+        let baseline = ads_settings(&blocklists_dir);
+        assert!(matches!(
+            store.mutate(None, LastUpdatedPolicy::PreservePersisted, &|_| Some(
+                baseline.clone()
+            )),
+            BlocklistSettingsMutation::Replaced(_)
+        ));
+        let orch = Arc::new(BlocklistOrchestrator::new(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            Arc::clone(&store) as Arc<dyn BlocklistSettingsStore>,
+            blocklists_dir.clone(),
+            NetworkReadyGate::already_ready(),
+        ));
+        let mut edited = baseline.clone();
+        edited.set_level(CategoryLevel::Ultimate, BlocklistCategory::AdsTracking);
+
+        // Hold `state.json.lock` exclusively on this thread while spawning the edit.
+        let lock_guard = file_lock::acquire(&state_file).expect("acquire state.json.lock");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let orch_bg = Arc::clone(&orch);
+        let handle = std::thread::spawn(move || {
+            let outcome = orch_bg.stage_settings_update(edited, true, None);
+            tx.send(outcome).unwrap();
+        });
+
+        let outcome = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("draining edit must reject immediately without waiting on state.json.lock");
+        assert_eq!(outcome, StagedBlocklistUpdate::Rejected);
+        handle.join().unwrap();
+        drop(lock_guard);
+
+        assert_eq!(store.settings(), baseline);
+    }
+
+    #[test]
+    fn blocklist_edit_and_rollback_waiting_on_state_lock_across_backend_restart_are_rejected() {
+        struct MutationEntrySignalingStore {
+            base: Arc<StateFileBlocklistSettingsStore>,
+            entered_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        }
+
+        impl BlocklistSettingsStore for MutationEntrySignalingStore {
+            fn state_file_path(&self) -> &str {
+                self.base.state_file_path()
+            }
+            fn settings(&self) -> BlocklistSettings {
+                self.base.settings()
+            }
+            fn bootstrap_settings(&self) -> bool {
+                self.base.bootstrap_settings()
+            }
+            fn mutate(
+                &self,
+                expected_session: Option<u64>,
+                last_updated_policy: LastUpdatedPolicy,
+                transform: &dyn Fn(&BlocklistSettings) -> Option<BlocklistSettings>,
+            ) -> BlocklistSettingsMutation {
+                if expected_session.is_some() {
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+                self.base
+                    .mutate(expected_session, last_updated_policy, transform)
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let state_file = dir.path().join("state.json");
+        let projection_file = dir.path().join("blocklist_settings.json");
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+
+        let resolver = Arc::new(ConfigurableBlocklistResolver::new());
+        resolver.core_admits_session.store(true, Ordering::SeqCst);
+        let resolver_for_checker = Arc::clone(&resolver);
+
+        let base_store = Arc::new(
+            StateFileBlocklistSettingsStore::new(
+                state_file.clone(),
+                projection_file,
+                blocklists_dir.clone(),
+                Arc::new(SystemAgentClock),
+            )
+            .with_session_admission_checker(Arc::new(move |expected| {
+                resolver_for_checker.lifecycle_state() == ResolverLifecycleState::Serving
+                    && resolver_for_checker.current_session_generation() == expected
+            })),
+        );
+
+        let baseline = ads_settings(&blocklists_dir);
+        assert!(matches!(
+            base_store.mutate(None, LastUpdatedPolicy::PreservePersisted, &|_| Some(
+                baseline.clone()
+            )),
+            BlocklistSettingsMutation::Replaced(_)
+        ));
+
+        let signaling_store = Arc::new(MutationEntrySignalingStore {
+            base: Arc::clone(&base_store),
+            entered_tx: Mutex::new(None),
+        });
+        let orch = Arc::new(BlocklistOrchestrator::new(
+            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
+            Arc::clone(&signaling_store) as Arc<dyn BlocklistSettingsStore>,
+            blocklists_dir.clone(),
+            NetworkReadyGate::already_ready(),
+        ));
+        let mut disabled = baseline.clone();
+        disabled.enabled = false;
+
+        // 1. Edit admitted against session G=1 must not commit after restart to G+1=2.
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *signaling_store.entered_tx.lock().unwrap() = Some(tx);
+
+            let lock_guard = file_lock::acquire(&state_file).expect("hold state.json.lock");
+            let orch_bg = Arc::clone(&orch);
+            let disabled_bg = disabled.clone();
+            let handle =
+                std::thread::spawn(move || orch_bg.stage_settings_update(disabled_bg, true, None));
+
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("update must reach state-file transaction");
+            // Simulate backend restart G (1) -> G+1 (2) while holding state.json.lock.
+            resolver.session_gen.store(2, Ordering::SeqCst);
+            drop(lock_guard);
+
+            let outcome = handle.join().unwrap();
+            assert_eq!(
+                outcome,
+                StagedBlocklistUpdate::Rejected,
+                "an edit admitted against G must not commit in G+1"
+            );
+            assert_eq!(base_store.settings(), baseline);
+            assert_eq!(resolver.current_session_generation(), 2);
+        }
+
+        // 2. Rollback admitted against session G+1=2 must not commit after restart to G+2=3.
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *signaling_store.entered_tx.lock().unwrap() = Some(tx);
+            let current = orch.get_settings();
+
+            let lock_guard = file_lock::acquire(&state_file).expect("hold state.json.lock");
+            let orch_bg = Arc::clone(&orch);
+            let disabled_bg = disabled.clone();
+            let handle = std::thread::spawn(move || orch_bg.rollback(&current, &disabled_bg, None));
+
+            rx.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("rollback must reach state-file transaction");
+            resolver.session_gen.store(3, Ordering::SeqCst);
+            drop(lock_guard);
+
+            let rolled_back = handle.join().unwrap();
+            assert!(
+                !rolled_back,
+                "a rollback admitted against G+1 must not commit in G+2"
+            );
+            assert_eq!(base_store.settings(), baseline);
+            assert_eq!(resolver.current_session_generation(), 3);
+        }
+    }
 }

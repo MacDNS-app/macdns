@@ -56,21 +56,8 @@ pub use agent_ffi::{
     dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_eval_json,
     dns_agent_free_json, dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
 };
-pub use captive_ffi::{
-    dns_captive_current_probe_generation, dns_captive_eval_json, dns_captive_force_recheck,
-    dns_captive_free_json, dns_captive_get_status, dns_captive_invalidate_network,
-    dns_captive_schedule_prep_retry, dns_captive_set_dhcp_refresh_callback,
-    dns_captive_set_dhcp_servers, dns_captive_set_event_callback,
-};
-#[cfg(feature = "test-hooks")]
-pub use captive_ffi::{
-    dns_test_captive_set_intervals_ms, dns_test_captive_set_network_dns_probe_port,
-    dns_test_captive_set_probe_url, dns_test_captive_set_warmup_ms,
-};
-pub use license_ffi::{
-    dns_license_engine_command_json, dns_license_engine_create, dns_license_engine_destroy,
-    dns_license_eval_json, dns_license_free_json,
-};
+pub use captive_ffi::{dns_captive_eval_json, dns_captive_free_json};
+pub use license_ffi::{dns_license_eval_json, dns_license_free_json};
 
 use crate::cache::DnsCache;
 use crate::forward::ForwardResolver;
@@ -103,10 +90,10 @@ const SESSION_SCOPE_GRACE_PERIOD: Duration = Duration::from_millis(500);
 /// treats direct DoH failures as warm-up rather than DNS interception.
 const RESOLVER_WARMUP_WINDOW: Duration = Duration::from_secs(15);
 
-#[cfg(feature = "test-hooks")]
+#[cfg(test)]
 static TEST_WARMUP_OVERRIDE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
 
-#[cfg(feature = "test-hooks")]
+#[cfg(test)]
 pub(crate) fn set_test_warmup_override_ms(ms: u64) {
     TEST_WARMUP_OVERRIDE_MS.store(ms, Ordering::Release);
 }
@@ -2823,7 +2810,7 @@ fn publish_forward_rebuild_if_current(
 
 fn is_session_warming_up(expected_generation: u64) -> bool {
     let window = {
-        #[cfg(feature = "test-hooks")]
+        #[cfg(test)]
         {
             let override_ms = TEST_WARMUP_OVERRIDE_MS.load(Ordering::Acquire);
             if override_ms == u64::MAX {
@@ -2832,7 +2819,7 @@ fn is_session_warming_up(expected_generation: u64) -> bool {
                 Duration::from_millis(override_ms)
             }
         }
-        #[cfg(not(feature = "test-hooks"))]
+        #[cfg(not(test))]
         {
             RESOLVER_WARMUP_WINDOW
         }
@@ -3395,6 +3382,8 @@ mod config_normalization_ffi_tests;
 mod config_revision_ffi_tests;
 #[cfg(test)]
 mod config_store_ffi_tests;
+#[cfg(test)]
+mod resolver_agent_e2e_tests;
 
 /// Runs one configuration store op (`macdns_config::abi`). Same arguments,
 /// limits and envelopes as `dns_config_validate_json`: the answer is owned by

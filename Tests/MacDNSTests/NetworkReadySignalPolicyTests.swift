@@ -2,13 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-import Shared
 import XCTest
 
 @testable import MacDNSAgent
 
-/// Manually released stand-in for `NetworkReadySignal`, so tests can prove that
-/// agent-originated network work stays parked while the gate is closed.
 private actor ReleasableGate {
     private var released = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -38,27 +35,8 @@ private final class CallRecorder: @unchecked Sendable {
     }
 }
 
-private final class GatedRefreshResolver: SessionlessBlocklistBackend {
-    let refreshes = CallRecorder()
-
-    func configureBlocklist(settingsPath: String) -> Bool {
-        true
-    }
-
-    func forceBlocklistUpdateResult() -> SessionlessBlocklistUpdateResult {
-        refreshes.record()
-        return .unchanged
-    }
-
-    func reloadBlocklist() -> Bool {
-        true
-    }
-
-}
-
-/// Every agent-originated external network start must sit behind
-/// `NetworkReadyWorkGate`, or it can hit ENETDOWN or a 60s stall. These tests
-/// fail as soon as a gate wait is dropped from any of the routed paths.
+/// Swift `NetworkReadyWorkGate` and `UpdateChecker` network-ready gating.
+/// Blocklist refresh gating is tested in `macdns-agent/src/network_ready.rs`.
 final class NetworkReadySignalPolicyTests: XCTestCase {
     func testGateParksWorkUntilReleased() {
         let gate = ReleasableGate()
@@ -96,91 +74,6 @@ final class NetworkReadySignalPolicyTests: XCTestCase {
         }
 
         wait(for: [finished], timeout: 2.0)
-    }
-
-    func testBlocklistForceUpdateWaitsForNetworkReady() throws {
-        let gate = ReleasableGate()
-        let resolver = GatedRefreshResolver()
-        let manager = try makeManager(
-            resolver: resolver,
-            initialSettings: enabledSettings(level: "multi"),
-            gate: gate
-        )
-
-        let completed = expectation(description: "force update completed")
-        manager.forceUpdate { success in
-            XCTAssertTrue(success)
-            completed.fulfill()
-        }
-
-        drainQueues()
-        XCTAssertEqual(
-            resolver.refreshes.callCount,
-            0,
-            "blocklist refresh must not start before network-ready releases"
-        )
-
-        Task { await gate.release() }
-        wait(for: [completed], timeout: 2.0)
-        XCTAssertEqual(resolver.refreshes.callCount, 1)
-    }
-
-    func testBlocklistFirstEnableRefreshWaitsForNetworkReady() throws {
-        let gate = ReleasableGate()
-        let resolver = GatedRefreshResolver()
-        let manager = try makeManager(
-            resolver: resolver,
-            initialSettings: BlocklistSettings(
-                enabled: false,
-                categories: [],
-                dbBasePath: blocklistsDirectory.path
-            ),
-            gate: gate
-        )
-
-        let completed = expectation(description: "first enable completed")
-        manager.updateSettings(enabledSettings(level: "multi")) { success in
-            XCTAssertTrue(success)
-            completed.fulfill()
-        }
-
-        drainQueues()
-        XCTAssertEqual(
-            resolver.refreshes.callCount,
-            0,
-            "first-enable refresh must not start before network-ready releases"
-        )
-
-        Task { await gate.release() }
-        wait(for: [completed], timeout: 2.0)
-        XCTAssertEqual(resolver.refreshes.callCount, 1)
-    }
-
-    func testBlocklistCategoryChangeRefreshWaitsForNetworkReady() throws {
-        let gate = ReleasableGate()
-        let resolver = GatedRefreshResolver()
-        let manager = try makeManager(
-            resolver: resolver,
-            initialSettings: enabledSettings(level: "multi"),
-            gate: gate
-        )
-
-        let completed = expectation(description: "category change completed")
-        manager.updateSettings(enabledSettings(level: "pro")) { success in
-            XCTAssertTrue(success)
-            completed.fulfill()
-        }
-
-        drainQueues()
-        XCTAssertEqual(
-            resolver.refreshes.callCount,
-            0,
-            "category change refresh must not start before network-ready releases"
-        )
-
-        Task { await gate.release() }
-        wait(for: [completed], timeout: 2.0)
-        XCTAssertEqual(resolver.refreshes.callCount, 1)
     }
 
     func testValueReturningGateParksWorkUntilReleased() async {
@@ -231,51 +124,31 @@ final class NetworkReadySignalPolicyTests: XCTestCase {
         XCTAssertEqual(recorder.callCount, 1)
     }
 
-    // MARK: - Helpers
+    func testNetworkReadySignalIfStillCurrentBlocksStaleRelease() async {
+        let signal = NetworkReadySignal()
+        let unblocked = CallRecorder()
 
-    private var blocklistsDirectory: URL {
-        temporaryRoot.appendingPathComponent("blocklists", isDirectory: true)
-    }
-
-    private lazy var temporaryRoot: URL = {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macdns-tests-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: url)
+        let waiter = Task {
+            await signal.wait()
+            unblocked.record()
         }
-        return url
-    }()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(unblocked.callCount, 0)
 
-    private func enabledSettings(level: String) -> BlocklistSettings {
-        BlocklistSettings(
-            enabled: true,
-            categories: [
-                CategoryConfig(name: "Ads & Tracking", identifier: "ads_tracking", level: level)
-            ],
-            dbBasePath: blocklistsDirectory.path
+        await signal.markReady(reason: "stale-network", ifStillCurrent: { false })
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(
+            unblocked.callCount,
+            0,
+            "markReady must not unblock waiters when ifStillCurrent returns false"
         )
-    }
 
-    private func makeManager(
-        resolver: BlocklistResolverBackend,
-        initialSettings: BlocklistSettings,
-        gate: ReleasableGate
-    ) throws -> BlocklistManager {
-        let store = StateFileBlocklistSettingsStore(
-            stateFile: temporaryRoot.appendingPathComponent("state.json"),
-            projectionFile: temporaryRoot.appendingPathComponent("blocklist_settings.json"),
-            blocklistsDir: blocklistsDirectory.path
-        )
-        XCTAssertNotNil(
-            store.mutate { _ in initialSettings },
-            "seeding the blocklist settings must succeed"
-        )
-        return BlocklistManager(
-            resolver: resolver,
-            store: store,
-            blocklistsDir: blocklistsDirectory.path,
-            networkReadyGate: NetworkReadyWorkGate { await gate.wait() }
+        await signal.markReady(reason: "current-network", ifStillCurrent: { true })
+        await waiter.value
+        XCTAssertEqual(
+            unblocked.callCount,
+            1,
+            "markReady must unblock waiters once ifStillCurrent returns true"
         )
     }
 

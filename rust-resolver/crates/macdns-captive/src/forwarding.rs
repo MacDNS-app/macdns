@@ -913,5 +913,108 @@ mod tests {
             ),
             None
         );
+        // Succeeds when resolver is running even if bypass is already false.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                4, 9, 2, 2, false, true, false
+            ),
+            Some(ForwardingTransitionIntent {
+                stop_generation: 4,
+                transition_generation: 10,
+            })
+        );
+        // Contrasts directly with `next_intent`: network-monitor failure (`accepting_callbacks = false`)
+        // blocks external callbacks but never blocks approval restoration.
+        assert_eq!(
+            ForwardingTransitionPolicy::next_intent(4, 9, 2, 2, false, false, false, true),
+            None
+        );
+        assert_eq!(
+            ForwardingTransitionPolicy::next_approval_restoration_intent(
+                4, 9, 2, 2, false, false, true
+            ),
+            Some(ForwardingTransitionIntent {
+                stop_generation: 4,
+                transition_generation: 10,
+            })
+        );
+    }
+
+    #[test]
+    fn approval_restoration_intent_abi_ignores_network_monitor_failure_while_enforcing_guards() {
+        let eval = |meta: serde_json::Value| -> serde_json::Value {
+            let encoded = meta.to_string();
+            let raw = crate::abi::eval_json_bytes(Some(encoded.as_bytes()));
+            serde_json::from_str(&raw).expect("valid ABI JSON")
+        };
+
+        // Allowed through ABI without `accepting_callbacks`.
+        let allowed = eval(serde_json::json!({
+            "op": "forwarding_next_approval_restoration_intent",
+            "current_stop_generation": 4,
+            "current_transition_generation": 9,
+            "current_lifecycle_generation": 2,
+            "expected_lifecycle_generation": 2,
+            "is_stopping": false,
+            "resolver_running": false,
+            "captive_bypass_enabled": true,
+        }));
+        assert_eq!(
+            allowed,
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "accepted": true,
+                    "stop_generation": 4,
+                    "transition_generation": 10,
+                }
+            })
+        );
+
+        // Lifecycle generation mismatch rejected.
+        let mismatched = eval(serde_json::json!({
+            "op": "forwarding_next_approval_restoration_intent",
+            "current_stop_generation": 4,
+            "current_transition_generation": 9,
+            "current_lifecycle_generation": 3,
+            "expected_lifecycle_generation": 2,
+            "is_stopping": false,
+            "resolver_running": false,
+            "captive_bypass_enabled": true,
+        }));
+        assert_eq!(
+            mismatched,
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "accepted": false,
+                    "stop_generation": null,
+                    "transition_generation": null,
+                }
+            })
+        );
+
+        // Stopping rejected.
+        let stopping = eval(serde_json::json!({
+            "op": "forwarding_next_approval_restoration_intent",
+            "current_stop_generation": 4,
+            "current_transition_generation": 9,
+            "current_lifecycle_generation": 2,
+            "expected_lifecycle_generation": 2,
+            "is_stopping": true,
+            "resolver_running": false,
+            "captive_bypass_enabled": true,
+        }));
+        assert_eq!(
+            stopping,
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "accepted": false,
+                    "stop_generation": null,
+                    "transition_generation": null,
+                }
+            })
+        );
     }
 }

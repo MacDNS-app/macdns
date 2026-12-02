@@ -44,6 +44,29 @@ final class XPCClientConnectionTests: XCTestCase {
         XCTAssertGreaterThan(XPCClient.licenseReplyTimeout, LicenseRequestBudget.operation)
     }
 
+    /// Swift's `LicenseRequestBudget` drives `XPCClient.licenseReplyTimeout`,
+    /// while Rust's `macdns_license::budget` bounds actual Keygen request
+    /// chains. Pin all four constants across the ABI so they cannot diverge.
+    func testSwiftLicenseRequestBudgetMatchesRustCoreConstants() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let result = LicenseOp.run(["op": "request_budget_constants"])
+        guard case .success(let data) = result else {
+            return XCTFail("request_budget_constants failed: \(result)")
+        }
+        let perRequest = try XCTUnwrap((data["per_request_secs"] as? NSNumber)?.doubleValue)
+        let maxRequests = try XCTUnwrap((data["max_requests_per_operation"] as? NSNumber)?.intValue)
+        let localWork = try XCTUnwrap((data["local_work_secs"] as? NSNumber)?.doubleValue)
+        let operation = try XCTUnwrap((data["operation_secs"] as? NSNumber)?.doubleValue)
+
+        XCTAssertEqual(LicenseRequestBudget.perRequest, perRequest, accuracy: 0.0001)
+        XCTAssertEqual(LicenseRequestBudget.maxRequestsPerOperation, maxRequests)
+        XCTAssertEqual(LicenseRequestBudget.localWork, localWork, accuracy: 0.0001)
+        XCTAssertEqual(LicenseRequestBudget.operation, operation, accuracy: 0.0001)
+        XCTAssertGreaterThan(XPCClient.licenseReplyTimeout, operation)
+    }
+
     func testInvalidatedConnectionIsReplaced() throws {
         let first = client.getConnection()
 

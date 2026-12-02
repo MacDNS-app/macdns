@@ -10,7 +10,7 @@ These fixtures pin the C-ABI for the agent lifecycle, update checker, config sav
 | `agent-blocklist-transaction.json` | `blocklist_admitted_session`, `blocklist_changed_categories`, `blocklist_same_configuration_ignoring_last_updated` | `BlocklistManager.admittedSession`, `BlocklistManager.updateSettings`, `BlocklistSettings.hasSameConfiguration(as:)` |
 | `agent-runtime-state-snapshot.json` | `runtime_state_snapshot_wire_roundtrip`, `captive_status_wire_string` | `AgentRuntimeStateSnapshot`, `ResolverStatsSnapshot`, `MacDNSAgent.getCaptivePortalStatus` |
 
-`AgentABICharacterizationTests` verifies 100% of every vector across all five fixture files against today's Swift implementation.
+`macdns-agent` verifies 100% of every vector across all five fixture files in `cargo test -p macdns-agent` (`tests/agent_fixtures.rs`).
 
 ## Envelope
 

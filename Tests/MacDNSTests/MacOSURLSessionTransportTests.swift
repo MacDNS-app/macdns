@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import CryptoKit
 import Darwin
 import Foundation
+import Shared
 import XCTest
 
 @testable import MacDNSAgent
@@ -94,6 +96,96 @@ final class MacOSURLSessionTransportTests: XCTestCase {
             uniquingKeysWith: { _, latest in latest }
         )
         XCTAssertEqual(headerMap["keygen-signature"], "sig-123")
+    }
+
+    func testSignedKeygenResponseRoundTripsThroughTransportAndVerifiesInRust() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let accountId = "01234567-89ab-cdef-0123-456789abcdef"
+        let nonce = 42_424_242
+        let path = "/v1/accounts/\(accountId)/licenses/actions/validate-key"
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let publicKeyHex = privateKey.publicKey.rawRepresentation
+            .map { String(format: "%02x", $0) }
+            .joined()
+        let now = Date()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        let dateHeader = formatter.string(from: now)
+        let responseBody = Data(
+            #"{"meta":{"valid":true,"code":"VALID","nonce":\#(nonce)},"data":{"id":"lic-1"}}"#.utf8
+        )
+        let digestHeader = "sha-256=" + Data(SHA256.hash(data: responseBody)).base64EncodedString()
+        let signingString = [
+            "(request-target): post \(path)",
+            "host: api.keygen.sh",
+            "date: \(dateHeader)",
+            "digest: \(digestHeader)",
+        ].joined(separator: "\n")
+        let signatureB64 = try privateKey.signature(for: Data(signingString.utf8)).base64EncodedString()
+        let signatureHeader =
+            #"keyid="\#(accountId)", algorithm="ed25519", signature="\#(signatureB64)", headers="(request-target) host date digest""#
+
+        let server = try LoopbackHTTPTestServer { req in
+            XCTAssertEqual(req.method, "POST")
+            XCTAssertEqual(req.path, path)
+            return .reply(
+                status: 200,
+                headers: [
+                    "Content-Type": "application/vnd.api+json",
+                    "Date": dateHeader,
+                    "Digest": digestHeader,
+                    "Keygen-Signature": signatureHeader,
+                ],
+                body: responseBody
+            )
+        }
+        defer { server.stop() }
+
+        let reqData = try encodeRequest(
+            method: "POST",
+            url: "\(server.baseURL.absoluteString)\(path)",
+            headers: [["Content-Type", "application/vnd.api+json"]],
+            body: Data(#"{"meta":{"key":"TEST-KEY","nonce":\#(nonce)}}"#.utf8)
+        )
+        let reply = try decodeReply(MacOSURLSessionTransport.perform(requestData: reqData))
+        XCTAssertTrue(reply.ok)
+        XCTAssertEqual(reply.status, 200)
+        let headerMap = Dictionary(
+            (reply.headers ?? []).compactMap { pair -> (String, String)? in
+                guard pair.count == 2 else { return nil }
+                return (pair[0].lowercased(), pair[1])
+            },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
+        let verifyResult = LicenseOp.run([
+            "op": "verify_response",
+            "account_id": accountId,
+            "public_key_hex": publicKeyHex,
+            "expected_host": "api.keygen.sh",
+            "freshness_tolerance_secs": 300.0,
+            "method": "POST",
+            "url": "https://api.keygen.sh\(path)",
+            "signature_header": headerMap["keygen-signature"] as Any,
+            "digest_header": headerMap["digest"] as Any,
+            "date_header": headerMap["date"] as Any,
+            "body_b64": try XCTUnwrap(reply.bodyB64),
+            "expected_nonce": nonce,
+            "now_epoch_secs": now.timeIntervalSince1970,
+        ])
+        guard case .success(let verified) = verifyResult else {
+            return XCTFail("Rust verify_response failed: \(verifyResult)")
+        }
+        XCTAssertEqual(
+            verified["valid"] as? Bool,
+            true,
+            "signed response carried by MacOSURLSessionTransport must verify in Rust: \(verified)"
+        )
+        XCTAssertEqual(verified["has_receipt"] as? Bool, true)
     }
 
     func testRedirectIsNotFollowedAndReturns3xxStatus() throws {
@@ -278,5 +370,26 @@ final class MacOSURLSessionTransportTests: XCTestCase {
         XCTAssertTrue(originReply.ok)
         XCTAssertEqual(originReply.status, 401)
         XCTAssertEqual(originSawAuth.get(), 0)
+    }
+}
+
+private final class AtomicIntBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int
+
+    init(_ initial: Int) {
+        self.value = initial
+    }
+
+    func get() -> Int {
+        lock.withLock { value }
+    }
+
+    @discardableResult
+    func increment() -> Int {
+        lock.withLock {
+            value += 1
+            return value
+        }
     }
 }

@@ -10,7 +10,7 @@ These fixtures pin the C-ABI for the captive portal, connectivity, decision, and
 | `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_next_approval_restoration_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `macdns_captive::forwarding` (Swift facade: `ForwardingTransitionPolicy`) |
 | `captive-http-probe-parse.json` | `http_probe_classify` | `macdns_captive::http_parse` |
 
-The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`tests/captive_fixtures.rs`). `CaptiveABICharacterizationTests` verifies the live Swift facades (`captive-decision-policy.json` and `captive-forwarding-transition.json`).
+The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`tests/captive_fixtures.rs`).
 
 ## Envelope
 

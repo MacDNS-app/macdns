@@ -719,4 +719,18 @@ mod tests {
         let replied = client.read_exact(&mut len).is_ok();
         assert_held_lookup_outcome(outcome, replied, capture.events_for(name).len());
     }
+
+    #[test]
+    fn admission_capacity_respects_proxy_and_agent_descriptor_budgets() {
+        // Cross-language budget contract pinned in pair with Swift's
+        // `ResolverAdmissionCapacityTests`:
+        // - DNS Proxy `ResolverSocketPool.maxPendingQueries` (< 4096) stays
+        //   strictly below `UDP_MAX_IN_FLIGHT` (>= 4096) so proxy-control
+        //   challenges are never dropped under a full proxy burst.
+        // - Agent `AgentFileDescriptorLimit.target` (>= 8192) covers every
+        //   admitted UDP query, every TCP client + upstream pair, plus 256
+        //   descriptors for listeners, databases, logs and XPC.
+        const { assert!(UDP_MAX_IN_FLIGHT >= 4096) };
+        const { assert!(UDP_MAX_IN_FLIGHT + TCP_MAX_CONNECTIONS * 2 + 256 <= 8192) };
+    }
 }

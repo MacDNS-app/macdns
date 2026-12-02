@@ -7,7 +7,7 @@
 //! transactional `save_full_config` (live, bounce, rollback, incomplete-rollback escalation,
 //! busy/conflict/idempotent/invalid), `read_full_config`, `get_runtime_state`, and history/cache.
 
-use macdns_agent::engine::{AgentEngine, AgentEngineConfig};
+use macdns_agent::engine::{AgentEngine, AgentEngineConfig, DEFAULT_RESOLVER_PORT};
 use macdns_agent::lifecycle::{
     CaptiveBypassApprovalRecord, CommitCaptiveBypassExitRequest, CommitCaptiveBypassExitResult,
     StateBootstrapDecision,
@@ -41,11 +41,18 @@ impl AgentClock for FixedClock {
 type StopHook = Box<dyn Fn(bool, Option<u64>) -> bool + Send + Sync>;
 type StartHook = Box<dyn Fn(u16, &ResolverOptions) -> Result<(), String> + Send + Sync>;
 type PolicyHook = Box<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
+type BoolHook = Arc<dyn Fn(bool) + Send + Sync>;
+type VoidHook = Arc<dyn Fn() + Send + Sync>;
+type ConfigOverrideHook = Arc<
+    dyn Fn(&[u8], Option<&[u8]>, Option<&[u8]>) -> Option<Result<String, String>> + Send + Sync,
+>;
 
 struct MockResolver {
     events: Arc<Mutex<Vec<String>>>,
     lifecycle_state: Mutex<ResolverLifecycleState>,
     session_gen: AtomicU64,
+    next_session_gen: AtomicU64,
+    bound_port: Mutex<Option<u16>>,
     start_options: Mutex<Vec<ResolverOptions>>,
     updated_options: Mutex<Vec<ResolverOptions>>,
     applied_snapshots: Mutex<Vec<Vec<u8>>>,
@@ -59,6 +66,7 @@ struct MockResolver {
     start_hook: Mutex<Option<StartHook>>,
     stop_hook: Mutex<Option<StopHook>>,
     policy_hook: Mutex<Option<PolicyHook>>,
+    lifecycle_state_hook: Mutex<Option<VoidHook>>,
     stop_results: Mutex<VecDeque<bool>>,
     wait_until_stopped_result: AtomicBool,
     can_apply_options: AtomicBool,
@@ -80,6 +88,8 @@ impl MockResolver {
             events,
             lifecycle_state: Mutex::new(ResolverLifecycleState::Stopped),
             session_gen: AtomicU64::new(0),
+            next_session_gen: AtomicU64::new(0),
+            bound_port: Mutex::new(None),
             start_options: Mutex::new(Vec::new()),
             updated_options: Mutex::new(Vec::new()),
             applied_snapshots: Mutex::new(Vec::new()),
@@ -93,6 +103,7 @@ impl MockResolver {
             start_hook: Mutex::new(None),
             stop_hook: Mutex::new(None),
             policy_hook: Mutex::new(None),
+            lifecycle_state_hook: Mutex::new(None),
             stop_results: Mutex::new(VecDeque::new()),
             wait_until_stopped_result: AtomicBool::new(true),
             can_apply_options: AtomicBool::new(true),
@@ -116,6 +127,29 @@ impl MockResolver {
     fn set_lifecycle(&self, state: ResolverLifecycleState) {
         *self.lifecycle_state.lock().unwrap() = state;
     }
+
+    fn bound_port(&self) -> Option<u16> {
+        *self.bound_port.lock().unwrap()
+    }
+
+    fn finish_draining(&self) {
+        self.set_lifecycle(ResolverLifecycleState::Stopped);
+        *self.bound_port.lock().unwrap() = None;
+        self.session_gen.store(0, Ordering::SeqCst);
+    }
+
+    fn mark_started(&self, port: u16) {
+        let next = self.next_session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.session_gen.store(next, Ordering::SeqCst);
+        *self.bound_port.lock().unwrap() = Some(port);
+        self.set_lifecycle(ResolverLifecycleState::Serving);
+    }
+
+    fn mark_stopped(&self) {
+        self.set_lifecycle(ResolverLifecycleState::Stopped);
+        *self.bound_port.lock().unwrap() = None;
+        self.session_gen.store(0, Ordering::SeqCst);
+    }
 }
 
 impl BlocklistResolverBackend for MockResolver {
@@ -124,7 +158,12 @@ impl BlocklistResolverBackend for MockResolver {
     }
 
     fn lifecycle_state(&self) -> ResolverLifecycleState {
-        *self.lifecycle_state.lock().unwrap()
+        let state = *self.lifecycle_state.lock().unwrap();
+        let hook = self.lifecycle_state_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+        state
     }
 
     fn current_session_generation(&self) -> u64 {
@@ -198,13 +237,11 @@ impl AgentResolverBackend for MockResolver {
         };
         if let Some(res) = hook_result {
             if res.is_ok() {
-                self.session_gen.fetch_add(1, Ordering::SeqCst);
-                self.set_lifecycle(ResolverLifecycleState::Serving);
+                self.mark_started(port);
             }
             return res;
         }
-        self.session_gen.fetch_add(1, Ordering::SeqCst);
-        self.set_lifecycle(ResolverLifecycleState::Serving);
+        self.mark_started(port);
         Ok(())
     }
 
@@ -216,8 +253,7 @@ impl AgentResolverBackend for MockResolver {
         };
         if let Some(stopped) = hook_result {
             if stopped {
-                self.set_lifecycle(ResolverLifecycleState::Stopped);
-                self.session_gen.store(0, Ordering::SeqCst);
+                self.mark_stopped();
             }
             return stopped;
         }
@@ -228,8 +264,7 @@ impl AgentResolverBackend for MockResolver {
             .pop_front()
             .unwrap_or(true);
         if stopped {
-            self.set_lifecycle(ResolverLifecycleState::Stopped);
-            self.session_gen.store(0, Ordering::SeqCst);
+            self.mark_stopped();
         }
         stopped
     }
@@ -238,8 +273,7 @@ impl AgentResolverBackend for MockResolver {
         self.record(format!("resolver.wait_until_stopped({timeout_ms})"));
         let stopped = self.wait_until_stopped_result.load(Ordering::SeqCst);
         if stopped {
-            self.set_lifecycle(ResolverLifecycleState::Stopped);
-            self.session_gen.store(0, Ordering::SeqCst);
+            self.mark_stopped();
         }
         stopped
     }
@@ -350,12 +384,18 @@ struct MockHost {
     events: Arc<Mutex<Vec<String>>>,
     license_allowed: AtomicBool,
     license_services_running: Mutex<Vec<bool>>,
+    on_license_set_services_running: Mutex<Option<BoolHook>>,
     network_connected: AtomicBool,
     start_network_monitor_ok: AtomicBool,
+    network_start_count: AtomicU64,
+    on_stop_network_monitor: Mutex<Option<VoidHook>>,
+    proxy_session_count: AtomicU64,
     proxy_report: Mutex<ProxyControlStateReport>,
     proxy_report_timeouts: Mutex<Vec<u64>>,
     notifications: Mutex<Vec<DarwinNotificationKind>>,
     directories_to_create: Mutex<Vec<PathBuf>>,
+    config_validate_hook: Mutex<Option<ConfigOverrideHook>>,
+    config_store_hook: Mutex<Option<ConfigOverrideHook>>,
 }
 
 impl MockHost {
@@ -364,8 +404,12 @@ impl MockHost {
             events,
             license_allowed: AtomicBool::new(true),
             license_services_running: Mutex::new(Vec::new()),
+            on_license_set_services_running: Mutex::new(None),
             network_connected: AtomicBool::new(true),
             start_network_monitor_ok: AtomicBool::new(true),
+            network_start_count: AtomicU64::new(0),
+            on_stop_network_monitor: Mutex::new(None),
+            proxy_session_count: AtomicU64::new(0),
             proxy_report: Mutex::new(ProxyControlStateReport::default()),
             proxy_report_timeouts: Mutex::new(Vec::new()),
             notifications: Mutex::new(Vec::new()),
@@ -373,6 +417,8 @@ impl MockHost {
                 dir.path().to_path_buf(),
                 dir.path().join("blocklists"),
             ]),
+            config_validate_hook: Mutex::new(None),
+            config_store_hook: Mutex::new(None),
         }
     }
 
@@ -394,11 +440,19 @@ impl AgentPlatformHost for MockHost {
         self.record(format!(
             "host.start_network_monitor({lifecycle_generation})"
         ));
-        self.start_network_monitor_ok.load(Ordering::SeqCst)
+        let ok = self.start_network_monitor_ok.load(Ordering::SeqCst);
+        if ok {
+            self.network_start_count.fetch_add(1, Ordering::SeqCst);
+        }
+        ok
     }
 
     fn stop_network_monitor(&self) {
         self.record("host.stop_network_monitor");
+        let hook = self.on_stop_network_monitor.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn start_wake_monitor(&self, lifecycle_generation: u64) {
@@ -414,6 +468,7 @@ impl AgentPlatformHost for MockHost {
     }
 
     fn proxy_control_ensure_session(&self) {
+        self.proxy_session_count.fetch_add(1, Ordering::SeqCst);
         self.record("host.proxy_control_ensure_session");
     }
 
@@ -438,6 +493,30 @@ impl AgentPlatformHost for MockHost {
     fn license_set_services_running(&self, running: bool) {
         self.record(format!("host.license_set_services_running({running})"));
         self.license_services_running.lock().unwrap().push(running);
+        let hook = self.on_license_set_services_running.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook(running);
+        }
+    }
+
+    fn config_validate_override(
+        &self,
+        meta: &[u8],
+        doc1: Option<&[u8]>,
+        doc2: Option<&[u8]>,
+    ) -> Option<Result<String, String>> {
+        let hook = self.config_validate_hook.lock().unwrap().clone();
+        hook.and_then(|h| h(meta, doc1, doc2))
+    }
+
+    fn config_store_override(
+        &self,
+        meta: &[u8],
+        doc1: Option<&[u8]>,
+        doc2: Option<&[u8]>,
+    ) -> Option<Result<String, String>> {
+        let hook = self.config_store_hook.lock().unwrap().clone();
+        hook.and_then(|h| h(meta, doc1, doc2))
     }
 }
 
@@ -1156,14 +1235,32 @@ fn save_full_config_concurrent_stop_cancels_bounce_and_rolls_back() {
     let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
     h.engine.bootstrap_required_files();
     assert!(h.engine.start_services(true, None, None, false));
+    assert_eq!(h.resolver.bound_port(), Some(DEFAULT_RESOLVER_PORT));
 
-    // When the bounce stops the resolver, bump stop_generation as if a concurrent
-    // stop raced in right after the bounce stop completed.
-    let engine_cb = Arc::clone(&h.engine);
+    let stop_entries = Arc::new(AtomicU64::new(0));
+    let stop_entries_cb = Arc::clone(&stop_entries);
+    *h.host.on_license_set_services_running.lock().unwrap() = Some(Arc::new(move |running| {
+        if !running {
+            stop_entries_cb.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+
+    // Pause the bounce inside `resolver.stop` so an explicit Stop enters through
+    // `AgentEngine::stop_all_services` on another thread while the bounce is in flight.
+    let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let paused_tx = Arc::new(Mutex::new(Some(paused_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let pause_once = Arc::new(AtomicBool::new(true));
     *h.resolver.stop_hook.lock().unwrap() = Some(Box::new(move |_force, _deadline| {
-        engine_cb.update_captive_bridge_state(|s| {
-            s.stop_generation = s.stop_generation.wrapping_add(1);
-        });
+        if pause_once.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = paused_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+        }
         true
     }));
 
@@ -1171,7 +1268,38 @@ fn save_full_config_concurrent_stop_cancels_bounce_and_rolls_back() {
         "configRevision": 1,
         "dnssecEnabled": false
     });
-    let resp = h.engine.save_full_config(payload.to_string().as_bytes());
+    let payload_bytes = payload.to_string().into_bytes();
+    let engine_for_save = Arc::clone(&h.engine);
+    let save_thread = std::thread::spawn(move || engine_for_save.save_full_config(&payload_bytes));
+
+    paused_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("bounce must enter resolver.stop");
+
+    let entries_before_explicit_stop = stop_entries.load(Ordering::SeqCst);
+    let engine_for_stop = Arc::clone(&h.engine);
+    let stop_thread =
+        std::thread::spawn(move || engine_for_stop.stop_all_services(false, false, None, false));
+
+    let join_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while stop_entries.load(Ordering::SeqCst) < entries_before_explicit_stop + 1 {
+        assert!(
+            std::time::Instant::now() < join_deadline,
+            "explicit Stop must enter AgentEngine::stop_all_services while bounce is paused"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Synchronize past the explicit Stop's `lifecycle_mu` hold so it has joined
+    // the in-flight bounce stop before releasing the bounce.
+    let _ = h.engine.snapshot_lifecycle_state();
+
+    release_tx.send(()).unwrap();
+
+    let resp = save_thread.join().unwrap();
+    assert!(
+        stop_thread.join().unwrap(),
+        "explicit Stop must confirm the resolver is stopped"
+    );
     assert_eq!(
         resp,
         FullConfigSaveResponse::rejected(
@@ -1180,6 +1308,17 @@ fn save_full_config_concurrent_stop_cancels_bounce_and_rolls_back() {
         )
     );
     assert!(h.resolver.is_stopped());
+    assert_eq!(
+        h.resolver.bound_port(),
+        None,
+        "resolver must stay unbound after explicit Stop"
+    );
+    assert_eq!(h.resolver.current_session_generation(), 0);
+    assert_eq!(
+        h.resolver.start_options.lock().unwrap().len(),
+        1,
+        "bounce must not restart resolver after explicit Stop"
+    );
 
     // Rollback restored previous dnssecEnabled=true at consumed revision 2.
     let persisted = h.read_state_json();
@@ -1780,5 +1919,1028 @@ fn unknown_field_beyond_f64_stays_readable_across_restore_legacy_read_and_save()
     assert!(
         saved_text.contains(r#""future" : 1e310"#) || saved_text.contains(r#""future":1e310"#),
         "unknown key beyond f64 must be preserved on disk: {saved_text}"
+    );
+}
+
+// ---- F. PolicySnapshotSave, QueryHistorySave, Bounce, JoinedStop & Limits --
+
+fn op_name(meta: &[u8]) -> String {
+    serde_json::from_slice::<Value>(meta)
+        .ok()
+        .and_then(|v| v["op"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "?".to_owned())
+}
+
+fn real_validate(meta: &[u8], doc1: Option<&[u8]>, doc2: Option<&[u8]>) -> Result<String, String> {
+    use macdns_config::abi::{self, AbiPart};
+    abi::validate_json(
+        AbiPart::Bytes(meta),
+        doc1.map_or(AbiPart::Absent, AbiPart::Bytes),
+        doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn real_store(meta: &[u8], doc1: Option<&[u8]>, doc2: Option<&[u8]>) -> Result<String, String> {
+    use macdns_config::abi::{self, AbiPart};
+    abi::store_json(
+        AbiPart::Bytes(meta),
+        doc1.map_or(AbiPart::Absent, AbiPart::Bytes),
+        doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn override_entry(index: usize, domain: &str, qtype: &str, value: &str) -> Value {
+    json!({
+        "id": format!("0F1C0000-0000-4000-8000-{index:012}"),
+        "domain": domain,
+        "qtype": qtype,
+        "value": value,
+        "enabled": true,
+    })
+}
+
+fn allowlist_entry(index: usize, domain: &str, enabled: bool) -> Value {
+    json!({
+        "id": format!("0F1D0A00-0000-4000-8000-{index:012}"),
+        "domain": domain,
+        "enabled": enabled,
+    })
+}
+
+fn policy_payload(host_address: &str) -> Value {
+    json!({
+        "dnsOverrides": [override_entry(1, "host.example", "A", host_address)],
+        "customZones": [],
+    })
+}
+
+fn last_snapshot_text(resolver: &MockResolver) -> String {
+    let snaps = resolver.applied_snapshots.lock().unwrap();
+    String::from_utf8(snaps.last().expect("at least one snapshot").clone()).unwrap()
+}
+
+fn start_with_host_override(address: &str) -> TestHarness {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    let mut initial = json!({
+        "schemaVersion": 1,
+        "configRevision": 1,
+        "isEnabled": true,
+        "dnssecEnabled": true,
+        "queryHistoryEnabled": true,
+        "queryHistoryRetentionDays": 30,
+        "popularPrefetchCount": 0,
+        "popularPrefetchDays": 7,
+    });
+    initial["dnsOverrides"] = json!([override_entry(1, "host.example", "A", address)]);
+    initial["customZones"] = json!([]);
+    h.write_state(&serde_json::to_string_pretty(&initial).unwrap());
+    assert!(h.engine.start_services(true, None, None, false));
+    assert!(last_snapshot_text(&h.resolver).contains(address));
+    h
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_snapshot_op_gives_no_answer() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = start_with_host_override("10.1.0.1");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refusing = Arc::new(AtomicBool::new(true));
+    let snapshot_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refusing = Arc::clone(&refusing);
+        let snapshot_calls = Arc::clone(&snapshot_calls);
+        *h.host.config_validate_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "policy_build_runtime_snapshot" {
+                snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                if refusing.load(Ordering::SeqCst) {
+                    return Some(Err("no answer".to_owned()));
+                }
+            }
+            Some(real_validate(meta, doc1, doc2))
+        }));
+    }
+
+    let mut payload = policy_payload("10.1.1.1");
+    payload["configRevision"] = json!(rev_before);
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(snapshot_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert!(h.resolver.is_running());
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.0.1"));
+
+    // Revision was not consumed: the same save commits once the core answers again.
+    refusing.store(false, Ordering::SeqCst);
+    let committed = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(committed, FullConfigSaveResponse::committed(rev_before + 1));
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.1.1"));
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_allowlist_op_gives_no_answer() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = start_with_host_override("10.1.0.1");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refused_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refused_calls = Arc::clone(&refused_calls);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "validate_allowlist" {
+                refused_calls.fetch_add(1, Ordering::SeqCst);
+                return Some(Err("no answer".to_owned()));
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let mut payload = policy_payload("10.1.4.1");
+    payload["configRevision"] = json!(rev_before);
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(refused_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert!(h.resolver.is_running());
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.0.1"));
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_allowlist_answer_is_malformed() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = start_with_host_override("10.1.0.1");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refused_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refused_calls = Arc::clone(&refused_calls);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "validate_allowlist" {
+                refused_calls.fetch_add(1, Ordering::SeqCst);
+                // Missing required `domains` member.
+                return Some(Ok(r#"{"ok":true,"data":{"status":"missing"}}"#.to_owned()));
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let mut payload = policy_payload("10.1.4.1");
+    payload["configRevision"] = json!(rev_before);
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(refused_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert_eq!(h.read_state_json()["configRevision"], json!(rev_before));
+    assert!(h.resolver.is_running());
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.0.1"));
+}
+
+#[test]
+fn rollback_keeps_services_running_when_snapshot_op_fails_after_candidate() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = start_with_host_override("10.1.0.1");
+    let prev_state = h.read_state_json();
+    let rev_before = prev_state["configRevision"].as_i64().unwrap();
+
+    // Resolver rejects candidate snapshot containing `caa.example`.
+    *h.resolver.policy_hook.lock().unwrap() = Some(Box::new(|snapshot| {
+        if std::str::from_utf8(snapshot).is_ok_and(|s| s.contains("caa.example")) {
+            Err("hickory cannot parse CAA value".to_owned())
+        } else {
+            Ok(())
+        }
+    }));
+
+    let candidate_seen = Arc::new(AtomicBool::new(false));
+    let calls_after_candidate = Arc::new(AtomicU64::new(0));
+    {
+        let candidate_seen = Arc::clone(&candidate_seen);
+        let calls_after_candidate = Arc::clone(&calls_after_candidate);
+        *h.host.config_validate_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "policy_build_runtime_snapshot" {
+                if candidate_seen.load(Ordering::SeqCst) {
+                    calls_after_candidate.fetch_add(1, Ordering::SeqCst);
+                    return Some(Err("no answer after candidate".to_owned()));
+                }
+                if doc1
+                    .and_then(|d| std::str::from_utf8(d).ok())
+                    .is_some_and(|s| s.contains("caa.example"))
+                {
+                    candidate_seen.store(true, Ordering::SeqCst);
+                }
+            }
+            Some(real_validate(meta, doc1, doc2))
+        }));
+    }
+
+    let candidate = json!({
+        "configRevision": rev_before,
+        "dnsOverrides": [
+            override_entry(1, "host.example", "A", "10.1.2.1"),
+            override_entry(2, "caa.example", "CAA", "bogus"),
+        ],
+        "customZones": [],
+    });
+    let rejected = h.engine.save_full_config(candidate.to_string().as_bytes());
+    assert_eq!(
+        rejected,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::RuntimeApplyFailure,
+            Some(rev_before + 1)
+        )
+    );
+    assert!(candidate_seen.load(Ordering::SeqCst));
+    assert_eq!(
+        calls_after_candidate.load(Ordering::SeqCst),
+        0,
+        "rollback must reuse pre-built snapshot bytes without asking core again"
+    );
+    let persisted = h.read_state_json();
+    assert_eq!(persisted["configRevision"], json!(rev_before + 1));
+    assert_eq!(persisted["dnsOverrides"], prev_state["dnsOverrides"]);
+    assert_eq!(persisted["customZones"], prev_state["customZones"]);
+    assert!(h.resolver.is_running());
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.0.1"));
+}
+
+#[test]
+fn rollback_restores_previous_document_when_no_core_op_answers() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = start_with_host_override("10.1.0.1");
+    let before = h.read_state_json();
+    let rev_before = before["configRevision"].as_i64().unwrap();
+
+    *h.resolver.policy_hook.lock().unwrap() = Some(Box::new(|snapshot| {
+        if std::str::from_utf8(snapshot).is_ok_and(|s| s.contains("caa.example")) {
+            Err("hickory cannot parse CAA value".to_owned())
+        } else {
+            Ok(())
+        }
+    }));
+
+    let candidate_snapshot_seen = Arc::new(AtomicBool::new(false));
+    let refused_ops: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let marker = "caa.example";
+
+    let check_and_record = {
+        let candidate_snapshot_seen = Arc::clone(&candidate_snapshot_seen);
+        let refused_ops = Arc::clone(&refused_ops);
+        Arc::new(
+            move |op: &str, meta: &[u8], doc1: Option<&[u8]>, doc2: Option<&[u8]>| -> bool {
+                let about_candidate = [Some(meta), doc1, doc2]
+                    .into_iter()
+                    .flatten()
+                    .any(|part| std::str::from_utf8(part).is_ok_and(|text| text.contains(marker)));
+                if candidate_snapshot_seen.load(Ordering::SeqCst) && !about_candidate {
+                    refused_ops.lock().unwrap().push(op.to_owned());
+                    return false;
+                }
+                if op == "policy_build_runtime_snapshot" && about_candidate {
+                    candidate_snapshot_seen.store(true, Ordering::SeqCst);
+                }
+                true
+            },
+        )
+    };
+
+    {
+        let check = Arc::clone(&check_and_record);
+        *h.host.config_validate_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            let op = op_name(meta);
+            if !check(&op, meta, doc1, doc2) {
+                return Some(Err("no answer".to_owned()));
+            }
+            Some(real_validate(meta, doc1, doc2))
+        }));
+    }
+    {
+        let check = Arc::clone(&check_and_record);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            let op = op_name(meta);
+            if !check(&op, meta, doc1, doc2) {
+                return Some(Err("no answer".to_owned()));
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let candidate = json!({
+        "configRevision": rev_before,
+        "dnsOverrides": [
+            override_entry(1, "host.example", "A", "10.1.3.1"),
+            override_entry(2, "caa.example", "CAA", "bogus"),
+        ],
+        "customZones": [],
+    });
+    let rejected = h.engine.save_full_config(candidate.to_string().as_bytes());
+    assert_eq!(
+        rejected,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::RuntimeApplyFailure,
+            Some(rev_before + 1)
+        )
+    );
+    assert!(candidate_snapshot_seen.load(Ordering::SeqCst));
+    assert!(
+        refused_ops.lock().unwrap().is_empty(),
+        "rollback must not ask any core op through host override: {:?}",
+        refused_ops.lock().unwrap()
+    );
+
+    let restored_text = std::fs::read_to_string(h.engine.state_file()).unwrap();
+    assert!(!restored_text.contains("caa.example"));
+    let mut restored_doc = h.read_state_json();
+    let mut expected_doc = before;
+    restored_doc.as_object_mut().unwrap().remove("timestamp");
+    expected_doc.as_object_mut().unwrap().remove("timestamp");
+    expected_doc["configRevision"] = json!(rev_before + 1);
+    assert_eq!(restored_doc["configRevision"], json!(rev_before + 1));
+    for key in ["dnsOverrides", "customZones", "dnssecEnabled", "isEnabled"] {
+        assert_eq!(restored_doc[key], expected_doc[key], "mismatch on {key}");
+    }
+    assert!(h.resolver.is_running());
+    assert!(last_snapshot_text(&h.resolver).contains("10.1.0.1"));
+}
+
+fn make_history_harness(retention_lexeme: &str) -> TestHarness {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    let text = format!(
+        concat!(
+            "{{\n",
+            "  \"configRevision\" : 1,\n",
+            "  \"isEnabled\" : false,\n",
+            "  \"popularPrefetchCount\" : 0,\n",
+            "  \"popularPrefetchDays\" : 7,\n",
+            "  \"queryHistoryEnabled\" : true,\n",
+            "  \"queryHistoryRetentionDays\" : {retention_lexeme},\n",
+            "  \"schemaVersion\" : 1\n",
+            "}}"
+        ),
+        retention_lexeme = retention_lexeme
+    );
+    h.write_state(&text);
+    assert!(h.engine.configure_history_at_launch());
+    assert!(h.resolver.history_configs.lock().unwrap().last().unwrap().0);
+    h
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_history_op_gives_no_answer() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = make_history_harness("30");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refusing = Arc::new(AtomicBool::new(true));
+    let refused_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refusing = Arc::clone(&refusing);
+        let refused_calls = Arc::clone(&refused_calls);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "validate_history_settings" && refusing.load(Ordering::SeqCst) {
+                refused_calls.fetch_add(1, Ordering::SeqCst);
+                return Some(Err("no answer".to_owned()));
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "queryHistoryEnabled": false,
+    });
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(refused_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert!(h.resolver.history_configs.lock().unwrap().last().unwrap().0);
+
+    // Once the core answers again, the same save commits at the unconsumed revision.
+    refusing.store(false, Ordering::SeqCst);
+    let committed = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(committed, FullConfigSaveResponse::committed(rev_before + 1));
+    assert_eq!(h.read_state_json()["queryHistoryEnabled"], json!(false));
+    assert!(!h.resolver.history_configs.lock().unwrap().last().unwrap().0);
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_history_answer_is_malformed() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = make_history_harness("30");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refused_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refused_calls = Arc::clone(&refused_calls);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "validate_history_settings" {
+                let doc = doc1
+                    .and_then(|d| serde_json::from_slice::<Value>(d).ok())
+                    .unwrap_or(Value::Null);
+                if doc["queryHistoryEnabled"].as_bool() == Some(false) {
+                    refused_calls.fetch_add(1, Ordering::SeqCst);
+                    // Missing required `error` member.
+                    return Some(Ok(json!({
+                        "ok": true,
+                        "data": {
+                            "settings": {
+                                "enabled": false,
+                                "retention_days": 30,
+                                "popular_count": 0,
+                                "popular_days": 7,
+                            }
+                        }
+                    })
+                    .to_string()));
+                }
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "queryHistoryEnabled": false,
+    });
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(refused_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert!(h.resolver.history_configs.lock().unwrap().last().unwrap().0);
+}
+
+#[test]
+fn save_is_refused_with_nothing_written_when_previous_history_settings_get_no_answer() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = make_history_harness("30");
+    let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let refused_calls = Arc::new(AtomicU64::new(0));
+    {
+        let refused_calls = Arc::clone(&refused_calls);
+        *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+            if op_name(meta) == "validate_history_settings" {
+                let doc = doc1
+                    .and_then(|d| serde_json::from_slice::<Value>(d).ok())
+                    .unwrap_or(Value::Null);
+                if doc["queryHistoryEnabled"].as_bool() == Some(true) {
+                    refused_calls.fetch_add(1, Ordering::SeqCst);
+                    return Some(Err("no answer for previous".to_owned()));
+                }
+            }
+            Some(real_store(meta, doc1, doc2))
+        }));
+    }
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "queryHistoryEnabled": false,
+    });
+    let refused = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(
+        refused,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::PersistenceFailure,
+            Some(rev_before)
+        )
+    );
+    assert!(refused_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    assert!(h.resolver.history_configs.lock().unwrap().last().unwrap().0);
+}
+
+#[test]
+fn save_outcome_is_unavailable_when_core_gives_no_answer_for_either_history_document() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for refused_enabled in [true, false] {
+        let h = make_history_harness("30");
+        let bytes_before = std::fs::read(h.engine.state_file()).unwrap();
+        let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+        let refused_calls = Arc::new(AtomicU64::new(0));
+        {
+            let refused_calls = Arc::clone(&refused_calls);
+            *h.host.config_store_hook.lock().unwrap() = Some(Arc::new(move |meta, doc1, doc2| {
+                if op_name(meta) == "validate_history_settings" {
+                    let doc = doc1
+                        .and_then(|d| serde_json::from_slice::<Value>(d).ok())
+                        .unwrap_or(Value::Null);
+                    if doc["queryHistoryEnabled"].as_bool() == Some(refused_enabled) {
+                        refused_calls.fetch_add(1, Ordering::SeqCst);
+                        return Some(Err("no answer".to_owned()));
+                    }
+                }
+                Some(real_store(meta, doc1, doc2))
+            }));
+        }
+
+        let payload = json!({
+            "configRevision": rev_before,
+            "queryHistoryEnabled": false,
+        });
+        let resp = h.engine.save_full_config(payload.to_string().as_bytes());
+        assert_eq!(
+            resp,
+            FullConfigSaveResponse::rejected(
+                FullConfigSaveRejectionReason::PersistenceFailure,
+                Some(rev_before)
+            ),
+            "no answer for enabled={refused_enabled} must map to PersistenceFailure (Unavailable)"
+        );
+        assert_eq!(refused_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read(h.engine.state_file()).unwrap(), bytes_before);
+    }
+}
+
+#[test]
+fn persisted_history_integer_written_as_float_does_not_block_unrelated_save() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = make_history_harness("30.0");
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "logQueriesEnabled": true,
+    });
+    let committed = h.engine.save_full_config(payload.to_string().as_bytes());
+    assert_eq!(committed, FullConfigSaveResponse::committed(rev_before + 1));
+
+    let text = std::fs::read_to_string(h.engine.state_file()).unwrap();
+    assert_eq!(h.read_state_json()["logQueriesEnabled"], json!(true));
+    assert!(
+        text.contains("30.0"),
+        "persisted 30.0 lexeme must be preserved: {text}"
+    );
+}
+
+#[test]
+fn bounce_whose_stop_is_unconfirmed_rolls_back_once_and_starts_nothing() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    let initial = json!({
+        "schemaVersion": 1,
+        "configRevision": 1,
+        "isEnabled": true,
+        "dnssecEnabled": true,
+        "dnsOverrides": [override_entry(1, "host.example", "A", "10.9.2.1")],
+        "customZones": [],
+        "allowlist": [allowlist_entry(1, "before.example.com", true)],
+    });
+    h.write_state(&serde_json::to_string_pretty(&initial).unwrap());
+    assert!(h.engine.start_services(true, None, None, false));
+    *h.resolver.allowed_domains.lock().unwrap() = vec!["before.example.com".to_owned()];
+
+    let session_before = h.resolver.current_session_generation();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+    let network_starts_before = h.host.network_start_count.load(Ordering::SeqCst);
+    let proxy_sessions_before = h.host.proxy_session_count.load(Ordering::SeqCst);
+    let resolver_starts_before = h.resolver.start_options.lock().unwrap().len();
+
+    // Bounce stop returns false while leaving the resolver Draining.
+    let resolver_for_stop = Arc::clone(&h.resolver);
+    *h.resolver.stop_hook.lock().unwrap() = Some(Box::new(move |_force, _deadline| {
+        resolver_for_stop.set_lifecycle(ResolverLifecycleState::Draining);
+        false
+    }));
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "dnssecEnabled": false,
+        "dnsOverrides": [override_entry(1, "host.example", "A", "10.9.2.2")],
+        "customZones": [],
+        "allowlist": [allowlist_entry(2, "after.example.com", true)],
+    });
+    let resp = h.engine.save_full_config(payload.to_string().as_bytes());
+
+    assert_eq!(
+        resp,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::RuntimeApplyFailure,
+            Some(rev_before + 1)
+        )
+    );
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Draining
+    );
+
+    let after = h.read_state_json();
+    assert_eq!(
+        after["configRevision"],
+        json!(rev_before + 1),
+        "exactly one rollback write at the consumed revision"
+    );
+    assert_eq!(after["dnssecEnabled"], json!(true));
+    assert_eq!(after["dnsOverrides"], initial["dnsOverrides"]);
+    assert_eq!(after["allowlist"], initial["allowlist"]);
+    assert_eq!(
+        *h.resolver.allowed_domains.lock().unwrap(),
+        vec!["before.example.com".to_owned()],
+        "rollback must restore LMDB allowlist"
+    );
+    assert!(h.resolver.current_session_generation() <= session_before);
+    assert_eq!(
+        h.resolver.start_options.lock().unwrap().len(),
+        resolver_starts_before,
+        "no resolver start may run after an unconfirmed stop"
+    );
+    assert_eq!(
+        h.host.network_start_count.load(Ordering::SeqCst),
+        network_starts_before
+    );
+    assert_eq!(
+        h.host.proxy_session_count.load(Ordering::SeqCst),
+        proxy_sessions_before
+    );
+}
+
+#[test]
+fn bounce_whose_restart_fails_restores_state_and_allowlist_and_serves_restored_config() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    let initial = json!({
+        "schemaVersion": 1,
+        "configRevision": 1,
+        "isEnabled": true,
+        "dnssecEnabled": true,
+        "dnsOverrides": [override_entry(1, "host.example", "A", "10.9.3.1")],
+        "customZones": [],
+        "allowlist": [allowlist_entry(1, "before.example.com", true)],
+    });
+    h.write_state(&serde_json::to_string_pretty(&initial).unwrap());
+    assert!(h.engine.start_services(true, None, None, false));
+    *h.resolver.allowed_domains.lock().unwrap() = vec!["before.example.com".to_owned()];
+
+    let session_before = h.resolver.current_session_generation();
+    let rev_before = h.read_state_json()["configRevision"].as_i64().unwrap();
+    let network_starts_before = h.host.network_start_count.load(Ordering::SeqCst);
+
+    // Fail the bounce's candidate restart once (port busy), then allow the rollback restart.
+    let fail_once = Arc::new(AtomicBool::new(true));
+    let fail_once_cb = Arc::clone(&fail_once);
+    *h.resolver.start_hook.lock().unwrap() = Some(Box::new(move |_port, _options| {
+        if fail_once_cb.swap(false, Ordering::SeqCst) {
+            Err("address already in use".to_owned())
+        } else {
+            Ok(())
+        }
+    }));
+
+    let payload = json!({
+        "configRevision": rev_before,
+        "dnssecEnabled": false,
+        "dnsOverrides": [override_entry(1, "host.example", "A", "10.9.3.2")],
+        "customZones": [],
+        "allowlist": [allowlist_entry(2, "after.example.com", true)],
+    });
+    let resp = h.engine.save_full_config(payload.to_string().as_bytes());
+
+    assert!(!fail_once.load(Ordering::SeqCst));
+    assert_eq!(
+        resp,
+        FullConfigSaveResponse::rejected(
+            FullConfigSaveRejectionReason::RuntimeApplyFailure,
+            Some(rev_before + 1)
+        )
+    );
+    let after = h.read_state_json();
+    assert_eq!(after["configRevision"], json!(rev_before + 1));
+    assert_eq!(after["dnssecEnabled"], json!(true));
+    assert_eq!(after["dnsOverrides"], initial["dnsOverrides"]);
+    assert_eq!(after["allowlist"], initial["allowlist"]);
+    assert_eq!(
+        *h.resolver.allowed_domains.lock().unwrap(),
+        vec!["before.example.com".to_owned()],
+        "rollback must restore LMDB allowlist"
+    );
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Serving,
+        "rollback restart must bring resolver back to Serving"
+    );
+    assert!(
+        h.resolver.current_session_generation() > session_before,
+        "rollback restart must establish a strictly newer session generation"
+    );
+    assert_eq!(h.resolver.bound_port(), Some(DEFAULT_RESOLVER_PORT));
+    assert_eq!(
+        h.host.network_start_count.load(Ordering::SeqCst),
+        network_starts_before + 1,
+        "only the rollback restart completes"
+    );
+    assert!(
+        h.resolver
+            .start_options
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .dnssec,
+        "rollback restart must load restored dnssecEnabled=true"
+    );
+    let served_snapshot = last_snapshot_text(&h.resolver);
+    assert!(served_snapshot.contains("10.9.3.1"));
+    assert!(!served_snapshot.contains("10.9.3.2"));
+}
+
+#[test]
+fn joined_stop_reports_false_while_resolver_drains_after_lifecycle_generation_changed() {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(true, None, None, false));
+
+    // Every stop attempt leaves the resolver Draining and returns false.
+    let resolver_for_stop = Arc::clone(&h.resolver);
+    *h.resolver.stop_hook.lock().unwrap() = Some(Box::new(move |_force, _deadline| {
+        resolver_for_stop.set_lifecycle(ResolverLifecycleState::Draining);
+        false
+    }));
+
+    // Hold Stop 1 inside `stop_network_monitor` (while `is_stopping_services == true`)
+    // so two concurrent stops join it before it finishes.
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let held_tx = Arc::new(Mutex::new(Some(held_tx)));
+    let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+    let hold_first_stop = Arc::new(AtomicBool::new(true));
+    *h.host.on_stop_network_monitor.lock().unwrap() = Some(Arc::new(move || {
+        if hold_first_stop.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = held_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+        }
+    }));
+
+    let stop_entries = Arc::new(AtomicU64::new(0));
+    let stop_entries_cb = Arc::clone(&stop_entries);
+    *h.host.on_license_set_services_running.lock().unwrap() = Some(Arc::new(move |running| {
+        if !running {
+            stop_entries_cb.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+
+    let engine1 = Arc::clone(&h.engine);
+    let t1 = std::thread::spawn(move || engine1.stop_all_services(false, false, None, false));
+    held_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("stop 1 must reach stop_network_monitor");
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Draining
+    );
+
+    let entries_before_join = stop_entries.load(Ordering::SeqCst);
+    let mut joined_handles = Vec::new();
+    for _ in 0..2 {
+        let engine_j = Arc::clone(&h.engine);
+        joined_handles.push(std::thread::spawn(move || {
+            engine_j.stop_all_services(false, false, None, false)
+        }));
+    }
+
+    // Wait until both joined stops have entered `stop_all_services` under `lifecycle_mu`.
+    let join_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while stop_entries.load(Ordering::SeqCst) < entries_before_join + 2 {
+        assert!(
+            std::time::Instant::now() < join_deadline,
+            "both stops must join the held stop 1"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Release stop 1: one joined stop retries (bumping lifecycle_generation) and
+    // fails because the resolver is still Draining; the other observes the bumped
+    // generation and must also report false (never true) while Draining.
+    release_tx.send(()).unwrap();
+    assert!(!t1.join().unwrap());
+    let joined_results: Vec<bool> = joined_handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Draining
+    );
+    assert_eq!(
+        joined_results,
+        vec![false, false],
+        "a joined stop must not report success while the resolver is still Draining"
+    );
+}
+
+#[test]
+fn overlapping_stop_joined_on_generation_does_not_tear_down_restarted_generation() {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(true, None, None, false));
+    let initial_session = h.resolver.current_session_generation();
+    assert!(initial_session > 0);
+    assert_eq!(h.resolver.bound_port(), Some(DEFAULT_RESOLVER_PORT));
+
+    // Stop 1 leaves the old session Draining and returns false; any subsequent
+    // stop call would tear down whatever is currently serving.
+    let stop_calls = Arc::new(AtomicU64::new(0));
+    let stop_calls_cb = Arc::clone(&stop_calls);
+    let resolver_for_stop = Arc::clone(&h.resolver);
+    *h.resolver.stop_hook.lock().unwrap() = Some(Box::new(move |_force, _deadline| {
+        if stop_calls_cb.fetch_add(1, Ordering::SeqCst) == 0 {
+            resolver_for_stop.set_lifecycle(ResolverLifecycleState::Draining);
+            false
+        } else {
+            true
+        }
+    }));
+
+    // Hold Stop 1 inside `stop_network_monitor` so Stop 2 joins it on Stop 1's generation.
+    let (stop1_held_tx, stop1_held_rx) = std::sync::mpsc::channel();
+    let (stop1_release_tx, stop1_release_rx) = std::sync::mpsc::channel();
+    let stop1_held_tx = Arc::new(Mutex::new(Some(stop1_held_tx)));
+    let stop1_release_rx = Arc::new(Mutex::new(Some(stop1_release_rx)));
+    let hold_first_stop = Arc::new(AtomicBool::new(true));
+    *h.host.on_stop_network_monitor.lock().unwrap() = Some(Arc::new(move || {
+        if hold_first_stop.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = stop1_held_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = stop1_release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+        }
+    }));
+
+    let stop_entries = Arc::new(AtomicU64::new(0));
+    let stop_entries_cb = Arc::clone(&stop_entries);
+    *h.host.on_license_set_services_running.lock().unwrap() = Some(Arc::new(move |running| {
+        if !running {
+            stop_entries_cb.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+
+    let engine1 = Arc::clone(&h.engine);
+    let t1 = std::thread::spawn(move || engine1.stop_all_services(false, false, None, false));
+    stop1_held_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("stop 1 must reach stop_network_monitor");
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Draining
+    );
+    let joined_lifecycle_gen = h.engine.snapshot_lifecycle_state().lifecycle_generation;
+
+    let entries_before_join = stop_entries.load(Ordering::SeqCst);
+    let engine2 = Arc::clone(&h.engine);
+    let t2 = std::thread::spawn(move || engine2.stop_all_services(false, false, None, false));
+
+    let join_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while stop_entries.load(Ordering::SeqCst) < entries_before_join + 1 {
+        assert!(
+            std::time::Instant::now() < join_deadline,
+            "stop 2 must join the held stop 1"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = h.engine.snapshot_lifecycle_state();
+
+    // Pause Stop 2 inside `await_in_flight_stop`'s `resolver.is_stopped()` read
+    // after it observes Draining, then finish draining and start generation G+1
+    // before Stop 2 re-acquires `lifecycle_mu`.
+    let (stop2_paused_tx, stop2_paused_rx) = std::sync::mpsc::channel();
+    let (stop2_release_tx, stop2_release_rx) = std::sync::mpsc::channel();
+    let stop2_paused_tx = Arc::new(Mutex::new(Some(stop2_paused_tx)));
+    let stop2_release_rx = Arc::new(Mutex::new(Some(stop2_release_rx)));
+    let pause_joined_stop = Arc::new(AtomicBool::new(true));
+    *h.resolver.lifecycle_state_hook.lock().unwrap() = Some(Arc::new(move || {
+        if pause_joined_stop.swap(false, Ordering::SeqCst) {
+            if let Some(tx) = stop2_paused_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = stop2_release_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+        }
+    }));
+
+    stop1_release_tx.send(()).unwrap();
+    stop2_paused_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("joined stop 2 must wake after stop 1 and read resolver state");
+    assert!(
+        !t1.join().unwrap(),
+        "stop 1 must report false because its session was Draining"
+    );
+
+    // Transition the old draining session to Stopped and start generation G+1
+    // before the joined Stop 2 returns.
+    h.resolver.finish_draining();
+    assert!(
+        h.engine.start_services(true, None, None, false),
+        "generation G+1 must start cleanly once the old session finished draining"
+    );
+    let next_session = h.resolver.current_session_generation();
+    let next_lifecycle_gen = h.engine.snapshot_lifecycle_state().lifecycle_generation;
+    assert!(next_session > initial_session);
+    assert!(next_lifecycle_gen > joined_lifecycle_gen);
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Serving
+    );
+    assert_eq!(h.resolver.bound_port(), Some(DEFAULT_RESOLVER_PORT));
+
+    // Release Stop 2: it saw resolver_stopped == false from the old draining session,
+    // so only the generation guard stops it from retrying and tearing down G+1.
+    stop2_release_tx.send(()).unwrap();
+    assert!(
+        !t2.join().unwrap(),
+        "joined stop 2 must return false without tearing down generation G+1"
+    );
+    assert_eq!(
+        h.resolver.lifecycle_state(),
+        ResolverLifecycleState::Serving,
+        "generation G+1 must remain Serving after joined stop returns"
+    );
+    assert_eq!(h.resolver.current_session_generation(), next_session);
+    assert_eq!(
+        h.engine.snapshot_lifecycle_state().lifecycle_generation,
+        next_lifecycle_gen
+    );
+    assert!(
+        h.engine
+            .snapshot_lifecycle_state()
+            .accepts_network_callbacks
+    );
+    assert_eq!(
+        h.resolver.bound_port(),
+        Some(DEFAULT_RESOLVER_PORT),
+        "generation G+1 must remain bound on the expected resolver port"
+    );
+    assert_eq!(
+        stop_calls.load(Ordering::SeqCst),
+        1,
+        "joined stop must not issue a retry stop against generation G+1"
+    );
+}
+
+#[test]
+fn agent_save_keeps_a_fifty_digit_integer_it_does_not_replace() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    const FIFTY_DIGITS: &str = "12345678901234567890123456789012345678901234567890";
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.write_state(&format!(
+        r#"{{"schemaVersion":1,"configRevision":3,"future":{FIFTY_DIGITS}}}"#
+    ));
+
+    let resp = h
+        .engine
+        .save_full_config(br#"{"configRevision":3,"isEnabled":true}"#);
+    assert_eq!(resp, FullConfigSaveResponse::committed(4));
+
+    let text = std::fs::read_to_string(h.engine.state_file()).unwrap();
+    assert!(
+        text.contains(&format!("\"future\" : {FIFTY_DIGITS}")),
+        "50-digit integer must survive AgentEngine::save_full_config verbatim: {text}"
+    );
+    assert!(
+        text.contains("\"isEnabled\" : true"),
+        "saved key must be written: {text}"
     );
 }

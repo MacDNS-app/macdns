@@ -182,6 +182,60 @@ final class UpdateCheckSchedulingPolicyTests: XCTestCase {
         )
     }
 
+    func testUpdateCheckerFollowsHTTPRedirectToAppcastAndNotifies() async throws {
+        let appcastXML = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+              <channel>
+                <title>MacDNS</title>
+                <item>
+                  <title>Version 2.9.0</title>
+                  <sparkle:shortVersionString>2.9.0</sparkle:shortVersionString>
+                  <sparkle:version>290</sparkle:version>
+                  <enclosure url="https://example.com/MacDNS-2.9.0.dmg" length="1024" type="application/octet-stream" />
+                </item>
+              </channel>
+            </rss>
+            """
+        let server = try LoopbackHTTPTestServer { req in
+            if req.path == "/redirect-appcast.xml" {
+                return .reply(
+                    status: 302,
+                    headers: ["Location": "/final-appcast.xml"],
+                    body: Data()
+                )
+            }
+            return .reply(
+                status: 200,
+                headers: ["Content-Type": "application/xml"],
+                body: Data(appcastXML.utf8)
+            )
+        }
+        defer { server.stop() }
+
+        let checker = UpdateChecker(
+            feedURL: "\(server.baseURL.absoluteString)/redirect-appcast.xml",
+            currentVersionProvider: { "2.8.0" }
+        )
+
+        let notified = expectation(description: "onUpdateAvailable fired after following redirect")
+        checker.onUpdateAvailable = {
+            notified.fulfill()
+        }
+
+        let checkedInfo = await checker.checkForUpdates()
+        await fulfillment(of: [notified], timeout: 5)
+
+        let info = try XCTUnwrap(checkedInfo)
+        XCTAssertEqual(info.currentVersion, "2.8.0")
+        XCTAssertEqual(info.latestVersion, "2.9.0")
+        XCTAssertTrue(info.isUpdateAvailable)
+        XCTAssertEqual(
+            server.recordedRequests().map(\.path),
+            ["/redirect-appcast.xml", "/final-appcast.xml"]
+        )
+    }
+
     private func repositoryFile(named name: String, from filePath: String = #filePath) -> URL? {
         var directory = URL(fileURLWithPath: filePath).deletingLastPathComponent()
         while directory.path != "/" {

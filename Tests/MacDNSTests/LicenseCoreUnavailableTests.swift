@@ -9,10 +9,9 @@ import XCTest
 @testable import MacDNSAgent
 
 /// When the Rust license core library cannot run, every live Swift licensing
-/// facade fails closed: `LicenseInfoFileFallback` denies service,
-/// `LicenseManager` denies admission and rejects activation, and `LicenseOp`
-/// returns a core failure. Also pins Swift Codable wire compatibility for
-/// `LicenseState` and `LicenseInfo`.
+/// facade fails closed: `LicenseInfoFileFallback` denies service and
+/// `LicenseOp` returns a core failure. Also pins Swift Codable wire
+/// compatibility for `LicenseState` and `LicenseInfo`.
 final class LicenseCoreUnavailableTests: XCTestCase {
     private let unavailable = CoreDylib(pathProvider: {
         .failure(.libraryNotFound(path: "/nonexistent", message: "no dylib in this test"))
@@ -36,38 +35,6 @@ final class LicenseCoreUnavailableTests: XCTestCase {
 
         let outcome = LicenseInfoFileFallback(path: licensePath, dylib: unavailable).load()
         XCTAssertEqual(outcome.info?.isServiceAllowed, false)
-    }
-
-    // MARK: - LicenseManager engine facade
-
-    func testLicenseManagerFacadeFailsClosedWhenCoreUnavailable() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("license-manager-unavailable-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let manager = LicenseManager(
-            session: URLSession(configuration: .ephemeral),
-            licensePath: dir.appendingPathComponent("license.json"),
-            fingerprintProvider: { "test-fp" },
-            dylib: unavailable
-        )
-
-        let ensured = await manager.ensureValidLicense()
-        XCTAssertFalse(ensured)
-        let allowed = await manager.isServiceAllowed()
-        XCTAssertFalse(allowed)
-        XCTAssertFalse(manager.cachedServiceAllowed())
-        let info = await manager.getLicenseInfo()
-        XCTAssertFalse(info.isServiceAllowed)
-        let validated = await manager.validateLicense()
-        XCTAssertFalse(validated.isServiceAllowed)
-        let activation = await manager.activateLicense(key: "KEY-1")
-        if case .error = activation {
-            // Expected fail-closed activation result.
-        } else {
-            XCTFail("activateLicense must return .error when core is unavailable, got \(activation)")
-        }
     }
 
     func testLicenseOpFailsClosedWhenCoreUnavailable() {

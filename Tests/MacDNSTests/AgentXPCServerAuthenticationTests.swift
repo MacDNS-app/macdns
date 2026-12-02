@@ -7,6 +7,7 @@ import Shared
 import XCTest
 
 @testable import MacDNS
+@testable import MacDNSAgent
 
 /// The App sends the license key to `app.macdns.agent`, so the Agent has to be
 /// authenticated before the connection is resumed. Otherwise any process running
@@ -40,6 +41,24 @@ final class AgentXPCServerAuthenticationTests: XCTestCase {
             &requirement
         )
 
+        XCTAssertEqual(status, errSecSuccess)
+        XCTAssertNotNil(requirement)
+    }
+
+    func testCodeSignValidationBuildsParseableClientRequirement() {
+        let requirementString = CodeSignValidator.clientRequirementString(expectedTeamID: "TEAMID")
+
+        XCTAssertEqual(
+            requirementString,
+            #"anchor apple generic and identifier "app.macdns" and certificate leaf[subject.OU] = "TEAMID""#
+        )
+
+        var requirement: SecRequirement?
+        let status = SecRequirementCreateWithString(
+            requirementString as CFString,
+            SecCSFlags(),
+            &requirement
+        )
         XCTAssertEqual(status, errSecSuccess)
         XCTAssertNotNil(requirement)
     }

@@ -149,6 +149,44 @@ fn prepare_refuses_a_persisted_fragment_above_the_limits_before_any_write() {
 }
 
 #[test]
+fn prepare_refuses_a_rollback_above_sixteen_mebibytes_before_any_write() {
+    let dir = TempDir::new("prepare-rollback-limit");
+    // The shorter edit fits within 16 MiB, while the rollback document exceeds
+    // 16 MiB once it carries revision 10, the normalized defaults, and the
+    // widest allowed timestamp.
+    let prefix = r#"{"schemaVersion":1,"configRevision":9,"pad":""#;
+    let suffix = r#""}"#;
+    let total_bytes = 16_777_016usize;
+    let original = format!(
+        "{prefix}{}{suffix}",
+        "x".repeat(total_bytes - prefix.len() - suffix.len())
+    );
+    assert_eq!(original.len(), total_bytes);
+    std::fs::write(dir.state(), &original).unwrap();
+
+    let candidate_prefix = r#"{"configRevision":9,"pad":""#;
+    let candidate_pad_len = 16_776_016usize - candidate_prefix.len() - suffix.len();
+    let candidate = format!(
+        "{candidate_prefix}{}{suffix}",
+        "y".repeat(candidate_pad_len)
+    );
+    assert!(candidate.len() < MAX_STATE_FILE_BYTES as usize);
+
+    let answer = data(
+        json!({
+            "op": "prepare_full_config_save",
+            "state_path": dir.state().to_str().unwrap(),
+        }),
+        Some(&candidate),
+    );
+    assert_eq!(answer["status"], json!("persistence_failure"));
+    assert_eq!(answer["detail"], json!("too_large"));
+    assert_eq!(answer["authoritative_revision"], json!(9));
+    assert!(answer.get("tx_id").is_none());
+    assert_eq!(std::fs::read(dir.state()).unwrap(), original.as_bytes());
+}
+
+#[test]
 fn a_transaction_commits_rolls_back_and_ends_with_its_discard() {
     let dir = TempDir::new("transaction");
     std::fs::write(
