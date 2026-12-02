@@ -20,6 +20,7 @@ enum MacOSURLSessionTransport {
         let timeoutSecs: Double
         let maxBodyBytes: Int
         let truncateAtMaxBody: Bool
+        let followRedirects: Bool?
 
         enum CodingKeys: String, CodingKey {
             case method
@@ -29,6 +30,7 @@ enum MacOSURLSessionTransport {
             case timeoutSecs = "timeout_secs"
             case maxBodyBytes = "max_body_bytes"
             case truncateAtMaxBody = "truncate_at_max_body"
+            case followRedirects = "follow_redirects"
         }
     }
 
@@ -86,6 +88,7 @@ enum MacOSURLSessionTransport {
     private final class SessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let maxBodyBytes: Int
         let truncateAtMaxBody: Bool
+        let followRedirects: Bool
         let proxyCredentialProvider: ProxyCredentialProvider?
         let semaphore = DispatchSemaphore(value: 0)
 
@@ -101,10 +104,12 @@ enum MacOSURLSessionTransport {
         init(
             maxBodyBytes: Int,
             truncateAtMaxBody: Bool,
+            followRedirects: Bool,
             proxyCredentialProvider: ProxyCredentialProvider?
         ) {
             self.maxBodyBytes = maxBodyBytes
             self.truncateAtMaxBody = truncateAtMaxBody
+            self.followRedirects = followRedirects
             self.proxyCredentialProvider = proxyCredentialProvider
         }
 
@@ -127,6 +132,10 @@ enum MacOSURLSessionTransport {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
+            if followRedirects {
+                completionHandler(request)
+                return
+            }
             // Capture the 3xx response before refusing the redirect because
             // URLSession may jump straight to didCompleteWithError(nil).
             lock.withLock {
@@ -360,6 +369,7 @@ enum MacOSURLSessionTransport {
         let delegate = SessionDelegate(
             maxBodyBytes: req.maxBodyBytes,
             truncateAtMaxBody: req.truncateAtMaxBody,
+            followRedirects: req.followRedirects ?? false,
             proxyCredentialProvider: proxyCredentialProvider
         )
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)

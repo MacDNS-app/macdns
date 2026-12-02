@@ -1,0 +1,675 @@
+{
+  "comment": [
+    "Swift: BlocklistManager.admittedSession, BlocklistManager.updateSettings category diff, and BlocklistSettings.hasSameConfiguration(as:).",
+    "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "admitted_session stopped gen 0 stable admits 0",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "stopped",
+        "gen1": 0,
+        "state2": "stopped",
+        "gen2": 0
+      },
+      "baseline": {
+        "admitted_session": 0
+      }
+    },
+    {
+      "name": "admitted_session serving gen 1 stable admits 1",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 1,
+        "state2": "serving",
+        "gen2": 1
+      },
+      "baseline": {
+        "admitted_session": 1
+      }
+    },
+    {
+      "name": "admitted_session serving gen 42 stable admits 42",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 42,
+        "state2": "serving",
+        "gen2": 42
+      },
+      "baseline": {
+        "admitted_session": 42
+      }
+    },
+    {
+      "name": "admitted_session serving UInt64.max stable admits UInt64.max",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 18446744073709551615,
+        "state2": "serving",
+        "gen2": 18446744073709551615
+      },
+      "baseline": {
+        "admitted_session": 18446744073709551615
+      }
+    },
+    {
+      "name": "admitted_session serving gen 0 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 0,
+        "state2": "serving",
+        "gen2": 0
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session stopped gen 1 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "stopped",
+        "gen1": 1,
+        "state2": "stopped",
+        "gen2": 1
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session draining gen 0 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "draining",
+        "gen1": 0,
+        "state2": "draining",
+        "gen2": 0
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session draining gen 3 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "draining",
+        "gen1": 3,
+        "state2": "draining",
+        "gen2": 3
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session unknown gen 0 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "unknown",
+        "gen1": 0,
+        "state2": "unknown",
+        "gen2": 0
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session unknown gen 5 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "unknown",
+        "gen1": 5,
+        "state2": "unknown",
+        "gen2": 5
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session straddle serving to draining rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 1,
+        "state2": "draining",
+        "gen2": 1
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session straddle serving gen 1 to gen 2 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 1,
+        "state2": "serving",
+        "gen2": 2
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session straddle serving to stopped rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "serving",
+        "gen1": 1,
+        "state2": "stopped",
+        "gen2": 0
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session straddle stopped to serving rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "stopped",
+        "gen1": 0,
+        "state2": "serving",
+        "gen2": 1
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "admitted_session straddle stopped gen 0 to gen 1 rejected",
+      "meta": {
+        "op": "blocklist_admitted_session",
+        "state1": "stopped",
+        "gen1": 0,
+        "state2": "stopped",
+        "gen2": 1
+      },
+      "baseline": {
+        "admitted_session": null
+      }
+    },
+    {
+      "name": "changed_categories no changes while enabled skips refresh",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": true,
+        "old_levels": {
+          "ads_tracking": "multi",
+          "malware_security": "tif.medium",
+          "adult": "nsfw",
+          "gambling": "gambling",
+          "misc": "popupads"
+        },
+        "new_levels": {
+          "ads_tracking": "multi",
+          "malware_security": "tif.medium",
+          "adult": "nsfw",
+          "gambling": "gambling",
+          "misc": "popupads"
+        }
+      },
+      "baseline": {
+        "changed_categories": [],
+        "needs_refresh_when_running": false
+      }
+    },
+    {
+      "name": "changed_categories first enable triggers refresh even with identical levels",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": false,
+        "new_enabled": true,
+        "old_levels": {
+          "ads_tracking": "multi"
+        },
+        "new_levels": {
+          "ads_tracking": "multi"
+        }
+      },
+      "baseline": {
+        "changed_categories": [],
+        "needs_refresh_when_running": true
+      }
+    },
+    {
+      "name": "changed_categories disable transition never refreshes even when levels differ",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": false,
+        "old_levels": {
+          "ads_tracking": "multi"
+        },
+        "new_levels": {
+          "ads_tracking": "pro"
+        }
+      },
+      "baseline": {
+        "changed_categories": ["ads_tracking"],
+        "needs_refresh_when_running": false
+      }
+    },
+    {
+      "name": "changed_categories disabled to disabled never refreshes",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": false,
+        "new_enabled": false,
+        "old_levels": {},
+        "new_levels": {
+          "social": "social"
+        }
+      },
+      "baseline": {
+        "changed_categories": ["social"],
+        "needs_refresh_when_running": false
+      }
+    },
+    {
+      "name": "changed_categories single level upgrade on ads_tracking",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": true,
+        "old_levels": {
+          "ads_tracking": "multi"
+        },
+        "new_levels": {
+          "ads_tracking": "pro.plus"
+        }
+      },
+      "baseline": {
+        "changed_categories": ["ads_tracking"],
+        "needs_refresh_when_running": true
+      }
+    },
+    {
+      "name": "changed_categories all six categories changed preserves allCases order",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": true,
+        "old_levels": {},
+        "new_levels": {
+          "misc": "doh",
+          "social": "social",
+          "gambling": "gambling.mini",
+          "adult": "nsfw",
+          "malware_security": "tif",
+          "ads_tracking": "ultimate"
+        }
+      },
+      "baseline": {
+        "changed_categories": [
+          "ads_tracking",
+          "malware_security",
+          "adult",
+          "gambling",
+          "social",
+          "misc"
+        ],
+        "needs_refresh_when_running": true
+      }
+    },
+    {
+      "name": "changed_categories removing category counts as change",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": true,
+        "old_levels": {
+          "malware_security": "fake",
+          "gambling": "gambling.medium"
+        },
+        "new_levels": {
+          "malware_security": "fake"
+        }
+      },
+      "baseline": {
+        "changed_categories": ["gambling"],
+        "needs_refresh_when_running": true
+      }
+    },
+    {
+      "name": "changed_categories unknown level string maps to disabled and matches absent",
+      "meta": {
+        "op": "blocklist_changed_categories",
+        "old_enabled": true,
+        "new_enabled": true,
+        "old_levels": {
+          "ads_tracking": "unknown_level"
+        },
+        "new_levels": {}
+      },
+      "baseline": {
+        "changed_categories": [],
+        "needs_refresh_when_running": false
+      }
+    },
+    {
+      "name": "same_configuration identical with both lastUpdated null",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": true
+      }
+    },
+    {
+      "name": "same_configuration ignores lastUpdated null vs timestamp",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": 721692800.0,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": true
+      }
+    },
+    {
+      "name": "same_configuration ignores distinct lastUpdated timestamps",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": 700000000.0,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": 750000000.5,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": true
+      }
+    },
+    {
+      "name": "same_configuration differs when enabled differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [],
+        "rhs_enabled": false,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": []
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when dbBasePath differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists-a",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists-b",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": []
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when category level differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "pro",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when category order differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          },
+          {
+            "name": "Adult Content",
+            "identifier": "adult",
+            "level": "nsfw",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Adult Content",
+            "identifier": "adult",
+            "level": "nsfw",
+            "action": "null",
+            "enabled": true
+          },
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when category action differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "nxdomain",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when category enabled flag differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    },
+    {
+      "name": "same_configuration differs when category name differs",
+      "meta": {
+        "op": "blocklist_same_configuration_ignoring_last_updated",
+        "lhs_enabled": true,
+        "lhs_db_base_path": "/tmp/blocklists",
+        "lhs_last_updated_ref_secs": null,
+        "lhs_categories": [
+          {
+            "name": "Ads & Tracking Normal",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ],
+        "rhs_enabled": true,
+        "rhs_db_base_path": "/tmp/blocklists",
+        "rhs_last_updated_ref_secs": null,
+        "rhs_categories": [
+          {
+            "name": "Ads Renamed",
+            "identifier": "ads_tracking",
+            "level": "multi",
+            "action": "null",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "same_configuration": false
+      }
+    }
+  ]
+}

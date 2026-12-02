@@ -13,6 +13,7 @@ default = []
 test-hooks = ["dep:rustls"]
 
 [dependencies]
+macdns-agent = { path = "../macdns-agent" }
 macdns-captive = { path = "../macdns-captive" }
 macdns-config = { path = "../macdns-config" }
 macdns-license = { path = "../macdns-license" }

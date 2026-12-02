@@ -1,0 +1,874 @@
+{
+  "comment": [
+    "Swift: AgentLifecycleGenerationPolicy, LicenseStatusChangePolicy, ProxyReadinessLifecyclePolicy, IncompleteRollbackRecoveryPolicy, ConcurrentStopSequencer, and NetworkConfigurationChangeOrchestrator.",
+    "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "should_reconcile running=false accepting=false",
+      "meta": {
+        "op": "lifecycle_should_reconcile_running_resolver",
+        "resolver_running": false,
+        "accepting_callbacks": false
+      },
+      "baseline": {
+        "should_reconcile": false
+      }
+    },
+    {
+      "name": "should_reconcile running=false accepting=true",
+      "meta": {
+        "op": "lifecycle_should_reconcile_running_resolver",
+        "resolver_running": false,
+        "accepting_callbacks": true
+      },
+      "baseline": {
+        "should_reconcile": false
+      }
+    },
+    {
+      "name": "should_reconcile running=true accepting=false",
+      "meta": {
+        "op": "lifecycle_should_reconcile_running_resolver",
+        "resolver_running": true,
+        "accepting_callbacks": false
+      },
+      "baseline": {
+        "should_reconcile": true
+      }
+    },
+    {
+      "name": "should_reconcile running=true accepting=true",
+      "meta": {
+        "op": "lifecycle_should_reconcile_running_resolver",
+        "resolver_running": true,
+        "accepting_callbacks": true
+      },
+      "baseline": {
+        "should_reconcile": false
+      }
+    },
+    {
+      "name": "generations_match both zero",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 0,
+        "stop_generation": 0,
+        "expected_lifecycle_generation": 0,
+        "expected_stop_generation": 0
+      },
+      "baseline": {
+        "matches": true
+      }
+    },
+    {
+      "name": "generations_match non-zero equal",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 7,
+        "stop_generation": 3,
+        "expected_lifecycle_generation": 7,
+        "expected_stop_generation": 3
+      },
+      "baseline": {
+        "matches": true
+      }
+    },
+    {
+      "name": "generations_match lifecycle mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 8,
+        "stop_generation": 3,
+        "expected_lifecycle_generation": 7,
+        "expected_stop_generation": 3
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "generations_match stop mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 7,
+        "stop_generation": 4,
+        "expected_lifecycle_generation": 7,
+        "expected_stop_generation": 3
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "generations_match both mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 8,
+        "stop_generation": 4,
+        "expected_lifecycle_generation": 7,
+        "expected_stop_generation": 3
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "generations_match UInt64.max both equal",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 18446744073709551615,
+        "stop_generation": 18446744073709551615,
+        "expected_lifecycle_generation": 18446744073709551615,
+        "expected_stop_generation": 18446744073709551615
+      },
+      "baseline": {
+        "matches": true
+      }
+    },
+    {
+      "name": "generations_match UInt64.max vs UInt64.max-1 lifecycle mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 18446744073709551615,
+        "stop_generation": 18446744073709551615,
+        "expected_lifecycle_generation": 18446744073709551614,
+        "expected_stop_generation": 18446744073709551615
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "generations_match UInt64.max wrapped to zero lifecycle mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 0,
+        "stop_generation": 18446744073709551615,
+        "expected_lifecycle_generation": 18446744073709551615,
+        "expected_stop_generation": 18446744073709551615
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "generations_match UInt64.max wrapped to zero stop mismatch",
+      "meta": {
+        "op": "lifecycle_generations_match",
+        "lifecycle_generation": 18446744073709551615,
+        "stop_generation": 0,
+        "expected_lifecycle_generation": 18446744073709551615,
+        "expected_stop_generation": 18446744073709551615
+      },
+      "baseline": {
+        "matches": false
+      }
+    },
+    {
+      "name": "can_restore allowed when enabled no transition and generations match",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": true
+      }
+    },
+    {
+      "name": "can_restore allowed at UInt64.max boundary",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 18446744073709551615,
+        "current_stop_generation": 18446744073709551615,
+        "captured_lifecycle_generation": 18446744073709551615,
+        "captured_stop_generation": 18446744073709551615,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": true
+      }
+    },
+    {
+      "name": "can_restore denied when disabled after license check",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": false,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when transition in progress",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": true
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when disabled and transition in progress",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": false,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": true
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when lifecycle generation advanced",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 8,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when stop generation advanced",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 4,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 3,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when lifecycle generation wrapped from UInt64.max to zero",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 0,
+        "current_stop_generation": 3,
+        "captured_lifecycle_generation": 18446744073709551615,
+        "captured_stop_generation": 3,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "can_restore denied when stop generation wrapped from UInt64.max to zero",
+      "meta": {
+        "op": "lifecycle_can_restore_after_license_check",
+        "is_enabled_after_license_check": true,
+        "current_lifecycle_generation": 7,
+        "current_stop_generation": 0,
+        "captured_lifecycle_generation": 7,
+        "captured_stop_generation": 18446744073709551615,
+        "transition_in_progress": false
+      },
+      "baseline": {
+        "can_restore": false
+      }
+    },
+    {
+      "name": "license_status_change allowed=false restoring=false running=false",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": false,
+        "is_restoring_services": false,
+        "resolver_running": false
+      },
+      "baseline": {
+        "action": "stop_services"
+      }
+    },
+    {
+      "name": "license_status_change allowed=false restoring=false running=true",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": false,
+        "is_restoring_services": false,
+        "resolver_running": true
+      },
+      "baseline": {
+        "action": "stop_services"
+      }
+    },
+    {
+      "name": "license_status_change allowed=false restoring=true running=false",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": false,
+        "is_restoring_services": true,
+        "resolver_running": false
+      },
+      "baseline": {
+        "action": "stop_services"
+      }
+    },
+    {
+      "name": "license_status_change allowed=false restoring=true running=true",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": false,
+        "is_restoring_services": true,
+        "resolver_running": true
+      },
+      "baseline": {
+        "action": "stop_services"
+      }
+    },
+    {
+      "name": "license_status_change allowed=true restoring=false running=false",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": true,
+        "is_restoring_services": false,
+        "resolver_running": false
+      },
+      "baseline": {
+        "action": "restore_services"
+      }
+    },
+    {
+      "name": "license_status_change allowed=true restoring=false running=true",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": true,
+        "is_restoring_services": false,
+        "resolver_running": true
+      },
+      "baseline": {
+        "action": "none"
+      }
+    },
+    {
+      "name": "license_status_change allowed=true restoring=true running=false",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": true,
+        "is_restoring_services": true,
+        "resolver_running": false
+      },
+      "baseline": {
+        "action": "none"
+      }
+    },
+    {
+      "name": "license_status_change allowed=true restoring=true running=true",
+      "meta": {
+        "op": "license_status_change_action",
+        "allowed": true,
+        "is_restoring_services": true,
+        "resolver_running": true
+      },
+      "baseline": {
+        "action": "none"
+      }
+    },
+    {
+      "name": "proxy_readiness start keep_proxy_bypass=false",
+      "meta": {
+        "op": "proxy_readiness_actions",
+        "event": "start",
+        "keep_proxy_bypass": false
+      },
+      "baseline": {
+        "actions": [
+          "notify_proxy_enable",
+          "set_bypass_requested_false",
+          "wake_bypass_probe"
+        ]
+      }
+    },
+    {
+      "name": "proxy_readiness start keep_proxy_bypass=true",
+      "meta": {
+        "op": "proxy_readiness_actions",
+        "event": "start",
+        "keep_proxy_bypass": true
+      },
+      "baseline": {
+        "actions": [
+          "notify_proxy_enable",
+          "set_bypass_requested_true",
+          "wake_bypass_probe"
+        ]
+      }
+    },
+    {
+      "name": "proxy_readiness stop",
+      "meta": {
+        "op": "proxy_readiness_actions",
+        "event": "stop",
+        "keep_proxy_bypass": null
+      },
+      "baseline": {
+        "actions": [
+          "set_bypass_requested_true",
+          "wake_bypass_probe",
+          "notify_proxy_disable"
+        ]
+      }
+    },
+    {
+      "name": "proxy_readiness captive_portal_bypass",
+      "meta": {
+        "op": "proxy_readiness_actions",
+        "event": "captive_portal_bypass",
+        "keep_proxy_bypass": null
+      },
+      "baseline": {
+        "actions": [
+          "set_bypass_requested_true",
+          "wake_bypass_probe"
+        ]
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=true stop=true forced=true",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": true,
+        "stop_succeeds": true,
+        "forced_stop_succeeds": true
+      },
+      "baseline": {
+        "outcome": "restored",
+        "steps": []
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=true stop=false forced=false",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": true,
+        "stop_succeeds": false,
+        "forced_stop_succeeds": false
+      },
+      "baseline": {
+        "outcome": "restored",
+        "steps": []
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=false stop=true forced=true",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": false,
+        "stop_succeeds": true,
+        "forced_stop_succeeds": true
+      },
+      "baseline": {
+        "outcome": "stopped",
+        "steps": [
+          "stop_services"
+        ]
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=false stop=true forced=false",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": false,
+        "stop_succeeds": true,
+        "forced_stop_succeeds": false
+      },
+      "baseline": {
+        "outcome": "stopped",
+        "steps": [
+          "stop_services"
+        ]
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=false stop=false forced=true",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": false,
+        "stop_succeeds": false,
+        "forced_stop_succeeds": true
+      },
+      "baseline": {
+        "outcome": "forced_stop",
+        "steps": [
+          "stop_services",
+          "fail_closed_bypass",
+          "force_stop_services"
+        ]
+      }
+    },
+    {
+      "name": "incomplete_rollback fully_restored=false stop=false forced=false",
+      "meta": {
+        "op": "incomplete_rollback_recovery",
+        "fully_restored": false,
+        "stop_succeeds": false,
+        "forced_stop_succeeds": false
+      },
+      "baseline": {
+        "outcome": "bypassed",
+        "steps": [
+          "stop_services",
+          "fail_closed_bypass",
+          "force_stop_services"
+        ]
+      }
+    },
+    {
+      "name": "concurrent_stop immediate already stopped",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 0,
+        "wait_results": [],
+        "resolver_stopped_after": true
+      },
+      "baseline": {
+        "stopped": true,
+        "enqueue_calls": 1,
+        "wait_calls": 0
+      }
+    },
+    {
+      "name": "concurrent_stop immediate still running",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 0,
+        "wait_results": [],
+        "resolver_stopped_after": false
+      },
+      "baseline": {
+        "stopped": false,
+        "enqueue_calls": 1,
+        "wait_calls": 0
+      }
+    },
+    {
+      "name": "concurrent_stop single wait completes stopped",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 1,
+        "wait_results": [true],
+        "resolver_stopped_after": true
+      },
+      "baseline": {
+        "stopped": true,
+        "enqueue_calls": 2,
+        "wait_calls": 1
+      }
+    },
+    {
+      "name": "concurrent_stop single wait completes running",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 1,
+        "wait_results": [true],
+        "resolver_stopped_after": false
+      },
+      "baseline": {
+        "stopped": false,
+        "enqueue_calls": 2,
+        "wait_calls": 1
+      }
+    },
+    {
+      "name": "concurrent_stop multi wait three rounds stopped",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 3,
+        "wait_results": [true, true, true],
+        "resolver_stopped_after": true
+      },
+      "baseline": {
+        "stopped": true,
+        "enqueue_calls": 4,
+        "wait_calls": 3
+      }
+    },
+    {
+      "name": "concurrent_stop timeout on first wait resolver stopped",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 5,
+        "wait_results": [false],
+        "resolver_stopped_after": true
+      },
+      "baseline": {
+        "stopped": true,
+        "enqueue_calls": 1,
+        "wait_calls": 1
+      }
+    },
+    {
+      "name": "concurrent_stop timeout on first wait resolver running",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 5,
+        "wait_results": [false],
+        "resolver_stopped_after": false
+      },
+      "baseline": {
+        "stopped": false,
+        "enqueue_calls": 1,
+        "wait_calls": 1
+      }
+    },
+    {
+      "name": "concurrent_stop timeout on second wait resolver running",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 5,
+        "wait_results": [true, false],
+        "resolver_stopped_after": false
+      },
+      "baseline": {
+        "stopped": false,
+        "enqueue_calls": 2,
+        "wait_calls": 2
+      }
+    },
+    {
+      "name": "concurrent_stop timeout on second wait resolver stopped",
+      "meta": {
+        "op": "concurrent_stop_sequencer",
+        "in_flight_rounds": 5,
+        "wait_results": [true, false],
+        "resolver_stopped_after": true
+      },
+      "baseline": {
+        "stopped": true,
+        "enqueue_calls": 2,
+        "wait_calls": 2
+      }
+    },
+    {
+      "name": "network_config_change full run forwarding=true connected=true",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active",
+          "refresh_forwarding_targets",
+          "recheck_connectivity"
+        ],
+        "is_current_calls": 6
+      }
+    },
+    {
+      "name": "network_config_change full run forwarding=false connected=true",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, true],
+        "forwarding_active": false,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active",
+          "recheck_connectivity"
+        ],
+        "is_current_calls": 6
+      }
+    },
+    {
+      "name": "network_config_change full run forwarding=true connected=false",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, true],
+        "forwarding_active": true,
+        "is_connected": false
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active",
+          "refresh_forwarding_targets"
+        ],
+        "is_current_calls": 6
+      }
+    },
+    {
+      "name": "network_config_change full run forwarding=false connected=false",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, true],
+        "forwarding_active": false,
+        "is_connected": false
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active"
+        ],
+        "is_current_calls": 6
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 1 before invalidate",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [false, true, true, true, true, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [],
+        "is_current_calls": 1
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 2 after invalidate",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, false, true, true, true, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector"
+        ],
+        "is_current_calls": 2
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 3 after ephemeral routes",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, false, true, true, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes"
+        ],
+        "is_current_calls": 3
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 4 after rebuild",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, false, true, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure"
+        ],
+        "is_current_calls": 4
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 5 after network profile",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, false, true],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile"
+        ],
+        "is_current_calls": 5
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 6 after forwarding refresh",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, false],
+        "forwarding_active": true,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active",
+          "refresh_forwarding_targets"
+        ],
+        "is_current_calls": 6
+      }
+    },
+    {
+      "name": "network_config_change abort at checkpoint 6 without forwarding",
+      "meta": {
+        "op": "network_config_change_orchestrator",
+        "is_current_results": [true, true, true, true, true, false],
+        "forwarding_active": false,
+        "is_connected": true
+      },
+      "baseline": {
+        "steps": [
+          "invalidate_detector",
+          "publish_ephemeral_routes",
+          "rebuild_network_infrastructure",
+          "publish_network_profile",
+          "check_forwarding_active"
+        ],
+        "is_current_calls": 6
+      }
+    }
+  ]
+}

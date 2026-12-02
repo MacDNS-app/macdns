@@ -1,0 +1,488 @@
+{
+  "comment": [
+    "Swift: UpdateInfo (Foundation String.compare options: .numeric) and UpdateChecker (appcast parsing and retry schedule).",
+    "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "update_info_compare minor bump 2.7.2 to 2.8.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.7.2",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare numeric multi-digit 2.9.0 to 2.10.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.9.0",
+        "latest_version": "2.10.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare numeric multi-digit 1.9.9 to 1.10.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "1.9.9",
+        "latest_version": "1.10.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare shorter current 2.8 to 2.8.0",
+      "note": "Foundation .numeric orders longer string after its prefix.",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare longer current 2.8.0 to 2.8",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0",
+        "latest_version": "2.8"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare equal versions 2.8.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare downgrade patch 2.8.1 to 2.8.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.1",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare downgrade major 3.0.0 to 2.99.99",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "3.0.0",
+        "latest_version": "2.99.99"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare prerelease numeric 2.8.0-alpha.1 to 2.8.0-alpha.2",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0-alpha.1",
+        "latest_version": "2.8.0-alpha.2"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare prerelease multi-digit 2.8.0-alpha.2 to 2.8.0-alpha.10",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0-alpha.2",
+        "latest_version": "2.8.0-alpha.10"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare prerelease alpha to beta",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0-alpha",
+        "latest_version": "2.8.0-beta"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare prerelease beta to alpha",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0-beta",
+        "latest_version": "2.8.0-alpha"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare prerelease to final 2.8.0-beta.1 to 2.8.0",
+      "note": "Foundation .numeric is not SemVer: 2.8.0 is shorter than 2.8.0-beta.1 so orderedAscending.",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0-beta.1",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare final to prerelease 2.8.0 to 2.8.0-beta.1",
+      "note": "Foundation .numeric orders 2.8.0-beta.1 after its prefix 2.8.0.",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0",
+        "latest_version": "2.8.0-beta.1"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare empty current to 1.0.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "",
+        "latest_version": "1.0.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare 1.0.0 to empty latest",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "1.0.0",
+        "latest_version": ""
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare empty to empty",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "",
+        "latest_version": ""
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare zero fallback 0.0.0 to 0.0.1",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "0.0.0",
+        "latest_version": "0.0.1"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare integer build numbers 99 to 100",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "99",
+        "latest_version": "100"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare integer build numbers 100 to 99",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "100",
+        "latest_version": "99"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare leading zero numerically equal 2.08.0 to 2.8.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.08.0",
+        "latest_version": "2.8.0"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare leading zero numerically equal 2.8.0 to 2.08.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0",
+        "latest_version": "2.08.0"
+      },
+      "baseline": {
+        "is_update_available": false
+      }
+    },
+    {
+      "name": "update_info_compare four-part version 2.8.0.1 to 2.8.0.2",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "2.8.0.1",
+        "latest_version": "2.8.0.2"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare build metadata 1.0.0+build.2 to 1.0.0+build.10",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "1.0.0+build.2",
+        "latest_version": "1.0.0+build.10"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "update_info_compare v-prefixed v2.7.2 to v2.8.0",
+      "meta": {
+        "op": "update_info_compare",
+        "current_version": "v2.7.2",
+        "latest_version": "v2.8.0"
+      },
+      "baseline": {
+        "is_update_available": true
+      }
+    },
+    {
+      "name": "appcast_parse_version real appcast layout",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PD94bWwgdmVyc2lvbj0iMS4wIiBzdGFuZGFsb25lPSJ5ZXMiPz4KPHJzcyB4bWxuczpzcGFya2xlPSJodHRwOi8vd3d3LmFuZHltYXR1c2NoYWsub3JnL3htbC1uYW1lc3BhY2VzL3NwYXJrbGUiIHZlcnNpb249IjIuMCI+CiAgICA8Y2hhbm5lbD4KICAgICAgICA8dGl0bGU+TWFjRE5TPC90aXRsZT4KICAgICAgICA8aXRlbT4KICAgICAgICAgICAgPHRpdGxlPjIuNy4yPC90aXRsZT4KICAgICAgICAgICAgPHNwYXJrbGU6dmVyc2lvbj4yLjcuMjwvc3BhcmtsZTp2ZXJzaW9uPgogICAgICAgICAgICA8c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi43LjI8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPgogICAgICAgIDwvaXRlbT4KICAgIDwvY2hhbm5lbD4KPC9yc3M+"
+      },
+      "baseline": {
+        "version": "2.7.2"
+      }
+    },
+    {
+      "name": "appcast_parse_version prefers shortVersionString even when version appears first",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIwODA8L3NwYXJrbGU6dmVyc2lvbj48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi44LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjwvaXRlbT48L2NoYW5uZWw+PC9yc3M+"
+      },
+      "baseline": {
+        "version": "2.8.0"
+      }
+    },
+    {
+      "name": "appcast_parse_version prefers shortVersionString when short appears first",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi44LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjxzcGFya2xlOnZlcnNpb24+MjA4MDwvc3BhcmtsZTp2ZXJzaW9uPjwvaXRlbT48L2NoYW5uZWw+PC9yc3M+"
+      },
+      "baseline": {
+        "version": "2.8.0"
+      }
+    },
+    {
+      "name": "appcast_parse_version multiple items takes first shortVersionString",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIwOTA8L3NwYXJrbGU6dmVyc2lvbj48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi45LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjwvaXRlbT48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIwODA8L3NwYXJrbGU6dmVyc2lvbj48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi44LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjwvaXRlbT48L2NoYW5uZWw+PC9yc3M+"
+      },
+      "baseline": {
+        "version": "2.9.0"
+      }
+    },
+    {
+      "name": "appcast_parse_version first item version only second item shortVersionString prefers short",
+      "note": "Swift scans the entire document for shortVersionString before falling back to version.",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIwOTA8L3NwYXJrbGU6dmVyc2lvbj48L2l0ZW0+PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjIuOC4wPC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48L2l0ZW0+PC9jaGFubmVsPjwvcnNzPg=="
+      },
+      "baseline": {
+        "version": "2.8.0"
+      }
+    },
+    {
+      "name": "appcast_parse_version fallback to sparkle:version when shortVersionString absent",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIuOC4xPC9zcGFya2xlOnZlcnNpb24+PC9pdGVtPjwvY2hhbm5lbD48L3Jzcz4="
+      },
+      "baseline": {
+        "version": "2.8.1"
+      }
+    },
+    {
+      "name": "appcast_parse_version multiple items sparkle:version only takes first",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjIuOS4wPC9zcGFya2xlOnZlcnNpb24+PC9pdGVtPjxpdGVtPjxzcGFya2xlOnZlcnNpb24+Mi44LjA8L3NwYXJrbGU6dmVyc2lvbj48L2l0ZW0+PC9jaGFubmVsPjwvcnNzPg=="
+      },
+      "baseline": {
+        "version": "2.9.0"
+      }
+    },
+    {
+      "name": "appcast_parse_version empty shortVersionString falls back to version",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+PC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48c3BhcmtsZTp2ZXJzaW9uPjIuOC4yPC9zcGFya2xlOnZlcnNpb24+PC9pdGVtPjwvY2hhbm5lbD48L3Jzcz4="
+      },
+      "baseline": {
+        "version": "2.8.2"
+      }
+    },
+    {
+      "name": "appcast_parse_version empty shortVersionString without version returns null",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+PC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48L2l0ZW0+PC9jaGFubmVsPjwvcnNzPg=="
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version empty sparkle:version returns null",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48c3BhcmtsZTp2ZXJzaW9uPjwvc3BhcmtsZTp2ZXJzaW9uPjwvaXRlbT48L2NoYW5uZWw+PC9yc3M+"
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version preserves surrounding whitespace verbatim",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPiAyLjguMCA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjwvaXRlbT4="
+      },
+      "baseline": {
+        "version": " 2.8.0 "
+      }
+    },
+    {
+      "name": "appcast_parse_version missing sparkle tags returns null",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48Y2hhbm5lbD48aXRlbT48dGl0bGU+Mi44LjA8L3RpdGxlPjwvaXRlbT48L2NoYW5uZWw+PC9yc3M+"
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version empty document returns null",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": ""
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version malformed xml with intact tag still matches",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PHJzcz48dW5jbG9zZWQ+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjIuOC4zPC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48YnJva2Vu"
+      },
+      "baseline": {
+        "version": "2.8.3"
+      }
+    },
+    {
+      "name": "appcast_parse_version tag with attributes does not match",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nIHhtbDpsYW5nPSJlbiI+Mi44LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjwvaXRlbT4="
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version nested angle bracket inside tag does not match",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjIuODwwPC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48L2l0ZW0+"
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version invalid utf8 bytes returns null",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "//48c3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+Mi44LjA8L3NwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPg=="
+      },
+      "baseline": {
+        "version": null
+      }
+    },
+    {
+      "name": "appcast_parse_version utf8 bom prefix still matches",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "77u/PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjIuOC40PC9zcGFya2xlOnNob3J0VmVyc2lvblN0cmluZz48L2l0ZW0+"
+      },
+      "baseline": {
+        "version": "2.8.4"
+      }
+    },
+    {
+      "name": "appcast_parse_version multiline value inside tag matches verbatim",
+      "meta": {
+        "op": "appcast_parse_version",
+        "xml_b64": "PGl0ZW0+PHNwYXJrbGU6c2hvcnRWZXJzaW9uU3RyaW5nPjIuOC41Cjwvc3BhcmtsZTpzaG9ydFZlcnNpb25TdHJpbmc+PC9pdGVtPg=="
+      },
+      "baseline": {
+        "version": "2.8.5\n"
+      }
+    },
+    {
+      "name": "update_retry_schedule pinned delays and check interval",
+      "meta": {
+        "op": "update_retry_schedule"
+      },
+      "baseline": {
+        "initial_retry_delays_secs": [15, 60, 300],
+        "check_interval_secs": 7200
+      }
+    }
+  ]
+}

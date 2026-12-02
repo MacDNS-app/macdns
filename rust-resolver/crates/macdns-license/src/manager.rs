@@ -649,6 +649,35 @@ impl LicenseManager {
         self.perform_activation(key).await
     }
 
+    /// Encodes `info` as `Shared.LicenseInfo` JSON while preserving exact
+    /// stored `expiresAt` timestamps loaded from `license.json`.
+    pub fn encode_license_info_json(
+        &self,
+        info: &LicenseInfo,
+    ) -> Result<String, (&'static str, String)> {
+        let raw_ts = self.inner.lock_actor().loaded_raw_timestamps;
+        let bytes = encode_license_info_bytes(info, raw_ts)?;
+        String::from_utf8(bytes).map_err(|err| {
+            (
+                "invalid_argument",
+                format!("Encoded LicenseInfo is not UTF-8: {err}"),
+            )
+        })
+    }
+
+    /// Returns the current [`LicenseInfo`] snapshot encoded as timestamp-preserving JSON.
+    pub async fn get_license_info_json(&self) -> Result<String, (&'static str, String)> {
+        let info = self.get_license_info().await;
+        self.encode_license_info_json(&info)
+    }
+
+    /// Validates the license and returns the resulting [`LicenseInfo`] encoded
+    /// as timestamp-preserving JSON.
+    pub async fn validate_license_json(&self) -> Result<String, (&'static str, String)> {
+        let info = self.validate_license().await;
+        self.encode_license_info_json(&info)
+    }
+
     /// Returns the current [`LicenseInfo`] snapshot for XPC / App display.
     pub async fn get_license_info(&self) -> LicenseInfo {
         self.initialize().await;
@@ -3223,10 +3252,10 @@ fn encode_license_state_preserving_timestamps(
     serde_json::to_vec(&value).map_err(|err| format!("Failed to serialize LicenseState: {err}"))
 }
 
-fn encode_license_info_b64(
+fn encode_license_info_bytes(
     info: &LicenseInfo,
     raw_timestamps: LoadedRawTimestamps,
-) -> Result<String, (&'static str, String)> {
+) -> Result<Vec<u8>, (&'static str, String)> {
     let mut value = serde_json::to_value(info).map_err(|err| {
         (
             "invalid_argument",
@@ -3236,12 +3265,19 @@ fn encode_license_info_b64(
     if let Some(obj) = value.as_object_mut() {
         restore_exact_ref_field(obj, "expiresAt", info.expires_at, raw_timestamps.expires_at);
     }
-    let bytes = serde_json::to_vec(&value).map_err(|err| {
+    serde_json::to_vec(&value).map_err(|err| {
         (
             "invalid_argument",
             format!("Failed to serialize LicenseInfo: {err}"),
         )
-    })?;
+    })
+}
+
+fn encode_license_info_b64(
+    info: &LicenseInfo,
+    raw_timestamps: LoadedRawTimestamps,
+) -> Result<String, (&'static str, String)> {
+    let bytes = encode_license_info_bytes(info, raw_timestamps)?;
     Ok(base64::encode(&bytes))
 }
 

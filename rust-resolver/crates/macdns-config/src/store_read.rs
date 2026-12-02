@@ -77,6 +77,111 @@ fn status(status: &str, reason: &str) -> Value {
 /// Statuses: `loaded`, `incompatible_schema` (with `version`), `invalid`,
 /// `file_too_large`, `io_failure`. A missing file serves the defaults, as the
 /// Agent writes them on its next launch.
+/// Reads `state.json` under its lock and formats the exact `FullConfigReadResponse`
+/// wire JSON (`Shared.FullConfigReadResponse`) in a single pass without intermediate
+/// JSON serialization or re-parsing of the base64 documents.
+///
+/// Returns `(log_detail, wire_json)`, where `log_detail` is `Some((status, reason))`
+/// when the configuration could not be served.
+pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, String)>, String) {
+    let fail = |core_status: &'static str, reason: String, wire: &'static str| {
+        (Some((core_status, reason)), wire.to_owned())
+    };
+    const IO_FAILURE_WIRE: &str = r#"{"status":"ioFailure"}"#;
+    const INVALID_WIRE: &str = r#"{"status":"invalid"}"#;
+    const INCOMPATIBLE_WIRE: &str = r#"{"status":"incompatibleSchema"}"#;
+
+    let file = match read_locked(path, false) {
+        StateRead::Missing => None,
+        StateRead::Valid(document) => Some(document),
+        StateRead::Invalid(reason) => return fail("invalid", reason, INVALID_WIRE),
+        StateRead::TooLarge(bytes) => {
+            return fail("file_too_large", too_large_reason(bytes), IO_FAILURE_WIRE)
+        }
+        StateRead::Io(reason) => return fail("io_failure", reason, IO_FAILURE_WIRE),
+    };
+    let normalized = match &file {
+        None => normalization::defaults(),
+        Some(document) => {
+            match store_revision::schema_compatibility(document) {
+                SchemaCompatibility::Incompatible { version } => {
+                    return fail(
+                        "incompatible_schema",
+                        format!("schema version {version}"),
+                        INCOMPATIBLE_WIRE,
+                    )
+                }
+                SchemaCompatibility::Malformed => {
+                    return fail(
+                        "invalid",
+                        "unreadable schemaVersion".to_owned(),
+                        INVALID_WIRE,
+                    )
+                }
+                SchemaCompatibility::Current => {}
+            }
+            match normalization::normalize_full_config(document, None) {
+                Ok(normalized) => normalized,
+                Err(rejection) => return fail("invalid", rejection.0, INVALID_WIRE),
+            }
+        }
+    };
+    let revision = store_revision::revision(&normalized);
+    let mut canonical = normalized;
+    canonical.remove(BLOCKLIST_KEY);
+    if let Some(written) = file
+        .as_ref()
+        .and_then(|document| document.get(REVISION_KEY))
+    {
+        canonical.set(REVISION_KEY, written.clone());
+    }
+    let (ui, _) = ui_document(&canonical, Some(revision));
+    if container_depth(&ui) > MAX_JSON_DEPTH {
+        return fail(
+            "invalid",
+            format!(
+                "the configuration nests deeper than the {MAX_JSON_DEPTH} containers XPC carries"
+            ),
+            INVALID_WIRE,
+        );
+    }
+    let Some(canonical_text) =
+        json_codec::to_lexeme_json_text(&RawJsonValue::Object(canonical), MAX_DOC_BYTES, true)
+    else {
+        return fail(
+            "file_too_large",
+            format!("state.json holds a document longer than {MAX_DOC_BYTES} bytes"),
+            IO_FAILURE_WIRE,
+        );
+    };
+    let canonical_b64 = crate::base64::encode(canonical_text.as_bytes());
+    drop(canonical_text);
+
+    let Some(ui_text) =
+        json_codec::to_lexeme_json_text(&RawJsonValue::Object(ui), MAX_DOC_BYTES, false)
+    else {
+        return fail(
+            "file_too_large",
+            format!("state.json holds a document longer than {MAX_DOC_BYTES} bytes"),
+            IO_FAILURE_WIRE,
+        );
+    };
+    let ui_b64 = crate::base64::encode(ui_text.as_bytes());
+    drop(ui_text);
+
+    let rev_str = revision.to_string();
+    // Standard base64 contains only ASCII `[A-Za-z0-9+/=]`, requiring no JSON escaping.
+    let mut wire = String::with_capacity(96 + canonical_b64.len() + ui_b64.len() + rev_str.len());
+    wire.push_str(r#"{"canonicalDocumentBase64":""#);
+    wire.push_str(&canonical_b64);
+    wire.push_str(r#"","configJSON":""#);
+    wire.push_str(&ui_b64);
+    wire.push_str(r#"","extractedRevision":"#);
+    wire.push_str(&rev_str);
+    wire.push_str(r#","status":"loaded"}"#);
+    (None, wire)
+}
+
 fn run_build_full_config_read_response(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["state_path"])?;
     let path = state_path(request.meta)?;
@@ -250,6 +355,14 @@ pub(crate) struct Omitted {
 /// `blocklist` is the exception: it stays even beyond `f64`, so Foundation
 /// refuses the document. Left out, it would read as missing, and the Agent's
 /// blocklist bootstrap would write the default profile over it.
+/// Projects a `state.json` object into the Foundation-safe representation
+/// decoded by Swift's `StateDocumentDecoder` (omitting U+FEFF-prefixed keys,
+/// dropping top-level non-blocklist keys containing numbers beyond `f64`, and
+/// rewriting finite numbers Foundation refuses as their shortest `f64` text).
+pub fn foundation_project(document: &JsonObject) -> JsonObject {
+    foundation_view(document).0
+}
+
 pub(crate) fn foundation_view(document: &JsonObject) -> (JsonObject, Omitted) {
     let mut omitted = Omitted {
         beyond_f64: Vec::new(),

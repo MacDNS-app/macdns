@@ -71,7 +71,7 @@ protocol BlocklistSettingsStore: AnyObject {
 /// The core's `blocklist_*` ops read and write it and keep every other value
 /// as it was. The Rust scheduler reads the same fragment, and only Rust
 /// stamps `last_updated` when a refresh completes.
-final class StateFileBlocklistSettingsStore: BlocklistSettingsStore {
+final class StateFileBlocklistSettingsStore: BlocklistSettingsStore, Sendable {
     static let shared = StateFileBlocklistSettingsStore()
 
     private let stateFile: URL
@@ -79,6 +79,7 @@ final class StateFileBlocklistSettingsStore: BlocklistSettingsStore {
     /// `bootstrapSettings()` and removed. Never read or written otherwise.
     private let projectionFile: URL
     private let blocklistsDir: String
+    fileprivate let handleBox: AgentHandleBox
 
     init(
         stateFile: URL = PathResolver.stateFile,
@@ -88,6 +89,15 @@ final class StateFileBlocklistSettingsStore: BlocklistSettingsStore {
         self.stateFile = stateFile
         self.projectionFile = projectionFile
         self.blocklistsDir = blocklistsDir
+        let statePath = stateFile.path
+        let projectionPath = projectionFile.path
+        self.handleBox = AgentHandleBox {
+            try? JSONSerialization.data(withJSONObject: [
+                "state_file": statePath,
+                "projection_file": projectionPath,
+                "blocklists_dir": blocklistsDir,
+            ])
+        }
     }
 
     var stateFilePath: String { stateFile.path }
@@ -99,15 +109,17 @@ final class StateFileBlocklistSettingsStore: BlocklistSettingsStore {
     /// The persisted settings, or the default profile when `state.json`
     /// holds none this build can use, the profile the resolver then runs.
     func settings() -> BlocklistSettings {
-        switch StateFileStore.readBlocklist(stateFile: stateFile) {
-        case .success(.valid(let fragment)):
-            return decoded(fragment) ?? defaultSettings
-        case .success(.malformed):
-            AgentLogger.shared.warning("Persisted blocklist settings are malformed; reporting the default profile")
-            return defaultSettings
-        case .success(.missing), .success(.unusable), .failure:
+        let handle = handleBox.ensureHandle()
+        guard handle != 0 else { return defaultSettings }
+        let cmd = Data(#"{"op":"blocklist_get_settings"}"#.utf8)
+        guard case .success(.ok(let data)) = AgentBindings.command(handle: handle, cmd: cmd),
+            JSONSerialization.isValidJSONObject(data),
+            let encoded = try? JSONSerialization.data(withJSONObject: data),
+            let decoded = try? JSONCoding.decoder.decode(BlocklistSettings.self, from: encoded)
+        else {
             return defaultSettings
         }
+        return decoded
     }
 
     func mutate(
@@ -141,31 +153,10 @@ final class StateFileBlocklistSettingsStore: BlocklistSettingsStore {
     /// `blocklist_settings.json` only over a malformed fragment, and removes
     /// that file once `state.json` holds usable settings.
     func bootstrapSettings() {
-        let answer = StateFileStore.bootstrapBlocklist(
-            stateFile: stateFile,
-            legacyFile: projectionFile,
-            timestamp: Date().timeIntervalSinceReferenceDate
-        )
-        guard case .success(let bootstrap) = answer else { return }
-        switch bootstrap.status {
-        case "written":
-            AgentLogger.shared.info(
-                "Reconciled blocklist settings into state.json from \(bootstrap.source ?? "an unknown source")"
-            )
-        case "unchanged":
-            break
-        case "refused_incompatible":
-            AgentLogger.shared.debug(
-                "Keeping blocklist settings: state.json schema is not one this build writes"
-            )
-        default:
-            AgentLogger.shared.error(
-                "Blocklist settings not bootstrapped (\(bootstrap.status)): \(bootstrap.reason ?? "no reason given")"
-            )
-        }
-        if bootstrap.legacyRemoved {
-            AgentLogger.shared.info("Removed blocklist_settings.json: its settings live in state.json")
-        }
+        let handle = handleBox.ensureHandle()
+        guard handle != 0 else { return }
+        let cmd = Data(#"{"op":"blocklist_bootstrap"}"#.utf8)
+        _ = AgentBindings.command(handle: handle, cmd: cmd)
     }
 
     private func decoded(_ fragment: [String: Any]) -> BlocklistSettings? {
@@ -264,6 +255,13 @@ final class BlocklistManager: @unchecked Sendable {
         createBlocklistsDirectory()
     }
 
+    private var productionStateStore: StateFileBlocklistSettingsStore? {
+        guard (resolver as? ResolverModule) === ResolverModule.shared else {
+            return nil
+        }
+        return store as? StateFileBlocklistSettingsStore
+    }
+
     // MARK: - Directory Management
 
     private func createBlocklistsDirectory() {
@@ -313,6 +311,50 @@ final class BlocklistManager: @unchecked Sendable {
                 "Blocklist settings update rejected: resolver session is draining or changing"
             )
             completion(false)
+            return
+        }
+
+        // Production path: every mutation persists synchronously through the
+        // root-bound Rust handle before waiting on `networkReadyGate.run`, so a
+        // later edit (e.g., Disable) always supersedes an earlier Enable queued
+        // behind the gate. Only the download refresh is gated.
+        if let stateStore = productionStateStore {
+            guard let doc = try? JSONCoding.encoder.encode(newSettings) else {
+                completion(false)
+                return
+            }
+            switch stageBoundBlocklistSettings(
+                stateStore: stateStore,
+                doc: doc,
+                reloadAfterUpdate: reloadAfterUpdate,
+                expectedSession: sessionGeneration
+            ) {
+            case .completed:
+                completion(true)
+            case .rejected:
+                completion(false)
+            case .needsRefresh(
+                let previousSettings,
+                let admittedSession,
+                let isFirstEnable
+            ):
+                Task {
+                    await self.networkReadyGate.run {
+                        DispatchQueue.global(qos: .background).async {
+                            completion(
+                                self.forceBlocklistUpdateWithRefresh(
+                                    stateStore: stateStore,
+                                    newSettings: newSettings,
+                                    previousSettings: previousSettings,
+                                    reloadAfterUpdate: reloadAfterUpdate,
+                                    expectedSession: admittedSession,
+                                    isFirstEnable: isFirstEnable
+                                )
+                            )
+                        }
+                    }
+                }
+            }
             return
         }
         let oldSettings: BlocklistSettings
@@ -422,20 +464,18 @@ final class BlocklistManager: @unchecked Sendable {
                     }
                 }
             } else {
-                var changedCategories: [BlocklistCategory] = []
-
-                for category in BlocklistCategory.allCases {
-                    let oldLevel = oldSettings.level(for: category)
-                    let newLevel = newSettings.level(for: category)
-
-                    if oldLevel != newLevel {
-                        changedCategories.append(category)
-                    }
+                guard let changed = Self.changedCategories(from: oldSettings, to: newSettings) else {
+                    AgentLogger.shared.error(
+                        "Blocklist category diff failed: agent core unavailable; rolling back"
+                    )
+                    _ = rollback(from: newSettings, to: oldSettings, expectedSession: sessionGeneration)
+                    completion(false)
+                    return
                 }
 
-                if !changedCategories.isEmpty {
+                if !changed.isEmpty {
                     // completeSettingsUpdate does the single reload afterwards.
-                    AgentLogger.shared.info("Updating \(changedCategories.count) changed categories, fetching new DBs")
+                    AgentLogger.shared.info("Updating \(changed.count) changed categories, fetching new DBs")
                     refreshDatabases(expectedSession: sessionGeneration) { result in
                         if result.isSessionRetired {
                             AgentLogger.shared.info(
@@ -484,27 +524,48 @@ final class BlocklistManager: @unchecked Sendable {
         }
     }
 
-    /// The session a mutation is admitted against, read at request entry and
-    /// before any wait on `state.json.lock`: the serving generation, or `0`
-    /// while stopped. `nil` while draining, initializing or changing. Reading
-    /// it after the lock wait would let an edit admitted against one session
-    /// commit in the session `saveFullConfig` restarted while it held the lock.
-    ///
-    /// State and generation are separate reads, so a stop between them can
-    /// pair `serving` with the `0` of a draining session, which Rust admits
-    /// again once teardown ends. Reading both twice and accepting only a
-    /// consistent, unchanged pair rejects that straddle.
+    /// Reads `(lifecycleState, currentSessionGeneration)` twice and delegates
+    /// session admission to Rust `blocklist_admitted_session` (fail-closed).
     private func admittedSession() -> UInt64? {
-        let state = resolver.lifecycleState()
-        let generation = resolver.currentSessionGeneration()
-        guard resolver.lifecycleState() == state,
-            resolver.currentSessionGeneration() == generation
-        else { return nil }
-        switch state {
-        case .serving where generation > 0: return generation
-        case .stopped where generation == 0: return 0
-        default: return nil
+        let state1 = resolver.lifecycleState()
+        let gen1 = resolver.currentSessionGeneration()
+        let state2 = resolver.lifecycleState()
+        let gen2 = resolver.currentSessionGeneration()
+        let req = AdmittedSessionRequest(
+            state1: state1.wireName,
+            gen1: gen1,
+            state2: state2.wireName,
+            gen2: gen2
+        )
+        guard let result = AgentBindings.evalEncodable(req),
+            let raw = result["admitted_session"] as? NSNumber,
+            CFGetTypeID(raw) != CFBooleanGetTypeID()
+        else {
+            return nil
         }
+        return raw.uint64Value
+    }
+
+    private static func changedCategories(
+        from oldSettings: BlocklistSettings,
+        to newSettings: BlocklistSettings
+    ) -> [String]? {
+        let result = AgentBindings.evalObject([
+            "op": "blocklist_changed_categories",
+            "old_enabled": oldSettings.enabled,
+            "new_enabled": newSettings.enabled,
+            "old_levels": levelMap(for: oldSettings),
+            "new_levels": levelMap(for: newSettings),
+        ])
+        return result?["changed_categories"] as? [String]
+    }
+
+    private static func levelMap(for settings: BlocklistSettings) -> [String: String] {
+        var map: [String: String] = [:]
+        for category in settings.categories where map[category.identifier] == nil {
+            map[category.identifier] = category.level
+        }
+        return map
     }
 
     private func completeSettingsUpdate(
@@ -544,6 +605,25 @@ final class BlocklistManager: @unchecked Sendable {
         to previousSettings: BlocklistSettings,
         expectedSession: UInt64? = nil
     ) -> Bool {
+        if let stateStore = productionStateStore {
+            let handle = stateStore.handleBox.ensureHandle()
+            guard handle != 0 else { return false }
+            let cmdReq = BlocklistRollbackCommand(expectedSession: expectedSession)
+            let docPayload = BlocklistRollbackPayload(
+                expectedCurrent: expectedCurrentSettings,
+                previous: previousSettings
+            )
+            guard let cmd = try? JSONEncoder().encode(cmdReq),
+                let doc = try? JSONCoding.encoder.encode(docPayload),
+                case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd, doc: doc),
+                let dict = raw as? [String: Any],
+                let rolledBack = dict["rolled_back"] as? Bool
+            else {
+                return false
+            }
+            return rolledBack
+        }
+
         guard let sessionGeneration = expectedSession ?? admittedSession() else {
             AgentLogger.shared.info("Blocklist rollback skipped: resolver session is draining or changing")
             return false
@@ -625,18 +705,259 @@ final class BlocklistManager: @unchecked Sendable {
 
     func forceUpdate(completion: @escaping (Bool) -> Void) {
         let expectedSession = resolver.currentSessionGeneration()
+        if let stateStore = productionStateStore {
+            guard stateStore.settings().enabled else {
+                completion(false)
+                return
+            }
+            Task {
+                await self.networkReadyGate.run {
+                    DispatchQueue.global(qos: .background).async {
+                        completion(
+                            self.forceBlocklistRefresh(
+                                stateStore: stateStore,
+                                expectedSession: expectedSession
+                            )
+                        )
+                    }
+                }
+            }
+            return
+        }
         refreshDatabases(expectedSession: expectedSession) { result in
             completion(result.refreshed)
+        }
+    }
+
+    private enum StagedBoundBlocklistResult {
+        case completed
+        case needsRefresh(
+            previousSettings: BlocklistSettings,
+            sessionGeneration: UInt64,
+            isFirstEnable: Bool
+        )
+        case rejected
+    }
+
+    private func stageBoundBlocklistSettings(
+        stateStore: StateFileBlocklistSettingsStore,
+        doc: Data,
+        reloadAfterUpdate: Bool,
+        expectedSession: UInt64
+    ) -> StagedBoundBlocklistResult {
+        let handle = stateStore.handleBox.ensureHandle()
+        guard handle != 0,
+            let cmd = try? JSONSerialization.data(withJSONObject: [
+                "op": "blocklist_stage_settings",
+                "reload_after_update": reloadAfterUpdate,
+                "expected_session": NSNumber(value: expectedSession),
+            ]),
+            case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd, doc: doc),
+            let dict = raw as? [String: Any],
+            let status = dict["status"] as? String
+        else {
+            return .rejected
+        }
+        switch status {
+        case "completed":
+            return .completed
+        case "needs_refresh":
+            guard
+                let prevRaw = dict["previous_settings"],
+                JSONSerialization.isValidJSONObject(prevRaw),
+                let prevData = try? JSONSerialization.data(withJSONObject: prevRaw),
+                let previousSettings = try? JSONCoding.decoder.decode(BlocklistSettings.self, from: prevData),
+                let sessionNumber = dict["session_generation"] as? NSNumber,
+                let isFirstEnable = dict["is_first_enable"] as? Bool
+            else {
+                return .rejected
+            }
+            return .needsRefresh(
+                previousSettings: previousSettings,
+                sessionGeneration: sessionNumber.uint64Value,
+                isFirstEnable: isFirstEnable
+            )
+        default:
+            return .rejected
+        }
+    }
+
+    private func forceBlocklistUpdateWithRefresh(
+        stateStore: StateFileBlocklistSettingsStore,
+        newSettings: BlocklistSettings,
+        previousSettings: BlocklistSettings,
+        reloadAfterUpdate: Bool,
+        expectedSession: UInt64,
+        isFirstEnable: Bool
+    ) -> Bool {
+        let handle = stateStore.handleBox.ensureHandle()
+        guard handle != 0,
+            let cmd = try? JSONSerialization.data(withJSONObject: [
+                "op": "blocklist_finish_settings_refresh",
+                "reload_after_update": reloadAfterUpdate,
+                "expected_session": NSNumber(value: expectedSession),
+                "is_first_enable": isFirstEnable,
+            ]),
+            let doc = try? JSONCoding.encoder.encode(
+                BlocklistFinishRefreshDoc(
+                    newSettings: newSettings,
+                    previousSettings: previousSettings
+                )
+            ),
+            case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd, doc: doc),
+            let dict = raw as? [String: Any],
+            let updated = dict["updated"] as? Bool
+        else {
+            return false
+        }
+        return updated
+    }
+
+    private func forceBlocklistRefresh(
+        stateStore: StateFileBlocklistSettingsStore,
+        expectedSession: UInt64
+    ) -> Bool {
+        let handle = stateStore.handleBox.ensureHandle()
+        guard handle != 0,
+            let cmd = try? JSONSerialization.data(withJSONObject: [
+                "op": "blocklist_force_update",
+                "expected_session": NSNumber(value: expectedSession),
+            ]),
+            case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd),
+            let dict = raw as? [String: Any],
+            let refreshed = dict["refreshed"] as? Bool
+        else {
+            return false
+        }
+        return refreshed
+    }
+}
+
+private struct AdmittedSessionRequest: Encodable {
+    let op = "blocklist_admitted_session"
+    let state1: String
+    let gen1: UInt64
+    let state2: String
+    let gen2: UInt64
+}
+
+private struct BlocklistRollbackCommand: Encodable {
+    let op = "blocklist_rollback"
+    let expectedSession: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case op
+        case expectedSession = "expected_session"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(op, forKey: .op)
+        try container.encode(expectedSession, forKey: .expectedSession)
+    }
+}
+
+private struct BlocklistRollbackPayload: Encodable {
+    let expectedCurrent: BlocklistSettings
+    let previous: BlocklistSettings
+
+    enum CodingKeys: String, CodingKey {
+        case expectedCurrent = "expected_current"
+        case previous
+    }
+}
+
+private struct SameConfigurationCategory: Encodable {
+    let name: String
+    let identifier: String
+    let level: String
+    let action: String
+    let enabled: Bool
+
+    init(_ config: CategoryConfig) {
+        self.name = config.name
+        self.identifier = config.identifier
+        self.level = config.level
+        self.action = config.action
+        self.enabled = config.enabled
+    }
+}
+
+private struct SameConfigurationRequest: Encodable {
+    let op = "blocklist_same_configuration_ignoring_last_updated"
+    let lhsEnabled: Bool
+    let lhsDbBasePath: String
+    let lhsLastUpdatedRefSecs: Double?
+    let lhsCategories: [SameConfigurationCategory]
+    let rhsEnabled: Bool
+    let rhsDbBasePath: String
+    let rhsLastUpdatedRefSecs: Double?
+    let rhsCategories: [SameConfigurationCategory]
+
+    enum CodingKeys: String, CodingKey {
+        case op
+        case lhsEnabled = "lhs_enabled"
+        case lhsDbBasePath = "lhs_db_base_path"
+        case lhsLastUpdatedRefSecs = "lhs_last_updated_ref_secs"
+        case lhsCategories = "lhs_categories"
+        case rhsEnabled = "rhs_enabled"
+        case rhsDbBasePath = "rhs_db_base_path"
+        case rhsLastUpdatedRefSecs = "rhs_last_updated_ref_secs"
+        case rhsCategories = "rhs_categories"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(op, forKey: .op)
+        try container.encode(lhsEnabled, forKey: .lhsEnabled)
+        try container.encode(lhsDbBasePath, forKey: .lhsDbBasePath)
+        try container.encode(lhsLastUpdatedRefSecs, forKey: .lhsLastUpdatedRefSecs)
+        try container.encode(lhsCategories, forKey: .lhsCategories)
+        try container.encode(rhsEnabled, forKey: .rhsEnabled)
+        try container.encode(rhsDbBasePath, forKey: .rhsDbBasePath)
+        try container.encode(rhsLastUpdatedRefSecs, forKey: .rhsLastUpdatedRefSecs)
+        try container.encode(rhsCategories, forKey: .rhsCategories)
+    }
+}
+
+private struct BlocklistFinishRefreshDoc: Encodable {
+    let newSettings: BlocklistSettings
+    let previousSettings: BlocklistSettings
+
+    enum CodingKeys: String, CodingKey {
+        case newSettings = "new_settings"
+        case previousSettings = "previous_settings"
+    }
+}
+
+extension ResolverLifecycleState {
+    fileprivate var wireName: String {
+        switch self {
+        case .stopped: return "stopped"
+        case .serving: return "serving"
+        case .draining: return "draining"
+        case .unknown: return "unknown"
         }
     }
 }
 
 extension BlocklistSettings {
     fileprivate func hasSameConfiguration(as other: BlocklistSettings) -> Bool {
-        var lhs = self
-        var rhs = other
-        lhs.lastUpdated = nil
-        rhs.lastUpdated = nil
-        return lhs == rhs
+        let req = SameConfigurationRequest(
+            lhsEnabled: enabled,
+            lhsDbBasePath: dbBasePath,
+            lhsLastUpdatedRefSecs: lastUpdated?.timeIntervalSinceReferenceDate,
+            lhsCategories: categories.map(SameConfigurationCategory.init),
+            rhsEnabled: other.enabled,
+            rhsDbBasePath: other.dbBasePath,
+            rhsLastUpdatedRefSecs: other.lastUpdated?.timeIntervalSinceReferenceDate,
+            rhsCategories: other.categories.map(SameConfigurationCategory.init)
+        )
+        guard let result = AgentBindings.evalEncodable(req),
+            let same = result["same_configuration"] as? Bool
+        else {
+            return false
+        }
+        return same
     }
 }

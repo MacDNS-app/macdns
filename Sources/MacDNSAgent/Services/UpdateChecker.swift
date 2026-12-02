@@ -7,6 +7,9 @@ import Shared
 // MARK: - Update Checker
 
 /// Checks appcast.xml and signals the App when an update is available.
+///
+/// HTTP fetching, appcast XML parsing, and numeric version comparison are
+/// executed in Rust (`macdns_agent::update_checker`) through `AgentBindings`.
 actor UpdateChecker {
 
     // MARK: - Singleton
@@ -25,71 +28,69 @@ actor UpdateChecker {
 
     static let checkInterval: TimeInterval = 2 * 3600
 
-    private enum Config {
-        static let requestTimeout: TimeInterval = 30
-    }
-
     // MARK: - Properties
 
-    private var cachedUpdateInfo: UpdateInfo?
+    private let currentVersionProvider: @Sendable () -> String
+    private let handleBox: AgentHandleBox
 
     nonisolated(unsafe) var onUpdateAvailable: (() -> Void)?
 
     // MARK: - Initialization
 
-    private init() {}
+    init(
+        feedURL: String = UpdateChecker.appcastFeedURL,
+        currentVersionProvider: @escaping @Sendable () -> String = {
+            Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        }
+    ) {
+        self.currentVersionProvider = currentVersionProvider
+        self.handleBox = AgentHandleBox {
+            try? JSONSerialization.data(withJSONObject: [
+                "feed_url": feedURL,
+                "current_version": currentVersionProvider(),
+            ])
+        }
+    }
 
     // MARK: - Public Methods
 
     /// Wakes the App through `onUpdateAvailable` when an update is available.
     /// - Returns: nil when the check failed.
     func checkForUpdates() async -> UpdateInfo? {
-        guard let url = URL(string: UpdateChecker.appcastFeedURL) else {
-            AgentLogger.shared.error("Invalid appcast URL")
+        let handle = handleBox.ensureHandle()
+        guard handle != 0 else {
+            AgentLogger.shared.error("Failed to check for updates: agent core unavailable")
+            return nil
+        }
+        let currentVersion = currentVersionProvider()
+        guard
+            let cmd = try? JSONSerialization.data(withJSONObject: [
+                "op": "update_check_once",
+                "current_version": currentVersion,
+            ])
+        else {
             return nil
         }
 
-        do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = Config.requestTimeout
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-
-            let (data, response) = try await URLSession.shared.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse,
-                httpResponse.statusCode == 200
-            else {
-                AgentLogger.shared.error("Failed to fetch appcast: invalid response")
-                return nil
+        let result: Result<AgentEnvelope, ConfigBindingsError> = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: AgentBindings.command(handle: handle, cmd: cmd))
             }
+        }
 
-            guard let latestVersion = parseAppcastVersion(from: data) else {
-                AgentLogger.shared.error("Failed to parse appcast version")
-                return nil
-            }
-
-            let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
-
-            let info = UpdateInfo(
-                currentVersion: currentVersion,
-                latestVersion: latestVersion
-            )
-
-            cachedUpdateInfo = info
-
-            if info.isUpdateAvailable {
-                AgentLogger.shared.info("Update available: \(currentVersion) -> \(latestVersion)")
-
-                await MainActor.run {
-                    onUpdateAvailable?()
-                }
-            }
-
-            return info
-        } catch {
-            AgentLogger.shared.error("Failed to check for updates: \(error)")
+        guard case .success(.ok(let data)) = result,
+            let info = AgentBindings.decodeUpdateInfo(from: data)
+        else {
             return nil
         }
+
+        if info.isUpdateAvailable {
+            await MainActor.run {
+                onUpdateAvailable?()
+            }
+        }
+
+        return info
     }
 
     /// Runs for the Agent lifetime, independent of license and resolver state.
@@ -149,33 +150,30 @@ actor UpdateChecker {
     }
 
     func getCachedUpdateInfo() -> UpdateInfo? {
-        cachedUpdateInfo
+        let handle = handleBox.currentHandle
+        guard handle != 0 else { return nil }
+        let cmd = Data(#"{"op":"update_get_cached"}"#.utf8)
+        guard case .success(.ok(let data)) = AgentBindings.command(handle: handle, cmd: cmd) else {
+            return nil
+        }
+        return AgentBindings.decodeUpdateInfo(from: data)
     }
 
-    // MARK: - Private Methods
+    // MARK: - Appcast Parsing
 
-    /// Prefers `shortVersionString` (the display version) over `version` (the
-    /// build number).
-    private func parseAppcastVersion(from data: Data) -> String? {
-        guard let xmlString = String(data: data, encoding: .utf8) else { return nil }
-
-        let shortVersionPattern = #"<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>"#
-        if let regex = try? NSRegularExpression(pattern: shortVersionPattern),
-            let match = regex.firstMatch(in: xmlString, range: NSRange(xmlString.startIndex..., in: xmlString)),
-            let versionRange = Range(match.range(at: 1), in: xmlString)
-        {
-            return String(xmlString[versionRange])
+    /// Delegates to Rust `appcast_parse_version`, which matches
+    /// `<sparkle:shortVersionString>([^<]+)</sparkle:shortVersionString>`
+    /// (the display version) before `<sparkle:version>([^<]+)</sparkle:version>`
+    /// (the build number).
+    static func parseAppcastVersion(from data: Data) -> String? {
+        guard
+            let result = AgentBindings.evalObject([
+                "op": "appcast_parse_version",
+                "xml_b64": data.base64EncodedString(),
+            ])
+        else {
+            return nil
         }
-
-        let versionPattern = #"<sparkle:version>([^<]+)</sparkle:version>"#
-        if let regex = try? NSRegularExpression(pattern: versionPattern),
-            let match = regex.firstMatch(in: xmlString, range: NSRange(xmlString.startIndex..., in: xmlString)),
-            let versionRange = Range(match.range(at: 1), in: xmlString)
-        {
-            return String(xmlString[versionRange])
-        }
-
-        return nil
+        return result["version"] as? String
     }
-
 }

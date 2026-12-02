@@ -6,32 +6,40 @@ import XCTest
 
 /// The unified log does not persist `.info`, so a network transition logged at
 /// that level is gone by the time anyone runs `log show`. These lines are the
-/// only record of which DNS path the agent chose, so they must use `.notice`.
+/// only record of which DNS path the agent chose, so they must emit at `.notice`
+/// (`emit_notice` -> level 5 -> `AgentLogger.shared.notice`).
 final class NetworkTransitionLogPersistenceTests: XCTestCase {
-    func testDetectorOutcomeTransitionsPersist() throws {
-        let detector = try source("Sources/MacDNSAgent/Services/CaptivePortalDetector.swift")
+    private static let captiveOrchPath = "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
+    private static let agentFFIPath = "rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
 
-        for message in [
-            "Captive connectivity transition http=",
-            "Captive portal detected, polling every",
-        ] {
-            XCTAssertEqual(try level(of: message, in: detector), "notice", message)
-        }
+    func testDetectorOutcomeTransitionsPersist() throws {
+        let captiveOrch = try source(Self.captiveOrchPath)
+        let agentFFI = try source(Self.agentFFIPath)
+
+        XCTAssertTrue(captiveOrch.contains("\"Captive connectivity transition http="))
+        XCTAssertTrue(captiveOrch.contains("\"Captive portal detected, polling every"))
+
+        XCTAssertTrue(agentFFI.contains("format_detector_transition_notice("))
+        XCTAssertTrue(agentFFI.contains("format_detector_polling_notice("))
+        XCTAssertTrue(agentFFI.contains("crate::log_hooks::emit_notice(\"macdns_captive\", &notice)"))
+        XCTAssertTrue(
+            agentFFI.contains("crate::log_hooks::emit_notice(\"macdns_captive\", &poll_notice)")
+        )
     }
 
     func testDetectorTransitionRecordsNetworkDNSEvidence() throws {
-        let detector = try source("Sources/MacDNSAgent/Services/CaptivePortalDetector.swift")
+        let captiveOrch = try source(Self.captiveOrchPath)
         let line = try XCTUnwrap(
-            detector.components(separatedBy: "\n").first {
+            captiveOrch.components(separatedBy: "\n").first {
                 $0.contains("Captive connectivity transition http=")
             }
         )
 
-        XCTAssertTrue(line.contains("network-dns=\\(networkDNS.rawValue)"))
+        XCTAssertTrue(line.contains("network-dns={network_dns}"))
     }
 
     func testAgentForwardingAndBypassTransitionsPersist() throws {
-        let agent = try source("Sources/MacDNSAgent/MacDNSAgent.swift")
+        let captiveOrch = try source(Self.captiveOrchPath)
 
         for message in [
             "Network status changed: connected=",
@@ -44,26 +52,27 @@ final class NetworkTransitionLogPersistenceTests: XCTestCase {
             "Captive-portal bypass approval dropped",
             "Captive-portal full bypass approved by the user",
         ] {
-            XCTAssertEqual(try level(of: message, in: agent), "notice", message)
+            XCTAssertTrue(
+                isEmittedAsNotice(message, in: captiveOrch),
+                "expected emit_notice for transition message: \(message)"
+            )
         }
     }
 
-    /// The `AgentLogger` method that emits `message`, read from the closest
-    /// call before the literal.
-    private func level(of message: String, in contents: String) throws -> String {
-        let literal = try XCTUnwrap(
-            contents.range(of: "\"\(message)"),
-            "missing log message: \(message)"
-        )
-        let call = try XCTUnwrap(
-            contents.range(
-                of: "AgentLogger.shared.",
-                options: .backwards,
-                range: contents.startIndex..<literal.lowerBound
-            )
-        )
-        let remainder = contents[call.upperBound..<literal.lowerBound]
-        return String(remainder.prefix { $0.isLetter })
+    /// Confirms the closest logging call before `message` is `emit_notice(`.
+    private func isEmittedAsNotice(_ message: String, in contents: String) -> Bool {
+        guard let literal = contents.range(of: "\"\(message)") else {
+            return false
+        }
+        let searchStart =
+            contents.index(literal.lowerBound, offsetBy: -240, limitedBy: contents.startIndex)
+            ?? contents.startIndex
+        let prefix = contents[searchStart..<literal.lowerBound]
+        guard let call = prefix.range(of: "emit_notice(", options: .backwards) else {
+            return false
+        }
+        let between = prefix[call.upperBound...]
+        return !between.contains(";")
     }
 
     private var repositoryRoot: URL {

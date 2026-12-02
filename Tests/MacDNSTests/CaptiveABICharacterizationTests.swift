@@ -113,17 +113,31 @@ final class CaptiveABICharacterizationTests: XCTestCase {
                 )
 
             case "approval_activation_applies_immediately":
-                let status = try parsePortalStatus(XCTUnwrap(vector.meta.detectorStatus, vector.name))
+                let status = try XCTUnwrap(vector.meta.detectorStatus, vector.name)
                 let fullBypass = try XCTUnwrap(vector.meta.fullBypassActive, vector.name)
-                let actual = CaptiveApprovalActivationPolicy.appliesImmediately(
-                    detectorStatus: status,
-                    fullBypassActive: fullBypass
-                )
+                let data = try CaptiveOp.run([
+                    "op": "approval_activation_applies_immediately",
+                    "detector_status": status,
+                    "full_bypass_active": fullBypass,
+                ]).get()
+                let actual = try CaptiveOp.boolean(
+                    data,
+                    "applies_immediately",
+                    op: "approval_activation_applies_immediately"
+                ).get()
                 XCTAssertEqual(actual, vector.baseline.appliesImmediately, vector.name)
 
             case "approval_activation_needs_constrained_forwarding":
-                let status = try parsePortalStatus(XCTUnwrap(vector.meta.detectorStatus, vector.name))
-                let actual = CaptiveApprovalActivationPolicy.needsConstrainedForwarding(status)
+                let status = try XCTUnwrap(vector.meta.detectorStatus, vector.name)
+                let data = try CaptiveOp.run([
+                    "op": "approval_activation_needs_constrained_forwarding",
+                    "detector_status": status,
+                ]).get()
+                let actual = try CaptiveOp.boolean(
+                    data,
+                    "needs_constrained_forwarding",
+                    op: "approval_activation_needs_constrained_forwarding"
+                ).get()
                 XCTAssertEqual(actual, vector.baseline.needsConstrainedForwarding, vector.name)
 
             default:
@@ -132,117 +146,7 @@ final class CaptiveABICharacterizationTests: XCTestCase {
         }
     }
 
-    // MARK: - captive-forwarding-transition.json
-
-    func testCaptiveForwardingTransitionFixture() throws {
-        let fixture = try Self.loadFixture(
-            "captive-forwarding-transition.json",
-            as: ForwardingTransitionFixtureFile.self
-        )
-        XCTAssertEqual(fixture.baselineSource, "swift")
-        XCTAssertFalse(fixture.vectors.isEmpty)
-
-        for vector in fixture.vectors {
-            switch vector.meta.op {
-            case "compatibility_transition_action":
-                let action = CompatibilityTransitionPolicy.action(
-                    forwardingEnabled: try XCTUnwrap(vector.meta.forwardingEnabled, vector.name),
-                    fullBypassActive: try XCTUnwrap(vector.meta.fullBypassActive, vector.name),
-                    portalCleared: try XCTUnwrap(vector.meta.portalCleared, vector.name)
-                )
-                XCTAssertEqual(
-                    encodeCompatibilityTransitionAction(action),
-                    vector.baseline.action,
-                    vector.name
-                )
-
-            case "forwarding_next_intent":
-                let intent = ForwardingTransitionPolicy.nextIntent(
-                    currentStopGeneration: try XCTUnwrap(vector.meta.currentStopGeneration, vector.name),
-                    currentTransitionGeneration: try XCTUnwrap(vector.meta.currentTransitionGeneration, vector.name),
-                    currentLifecycleGeneration: try XCTUnwrap(vector.meta.currentLifecycleGeneration, vector.name),
-                    callbackLifecycleGeneration: try XCTUnwrap(vector.meta.callbackLifecycleGeneration, vector.name),
-                    acceptingCallbacks: try XCTUnwrap(vector.meta.acceptingCallbacks, vector.name),
-                    isStopping: try XCTUnwrap(vector.meta.isStopping, vector.name),
-                    resolverRunning: try XCTUnwrap(vector.meta.resolverRunning, vector.name),
-                    captiveBypassEnabled: try XCTUnwrap(vector.meta.captiveBypassEnabled, vector.name)
-                )
-                XCTAssertEqual(intent != nil, vector.baseline.accepted, vector.name)
-                XCTAssertEqual(intent?.stopGeneration, vector.baseline.stopGeneration, vector.name)
-                XCTAssertEqual(intent?.transitionGeneration, vector.baseline.transitionGeneration, vector.name)
-
-            case "forwarding_is_current_intent":
-                let intent = ForwardingTransitionIntent(
-                    stopGeneration: try XCTUnwrap(vector.meta.intentStopGeneration, vector.name),
-                    transitionGeneration: try XCTUnwrap(vector.meta.intentTransitionGeneration, vector.name)
-                )
-                let actual = ForwardingTransitionPolicy.isCurrentIntent(
-                    intent,
-                    currentStopGeneration: try XCTUnwrap(vector.meta.currentStopGeneration, vector.name),
-                    currentTransitionGeneration: try XCTUnwrap(vector.meta.currentTransitionGeneration, vector.name),
-                    isStopping: try XCTUnwrap(vector.meta.isStopping, vector.name),
-                    resolverRunning: try XCTUnwrap(vector.meta.resolverRunning, vector.name),
-                    captiveBypassEnabled: try XCTUnwrap(vector.meta.captiveBypassEnabled, vector.name)
-                )
-                XCTAssertEqual(actual, vector.baseline.isCurrent, vector.name)
-
-            case "forwarding_may_publish":
-                let captured = ForwardingTransitionSnapshot(
-                    stopGeneration: try XCTUnwrap(vector.meta.capturedStopGeneration, vector.name),
-                    transitionGeneration: try XCTUnwrap(vector.meta.capturedTransitionGeneration, vector.name),
-                    resolverRunning: try XCTUnwrap(vector.meta.capturedResolverRunning, vector.name),
-                    forwardingEnabled: try XCTUnwrap(vector.meta.capturedForwardingEnabled, vector.name)
-                )
-                let current = ForwardingTransitionSnapshot(
-                    stopGeneration: try XCTUnwrap(vector.meta.currentStopGeneration, vector.name),
-                    transitionGeneration: try XCTUnwrap(vector.meta.currentTransitionGeneration, vector.name),
-                    resolverRunning: try XCTUnwrap(vector.meta.currentResolverRunning, vector.name),
-                    forwardingEnabled: try XCTUnwrap(vector.meta.currentForwardingEnabled, vector.name)
-                )
-                let actual = ForwardingTransitionPolicy.mayPublish(
-                    captured: captured,
-                    current: current
-                )
-                XCTAssertEqual(actual, vector.baseline.mayPublish, vector.name)
-
-            case "forwarding_generation_after_fail_safe":
-                let actual = ForwardingTransitionPolicy.generationAfterFailSafeStateChange(
-                    expectedGeneration: try XCTUnwrap(vector.meta.expectedGeneration, vector.name),
-                    currentGeneration: try XCTUnwrap(vector.meta.currentGeneration, vector.name)
-                )
-                XCTAssertEqual(actual, vector.baseline.nextGeneration, vector.name)
-
-            case "forwarding_fail_safe_authorization":
-                let actual = ForwardingFailSafeAuthorizationPolicy.action(
-                    isStopping: try XCTUnwrap(vector.meta.isStopping, vector.name),
-                    stopGenerationMatches: try XCTUnwrap(vector.meta.stopGenerationMatches, vector.name),
-                    transitionGenerationMatches: try XCTUnwrap(vector.meta.transitionGenerationMatches, vector.name),
-                    bypassAlreadyActive: try XCTUnwrap(vector.meta.bypassAlreadyActive, vector.name),
-                    fullBypassAuthorized: try XCTUnwrap(vector.meta.fullBypassAuthorized, vector.name)
-                )
-                XCTAssertEqual(
-                    encodeFailSafeAuthAction(actual),
-                    vector.baseline.action,
-                    vector.name
-                )
-
-            default:
-                XCTFail("Unknown forwarding transition op \(vector.meta.op) in \(vector.name)")
-            }
-        }
-    }
-
     // MARK: - Helpers
-
-    private func parsePortalStatus(_ raw: String) throws -> CaptivePortalStatus {
-        switch raw {
-        case "unknown": return .unknown
-        case "normal": return .normal
-        case "captive": return .captive
-        case "dns_intercepted": return .dnsIntercepted
-        default: throw FixtureDecodeError("unknown detector_status: \(raw)")
-        }
-    }
 
     private func encodeCompatibilityMode(_ mode: CaptivePortalCompatibilityMode) -> String {
         switch mode {
@@ -261,25 +165,6 @@ final class CaptiveABICharacterizationTests: XCTestCase {
         }
     }
 
-    private func encodeCompatibilityTransitionAction(_ action: CompatibilityTransitionAction) -> String {
-        switch action {
-        case .keepScopedForwarding: return "keep_scoped_forwarding"
-        case .keepApprovedBypass: return "keep_approved_bypass"
-        case .restoreScopedForwardingFromBypass: return "restore_scoped_forwarding_from_bypass"
-        case .establishScopedForwarding: return "establish_scoped_forwarding"
-        }
-    }
-
-    private func encodeFailSafeAuthAction(
-        _ action: ForwardingFailSafeAuthorizationPolicy.Action
-    ) -> String {
-        switch action {
-        case .discard: return "discard"
-        case .claimFullBypass: return "claim_full_bypass"
-        case .keepProtectionClosed: return "keep_protection_closed"
-        }
-    }
-
     private func makeApproval(
         networkIdentity: String?,
         expiresAtEpochSecs: Double?
@@ -293,11 +178,6 @@ final class CaptiveABICharacterizationTests: XCTestCase {
 }
 
 // MARK: - Fixture Models
-
-private struct FixtureDecodeError: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
-}
 
 private struct DecisionPolicyFixtureFile: Decodable {
     let baselineSource: String
@@ -358,99 +238,5 @@ private struct DecisionPolicyBaseline: Decodable, Equatable {
         case continuation
         case appliesImmediately = "applies_immediately"
         case needsConstrainedForwarding = "needs_constrained_forwarding"
-    }
-}
-
-private struct ForwardingTransitionFixtureFile: Decodable {
-    let baselineSource: String
-    let vectors: [ForwardingTransitionVector]
-
-    enum CodingKeys: String, CodingKey {
-        case baselineSource = "baseline_source"
-        case vectors
-    }
-}
-
-private struct ForwardingTransitionVector: Decodable {
-    let name: String
-    let meta: ForwardingTransitionMeta
-    let baseline: ForwardingTransitionBaseline
-}
-
-private struct ForwardingTransitionMeta: Decodable {
-    let op: String
-    let forwardingEnabled: Bool?
-    let fullBypassActive: Bool?
-    let portalCleared: Bool?
-    let currentStopGeneration: UInt64?
-    let currentTransitionGeneration: UInt64?
-    let currentLifecycleGeneration: UInt64?
-    let callbackLifecycleGeneration: UInt64?
-    let acceptingCallbacks: Bool?
-    let isStopping: Bool?
-    let resolverRunning: Bool?
-    let captiveBypassEnabled: Bool?
-    let intentStopGeneration: UInt64?
-    let intentTransitionGeneration: UInt64?
-    let capturedStopGeneration: UInt64?
-    let capturedTransitionGeneration: UInt64?
-    let capturedResolverRunning: Bool?
-    let capturedForwardingEnabled: Bool?
-    let currentResolverRunning: Bool?
-    let currentForwardingEnabled: Bool?
-    let expectedGeneration: UInt64?
-    let currentGeneration: UInt64?
-    let stopGenerationMatches: Bool?
-    let transitionGenerationMatches: Bool?
-    let bypassAlreadyActive: Bool?
-    let fullBypassAuthorized: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case op
-        case forwardingEnabled = "forwarding_enabled"
-        case fullBypassActive = "full_bypass_active"
-        case portalCleared = "portal_cleared"
-        case currentStopGeneration = "current_stop_generation"
-        case currentTransitionGeneration = "current_transition_generation"
-        case currentLifecycleGeneration = "current_lifecycle_generation"
-        case callbackLifecycleGeneration = "callback_lifecycle_generation"
-        case acceptingCallbacks = "accepting_callbacks"
-        case isStopping = "is_stopping"
-        case resolverRunning = "resolver_running"
-        case captiveBypassEnabled = "captive_bypass_enabled"
-        case intentStopGeneration = "intent_stop_generation"
-        case intentTransitionGeneration = "intent_transition_generation"
-        case capturedStopGeneration = "captured_stop_generation"
-        case capturedTransitionGeneration = "captured_transition_generation"
-        case capturedResolverRunning = "captured_resolver_running"
-        case capturedForwardingEnabled = "captured_forwarding_enabled"
-        case currentResolverRunning = "current_resolver_running"
-        case currentForwardingEnabled = "current_forwarding_enabled"
-        case expectedGeneration = "expected_generation"
-        case currentGeneration = "current_generation"
-        case stopGenerationMatches = "stop_generation_matches"
-        case transitionGenerationMatches = "transition_generation_matches"
-        case bypassAlreadyActive = "bypass_already_active"
-        case fullBypassAuthorized = "full_bypass_authorized"
-    }
-}
-
-private struct ForwardingTransitionBaseline: Decodable, Equatable {
-    let action: String?
-    let accepted: Bool?
-    let stopGeneration: UInt64?
-    let transitionGeneration: UInt64?
-    let isCurrent: Bool?
-    let mayPublish: Bool?
-    let nextGeneration: UInt64?
-
-    enum CodingKeys: String, CodingKey {
-        case action
-        case accepted
-        case stopGeneration = "stop_generation"
-        case transitionGeneration = "transition_generation"
-        case isCurrent = "is_current"
-        case mayPublish = "may_publish"
-        case nextGeneration = "next_generation"
     }
 }

@@ -6,6 +6,7 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("macdns-resolver requires panic=unwind: every extern \"C\" export relies on catch_unwind to return a sentinel");
 
+mod agent_ffi;
 pub mod blocklist;
 pub mod blocklist_scheduler;
 pub mod cache;
@@ -51,6 +52,10 @@ pub mod stats;
 pub(crate) mod test_dns_server;
 pub mod zones;
 
+pub use agent_ffi::{
+    dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_eval_json,
+    dns_agent_free_json, dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
+};
 pub use captive_ffi::{
     dns_captive_current_probe_generation, dns_captive_eval_json, dns_captive_force_recheck,
     dns_captive_free_json, dns_captive_get_status, dns_captive_invalidate_network,
@@ -712,6 +717,10 @@ fn catch_ffi_panic(name: &'static str, operation: impl FnOnce() -> c_int) -> c_i
     })
 }
 
+pub(crate) fn dns_init_in_process(port: u16) -> bool {
+    dns_init_guarded(port) == 1
+}
+
 #[no_mangle]
 pub extern "C" fn dns_init(port: c_ushort) -> c_int {
     catch_ffi_panic("dns_init", || dns_init_guarded(port))
@@ -1190,6 +1199,10 @@ fn spawn_generation_finalizer(
     });
 }
 
+pub(crate) fn dns_shutdown_with_timeout_in_process(skip_snapshot: bool, timeout_ms: u64) -> bool {
+    dns_shutdown_with_timeout_inner(skip_snapshot, timeout_ms) == 1
+}
+
 #[no_mangle]
 pub extern "C" fn dns_shutdown(skip_snapshot: c_int) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
@@ -1486,53 +1499,59 @@ pub extern "C" fn dns_lifecycle_state() -> c_int {
     })
 }
 
+pub(crate) fn dns_wait_until_stopped_in_process(timeout_ms: u64) -> bool {
+    wait_until_stopped_inner(timeout_ms) == 1
+}
+
+fn wait_until_stopped_inner(timeout_ms: u64) -> c_int {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    loop {
+        match *st {
+            LifecycleState::Stopped => return 1,
+            LifecycleState::Draining { .. } => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return 0;
+                }
+                let (guard, wait_res) = LIFECYCLE_STATE_CONDVAR
+                    .wait_timeout(st, remaining)
+                    .unwrap_or_else(|p| p.into_inner());
+                st = guard;
+                #[cfg(test)]
+                {
+                    st = maybe_pause_after_drain_wake(st);
+                }
+                if matches!(*st, LifecycleState::Draining { .. }) && wait_res.timed_out() {
+                    return 0;
+                }
+            }
+            LifecycleState::Initializing { .. } | LifecycleState::Serving { .. } => return 0,
+        }
+    }
+}
+
 /// Waits up to `timeout_ms` for an active teardown to reach `Stopped (0)`.
 /// Returns `1` when Stopped, `0` on timeout (still Draining or active), `-1` on panic.
 /// A finalizer logs its last line before it publishes `Stopped`, so its lines
 /// have reached the host when this returns `1`.
 #[no_mangle]
 pub extern "C" fn dns_wait_until_stopped(timeout_ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-        let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            match *st {
-                LifecycleState::Stopped => return 1,
-                LifecycleState::Draining { .. } => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return 0;
-                    }
-                    let (guard, wait_res) = LIFECYCLE_STATE_CONDVAR
-                        .wait_timeout(st, remaining)
-                        .unwrap_or_else(|p| p.into_inner());
-                    st = guard;
-                    #[cfg(test)]
-                    {
-                        st = maybe_pause_after_drain_wake(st);
-                    }
-                    if matches!(*st, LifecycleState::Draining { .. }) && wait_res.timed_out() {
-                        return 0;
-                    }
-                }
-                LifecycleState::Initializing { .. } | LifecycleState::Serving { .. } => return 0,
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
+    catch_unwind(AssertUnwindSafe(|| wait_until_stopped_inner(timeout_ms))).unwrap_or_else(|_| {
         log::error!("dns_wait_until_stopped: panic");
         -1
     })
+}
+
+pub(crate) fn current_session_generation_in_process() -> u64 {
+    ACTIVE_SESSION_GENERATION.load(Ordering::Acquire)
 }
 
 /// Returns the active session generation (`> 0` while `Serving`, `0` when
 /// Stopped/Initializing/Draining or on panic).
 #[no_mangle]
 pub extern "C" fn dns_current_session_generation() -> u64 {
-    catch_unwind(AssertUnwindSafe(|| {
-        ACTIVE_SESSION_GENERATION.load(Ordering::Acquire)
-    }))
-    .unwrap_or_else(|_| {
+    catch_unwind(AssertUnwindSafe(current_session_generation_in_process)).unwrap_or_else(|_| {
         log::error!("dns_current_session_generation: panic");
         0
     })
@@ -1618,20 +1637,17 @@ fn delete_cache_dump_locked(reason: &str) -> Option<ShutdownLine> {
     ))
 }
 
+pub(crate) fn is_ready_in_process() -> bool {
+    let serving = matches!(
+        *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
+        LifecycleState::Serving { .. }
+    );
+    serving && runtime::is_running() && get_state().is_some()
+}
+
 #[no_mangle]
 pub extern "C" fn dns_is_ready() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let serving = matches!(
-            *LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner()),
-            LifecycleState::Serving { .. }
-        );
-        if serving && runtime::is_running() && get_state().is_some() {
-            1
-        } else {
-            0
-        }
-    }))
-    .unwrap_or_else(|_| {
+    catch_unwind(AssertUnwindSafe(|| i32::from(is_ready_in_process()))).unwrap_or_else(|_| {
         log::error!("dns_is_ready: panic");
         0
     })
@@ -1664,6 +1680,10 @@ pub unsafe extern "C" fn dns_stats_snapshot(out: *mut stats::StatsSnapshot) -> c
         log::error!("dns_stats_snapshot: panic");
         0
     })
+}
+
+pub(crate) fn dns_set_proxy_bypass_requested_in_process(requested: bool) {
+    set_proxy_bypass_requested(requested);
 }
 
 #[no_mangle]
@@ -1795,6 +1815,53 @@ fn apply_resolver_options_checked(next: crate::config::ResolverOptions) -> bool 
         remove_cache_dump_for_session(session_generation, "dnssec toggled");
     }
     true
+}
+
+fn parse_agent_resolver_options(
+    opts: &macdns_agent::traits::ResolverOptions,
+) -> Option<crate::config::ResolverOptions> {
+    let parsed_ids: Option<Vec<_>> = opts
+        .doh_providers
+        .iter()
+        .map(|raw| crate::config::DoHProviderId::parse_raw(raw.trim()))
+        .collect();
+    let parsed_ids = parsed_ids?;
+    if parsed_ids.is_empty() {
+        return None;
+    }
+    let provider_ids = crate::config::canonicalize_provider_ids(&parsed_ids);
+    let dispatch_mode = match opts.doh_dispatch_mode.as_str() {
+        "parallel" => crate::config::DispatchMode::Parallel,
+        "staggeredParallel" => crate::config::DispatchMode::StaggeredParallel,
+        "sequentialTimeout" => crate::config::DispatchMode::SequentialTimeout,
+        _ => return None,
+    };
+    Some(crate::config::ResolverOptions {
+        dnssec: opts.dnssec,
+        log_queries: opts.log_queries,
+        log_replies: opts.log_replies,
+        prefetch: opts.prefetch,
+        serve_expired: opts.serve_expired,
+        doh_providers: provider_ids,
+        dispatch_mode,
+        answer_refinement: opts.dns_answer_refinement_enabled,
+    })
+}
+
+pub(crate) fn dns_can_apply_resolver_options_in_process(
+    opts: &macdns_agent::traits::ResolverOptions,
+) -> bool {
+    parse_agent_resolver_options(opts).is_some()
+}
+
+pub(crate) fn dns_set_resolver_options_in_process(
+    opts: &macdns_agent::traits::ResolverOptions,
+) -> bool {
+    let Some(parsed) = parse_agent_resolver_options(opts) else {
+        log::error!("resolver options rejected: invalid provider list or dispatch mode");
+        return false;
+    };
+    apply_resolver_options_checked(parsed)
 }
 
 /// Sets resolver options sourced from UI-owned `state.json` toggles. Must be
@@ -2163,6 +2230,34 @@ unsafe fn write_caller_buffer(buf: *mut c_char, len: usize, message: &str) {
     }
 }
 
+pub(crate) fn dns_apply_policy_snapshot_in_process(snapshot: &[u8]) -> Result<(), String> {
+    let live = capture_live_session_for_mutation();
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_POLICY_BEFORE_DECODE_HOOK);
+
+    let raw = std::str::from_utf8(snapshot).map_err(|_| "invalid input".to_owned())?;
+    let dto: crate::policy::PolicySnapshotDto =
+        serde_json::from_str(raw).map_err(|e| format!("invalid json: {e}"))?;
+    let scope_for_build = live.as_ref().map(|(_, _, scope)| Arc::clone(scope));
+    // The build error already identifies the offending entry, and it leads
+    // the message so a truncated buffer still names it.
+    let candidate = crate::policy::build_snapshot_with_scope(&dto, scope_for_build)?;
+    let Some((captured_gen, captured_state, captured_scope)) = live else {
+        return Err("resolver not initialized".to_owned());
+    };
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_POLICY_BEFORE_PUBLISH_HOOK);
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(captured_gen)
+        || !captured_scope.is_accepting()
+        || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+    {
+        return Err("resolver session retired".to_owned());
+    }
+    captured_state.policy.store(std::sync::Arc::new(candidate));
+    Ok(())
+}
+
 /// # Safety
 /// `json` must satisfy the `dns_apply_policy_snapshot` contract. `error_buf`
 /// must be either NULL or point to `error_len` writable bytes. On rejection it
@@ -2189,38 +2284,13 @@ pub unsafe extern "C" fn dns_apply_policy_snapshot(
             0
         };
 
-        let live = capture_live_session_for_mutation();
-        #[cfg(test)]
-        trigger_pause_hook(&TEST_POLICY_BEFORE_DECODE_HOOK);
-
         let Some(raw) = (unsafe { cstr_to_string(json) }) else {
             return report("invalid input".into());
         };
-        let dto: crate::policy::PolicySnapshotDto = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => return report(format!("invalid json: {e}")),
-        };
-        let scope_for_build = live.as_ref().map(|(_, _, scope)| Arc::clone(scope));
-        // The build error already identifies the offending entry, and it leads
-        // the message so a truncated buffer still names it.
-        let candidate = match crate::policy::build_snapshot_with_scope(&dto, scope_for_build) {
-            Ok(v) => v,
-            Err(e) => return report(e),
-        };
-        let Some((captured_gen, captured_state, captured_scope)) = live else {
-            return report("resolver not initialized".into());
-        };
-        #[cfg(test)]
-        trigger_pause_hook(&TEST_POLICY_BEFORE_PUBLISH_HOOK);
-        let _lifecycle = lifecycle_lock();
-        if !is_serving_session(captured_gen)
-            || !captured_scope.is_accepting()
-            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
-        {
-            return report("resolver session retired".into());
+        match dns_apply_policy_snapshot_in_process(raw.as_bytes()) {
+            Ok(()) => 1,
+            Err(message) => report(message),
         }
-        captured_state.policy.store(std::sync::Arc::new(candidate));
-        1
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_apply_policy_snapshot: panic");
@@ -2232,12 +2302,45 @@ pub unsafe extern "C" fn dns_apply_policy_snapshot(
 /// `json` must be a valid, NUL-terminated UTF-8 C string holding a JSON array
 /// of `{"domain":..,"forwardIP":..}` records for the call duration.
 ///
+pub(crate) fn dns_apply_ephemeral_routes_in_process(
+    records: &[crate::policy::EphemeralRouteRecord],
+) -> bool {
+    let Some((captured_gen, captured_state, captured_scope)) = capture_live_session_for_mutation()
+    else {
+        log::error!("dns_apply_ephemeral_routes: resolver not initialized");
+        return false;
+    };
+    let candidate = crate::policy::build_ephemeral_routes_with_scope(
+        records,
+        Some(Arc::clone(&captured_scope)),
+    );
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(captured_gen)
+        || !captured_scope.is_accepting()
+        || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+    {
+        log::warn!(
+            "dns_apply_ephemeral_routes: discarding candidate built for retired session {}",
+            captured_gen
+        );
+        return false;
+    }
+    captured_state
+        .ephemeral_zones
+        .store(std::sync::Arc::new(std::sync::Arc::new(candidate)));
+    true
+}
+
 /// Replaces the routes discovered from the attached network's DHCP search
 /// domains as one table. An empty array clears them. These routes are
 /// runtime-derived and never persisted to `state.json`. Records outside the
 /// private-use suffixes are dropped by the resolver, so a hostile search-domain
 /// list cannot capture a public namespace. Returns 1 on success, 0 on invalid
 /// input, missing runtime state, or panic.
+///
+/// # Safety
+/// `json` must be NULL or a valid, NUL-terminated UTF-8 C string for the call
+/// duration.
 #[no_mangle]
 pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
@@ -2288,6 +2391,59 @@ pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_in
     })
 }
 
+pub(crate) fn dns_apply_network_snapshot_in_process(raw: Option<&str>) -> bool {
+    let Some((captured_gen, captured_state, captured_scope)) = capture_live_session_for_mutation()
+    else {
+        log::error!("dns_apply_network_snapshot: resolver not initialized");
+        return false;
+    };
+    // A refused snapshot still means the host moved on, so the previous
+    // network's prefix must not survive it.
+    let parsed = match raw {
+        Some(raw) => crate::network_profile::NetworkSnapshot::from_json(raw),
+        None => Err("invalid input".to_string()),
+    };
+    let snapshot = match parsed {
+        Ok(snapshot) => snapshot,
+        Err(e) => {
+            let _lifecycle = lifecycle_lock();
+            if is_serving_session(captured_gen)
+                && captured_scope.is_accepting()
+                && get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+            {
+                captured_state.network.invalidate();
+            }
+            log::error!(
+                "dns_apply_network_snapshot: {}; NAT64 synthesis off until the next valid snapshot",
+                e
+            );
+            return false;
+        }
+    };
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(captured_gen)
+        || !captured_scope.is_accepting()
+        || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+    {
+        log::warn!(
+            "dns_apply_network_snapshot: discarding snapshot for retired session {}",
+            captured_gen
+        );
+        return false;
+    }
+    match crate::network_profile::apply_snapshot_on_scope(
+        &captured_state.network,
+        snapshot,
+        &captured_scope,
+    ) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("dns_apply_network_snapshot: discovery not started: {}", e);
+            false
+        }
+    }
+}
+
 /// # Safety
 /// `json` must be a valid, NUL-terminated UTF-8 C string valid for the call
 /// duration, holding the attached network's facts:
@@ -2304,56 +2460,8 @@ pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_in
 #[no_mangle]
 pub unsafe extern "C" fn dns_apply_network_snapshot(json: *const c_char) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some((captured_gen, captured_state, captured_scope)) = capture_live_session_for_mutation()
-        else {
-            log::error!("dns_apply_network_snapshot: resolver not initialized");
-            return 0;
-        };
-        // A refused snapshot still means the host moved on, so the previous
-        // network's prefix must not survive it.
-        let parsed = match unsafe { cstr_to_string(json) } {
-            Some(raw) => crate::network_profile::NetworkSnapshot::from_json(&raw),
-            None => Err("invalid input".to_string()),
-        };
-        let snapshot = match parsed {
-            Ok(snapshot) => snapshot,
-            Err(e) => {
-                let _lifecycle = lifecycle_lock();
-                if is_serving_session(captured_gen)
-                    && captured_scope.is_accepting()
-                    && get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
-                {
-                    captured_state.network.invalidate();
-                }
-                log::error!(
-                    "dns_apply_network_snapshot: {}; NAT64 synthesis off until the next valid snapshot",
-                    e
-                );
-                return 0;
-            }
-        };
-        let _lifecycle = lifecycle_lock();
-        if !is_serving_session(captured_gen)
-            || !captured_scope.is_accepting()
-            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
-        {
-            log::warn!(
-                "dns_apply_network_snapshot: discarding snapshot for retired session {}",
-                captured_gen
-            );
-            return 0;
-        }
-        match crate::network_profile::apply_snapshot_on_scope(
-            &captured_state.network,
-            snapshot,
-            &captured_scope,
-        ) {
-            Ok(()) => 1,
-            Err(e) => {
-                log::error!("dns_apply_network_snapshot: discovery not started: {}", e);
-                0
-            }
-        }
+        let raw = unsafe { cstr_to_string(json) };
+        c_int::from(dns_apply_network_snapshot_in_process(raw.as_deref()))
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_apply_network_snapshot: panic");
@@ -2855,6 +2963,48 @@ unsafe fn read_forwarding_servers(
     Some(parsed)
 }
 
+pub(crate) fn dns_enable_forwarding_in_process(servers: &[String]) -> bool {
+    if servers.is_empty() {
+        log::warn!("dns_enable_forwarding: empty server list");
+        return false;
+    }
+    if servers.len() > MAX_FORWARDING_SERVERS {
+        log::error!(
+            "dns_enable_forwarding: count {} exceeds cap {MAX_FORWARDING_SERVERS}; rejecting (caller must trim array)",
+            servers.len()
+        );
+        return false;
+    }
+    let Some((captured_gen, captured_state, captured_scope)) = capture_live_session_for_mutation()
+    else {
+        return false;
+    };
+    let resolver = match ForwardResolver::new_with_scope(servers, Arc::clone(&captured_scope)) {
+        Ok(r) => r,
+        Err(e) => {
+            log::error!("forwarding: {}", e);
+            return false;
+        }
+    };
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(captured_gen)
+        || !captured_scope.is_accepting()
+        || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
+    {
+        log::warn!(
+            "dns_enable_forwarding: discarding forwarding resolver built for retired session {}",
+            captured_gen
+        );
+        return false;
+    }
+    if !publish_forward_transition(captured_state.as_ref(), Some(Arc::new(resolver))) {
+        log::error!("forwarding generation exhausted; enable rejected");
+        return false;
+    }
+    log::debug!("forwarding enabled: {:?}", servers);
+    true
+}
+
 /// # Safety
 /// `servers` must point to a valid array of `count` null-terminated UTF-8 C strings.
 #[no_mangle]
@@ -2863,39 +3013,11 @@ pub unsafe extern "C" fn dns_enable_forwarding(
     count: c_int,
 ) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        let Some((captured_gen, captured_state, captured_scope)) =
-            capture_live_session_for_mutation()
-        else {
-            return 0;
-        };
         let Some(v) = (unsafe { read_forwarding_servers("dns_enable_forwarding", servers, count) })
         else {
             return 0;
         };
-        let resolver = match ForwardResolver::new_with_scope(&v, Arc::clone(&captured_scope)) {
-            Ok(r) => r,
-            Err(e) => {
-                log::error!("forwarding: {}", e);
-                return 0;
-            }
-        };
-        let _lifecycle = lifecycle_lock();
-        if !is_serving_session(captured_gen)
-            || !captured_scope.is_accepting()
-            || !get_state().is_some_and(|cur| Arc::ptr_eq(&cur, &captured_state))
-        {
-            log::warn!(
-                "dns_enable_forwarding: discarding forwarding resolver built for retired session {}",
-                captured_gen
-            );
-            return 0;
-        }
-        if !publish_forward_transition(captured_state.as_ref(), Some(Arc::new(resolver))) {
-            log::error!("forwarding generation exhausted; enable rejected");
-            return 0;
-        }
-        log::debug!("forwarding enabled: {:?}", v);
-        1
+        c_int::from(dns_enable_forwarding_in_process(&v))
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_enable_forwarding: panic");
@@ -2903,31 +3025,61 @@ pub unsafe extern "C" fn dns_enable_forwarding(
     })
 }
 
+pub(crate) fn dns_disable_forwarding_in_process() -> bool {
+    // Read the serving generation before waiting for the lock, so a call
+    // made during a restart cannot disable the next session's forwarding.
+    let captured_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
+    if captured_gen == 0 {
+        return false;
+    }
+    let _lifecycle = lifecycle_lock();
+    if !is_serving_session(captured_gen) {
+        return false;
+    }
+    let Some(state) = get_state() else {
+        return false;
+    };
+    if !publish_forward_transition(state.as_ref(), None) {
+        log::error!("forwarding generation exhausted; disable rejected");
+        return false;
+    }
+    log::debug!("forwarding disabled");
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn dns_disable_forwarding() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        // Read the serving generation before waiting for the lock, so a call
-        // made during a restart cannot disable the next session's forwarding.
-        let captured_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
-        if captured_gen == 0 {
-            return 0;
-        }
-        let _lifecycle = lifecycle_lock();
-        if !is_serving_session(captured_gen) {
-            return 0;
-        }
-        let Some(state) = get_state() else { return 0 };
-        if !publish_forward_transition(state.as_ref(), None) {
-            log::error!("forwarding generation exhausted; disable rejected");
-            return 0;
-        }
-        log::debug!("forwarding disabled");
-        1
+        c_int::from(dns_disable_forwarding_in_process())
     }))
     .unwrap_or_else(|_| {
         log::error!("dns_disable_forwarding: panic");
         0
     })
+}
+
+pub(crate) fn dns_flush_cache_in_process() {
+    // Clear synchronously so callers see an empty cache when this returns.
+    // An async clear would race the `dns_snapshot_cache` that
+    // MaintenanceManager calls right after a flush, and the snapshot could
+    // write mid-clear entries back to disk.
+    //
+    // Unlike `dns_notify_network_change`, the capture deliberately follows
+    // whichever session is live once `LIFECYCLE_LOCK` frees. A flush is the
+    // user's eviction request, and a session restarted while it waited
+    // restored the very dump the flush must remove. The host gets no
+    // return value, so a refused flush would be lost silently.
+    let (lines, rebuild) = flush_cache_and_dump_under_lifecycle_lock();
+    for line in lines {
+        log_shutdown_line(line);
+    }
+
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_FLUSH_BEFORE_REBUILD_HOOK);
+
+    if let Some((token, s, (active_gen, scope))) = rebuild {
+        rebuild_upstreams_for_session(token, active_gen, &s, &scope, "cache flush");
+    }
 }
 
 /// The user-facing flush. It resets everything one session holds: its cached
@@ -2941,30 +3093,13 @@ pub extern "C" fn dns_disable_forwarding() -> c_int {
 /// two generations: the steps left after it are skipped.
 #[no_mangle]
 pub extern "C" fn dns_flush_cache() {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // Clear synchronously so callers see an empty cache when this returns.
-        // An async clear would race the `dns_snapshot_cache` that
-        // MaintenanceManager calls right after a flush, and the snapshot could
-        // write mid-clear entries back to disk.
-        //
-        // Unlike `dns_notify_network_change`, the capture deliberately follows
-        // whichever session is live once `LIFECYCLE_LOCK` frees. A flush is the
-        // user's eviction request, and a session restarted while it waited
-        // restored the very dump the flush must remove. The host gets no
-        // return value, so a refused flush would be lost silently.
-        let (lines, rebuild) = flush_cache_and_dump_under_lifecycle_lock();
-        for line in lines {
-            log_shutdown_line(line);
-        }
+    let _ = catch_unwind(AssertUnwindSafe(dns_flush_cache_in_process))
+        .map_err(|_| log::error!("dns_flush_cache: panic"));
+}
 
-        #[cfg(test)]
-        trigger_pause_hook(&TEST_FLUSH_BEFORE_REBUILD_HOOK);
-
-        if let Some((token, s, (active_gen, scope))) = rebuild {
-            rebuild_upstreams_for_session(token, active_gen, &s, &scope, "cache flush");
-        }
-    }))
-    .map_err(|_| log::error!("dns_flush_cache: panic"));
+pub(crate) fn dns_set_cache_path_in_process(path: Option<&std::path::Path>) {
+    let _dump = cache_dump_lock();
+    cache_path_slot().store(path.map(|p| Arc::new(p.to_path_buf())));
 }
 
 /// # Safety
@@ -2977,18 +3112,20 @@ pub extern "C" fn dns_flush_cache() {
 #[no_mangle]
 pub unsafe extern "C" fn dns_set_cache_path(path: *const c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let _dump = cache_dump_lock();
         if path.is_null() {
-            cache_path_slot().store(None);
+            dns_set_cache_path_in_process(None);
             return;
         }
         let Ok(s) = unsafe { CStr::from_ptr(path) }.to_str() else {
             return;
         };
-        let buf = PathBuf::from(s);
-        cache_path_slot().store(Some(Arc::new(buf)));
+        dns_set_cache_path_in_process(Some(std::path::Path::new(s)));
     }))
     .map_err(|_| log::error!("dns_set_cache_path: panic"));
+}
+
+pub(crate) fn dns_set_history_path_in_process(path: &std::path::Path) {
+    *HISTORY_PATH.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_path_buf());
 }
 
 /// # Safety
@@ -3006,9 +3143,28 @@ pub unsafe extern "C" fn dns_set_history_path(path: *const c_char) {
             log::error!("dns_set_history_path: path is NULL or not UTF-8");
             return;
         };
-        *HISTORY_PATH.lock().unwrap_or_else(|p| p.into_inner()) = Some(PathBuf::from(path));
+        dns_set_history_path_in_process(std::path::Path::new(&path));
     }))
     .map_err(|_| log::error!("dns_set_history_path: panic"));
+}
+
+pub(crate) fn dns_configure_history_in_process(
+    enabled: bool,
+    retention_days: u32,
+    popular_count: u32,
+    popular_days: u32,
+) -> bool {
+    let path = HISTORY_PATH
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    match history::configure(path, enabled, retention_days, popular_count, popular_days) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("lookup history settings rejected: {}", e);
+            false
+        }
+    }
 }
 
 /// Applies the lookup history settings live. `retention_days` is one of 7,
@@ -3042,24 +3198,17 @@ pub extern "C" fn dns_configure_history(
             );
             return 0;
         };
-        let path = HISTORY_PATH
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        match history::configure(
-            path,
+        c_int::from(dns_configure_history_in_process(
             enabled != 0,
             retention_days,
             popular_count,
             popular_days,
-        ) {
-            Ok(()) => 1,
-            Err(e) => {
-                log::error!("lookup history settings rejected: {}", e);
-                0
-            }
-        }
+        ))
     })
+}
+
+pub(crate) fn dns_history_query_in_process(request: &str) -> String {
+    history::query(request, live_cache_stats_for(request))
 }
 
 /// Answers one lookup history request (the JSON contract decoded by
@@ -3427,9 +3576,15 @@ pub extern "C" fn dns_config_lock_release(token: i64) -> c_int {
 /// for the writer. Returns 1 when done, 0 when no store is configured yet
 /// (`dns_configure_history` never ran with a path), it failed, timed out or
 /// panicked.
+pub(crate) fn dns_history_clear_in_process() -> bool {
+    history::clear()
+}
+
 #[no_mangle]
 pub extern "C" fn dns_history_clear() -> c_int {
-    catch_ffi_panic("dns_history_clear", || c_int::from(history::clear()))
+    catch_ffi_panic("dns_history_clear", || {
+        c_int::from(dns_history_clear_in_process())
+    })
 }
 
 /// The live cache figures a `summary` needs. Other kinds never read them, and
@@ -3530,6 +3685,15 @@ pub extern "C" fn dns_snapshot_cache() -> c_int {
 
 // --- Maintenance timer (F1A-01): hourly `dns_snapshot_cache` in `maintenance.rs` ---
 
+pub(crate) fn dns_start_maintenance_timer_in_process() {
+    install_ffi_logger();
+    maintenance::start_timer();
+}
+
+pub(crate) fn dns_stop_maintenance_timer_in_process() {
+    maintenance::stop_timer();
+}
+
 /// Arms the hourly cache-snapshot timer on the persistent process runtime. The
 /// first tick fires one hour after the first call. Idempotent: a later call,
 /// and any resolver stop or start, keeps the armed timer and its origin.
@@ -3537,8 +3701,7 @@ pub extern "C" fn dns_snapshot_cache() -> c_int {
 #[no_mangle]
 pub extern "C" fn dns_start_maintenance_timer() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        install_ffi_logger();
-        maintenance::start_timer();
+        dns_start_maintenance_timer_in_process();
         1
     }))
     .unwrap_or_else(|_| {
@@ -3552,7 +3715,7 @@ pub extern "C" fn dns_start_maintenance_timer() -> c_int {
 #[no_mangle]
 pub extern "C" fn dns_stop_maintenance_timer() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        maintenance::stop_timer();
+        dns_stop_maintenance_timer_in_process();
         1
     }))
     .unwrap_or_else(|_| {
@@ -3746,51 +3909,51 @@ fn snapshot_count_to_c_int(n: usize) -> c_int {
 ///
 /// A failed forwarding rebuild is non-fatal: the old resolver is kept so
 /// forwarding does not silently disappear.
+pub(crate) fn dns_notify_network_change_in_process() {
+    // The serving generation is read before logging or waiting for the
+    // lock, so a call made by a generation that stops and restarts in the
+    // meantime acts on nothing instead of on the restarted session.
+    let active_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
+    if active_gen == 0 {
+        return;
+    }
+    log::debug!("flushing caches and rebuilding resolvers");
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK);
+    // Every step below blocks on the runtime and can outlive its session.
+    // Capture both halves once so nothing here reaches into a session that
+    // started while this call was running.
+    let Some((session_generation, s, scope)) = ({
+        let _lifecycle = lifecycle_lock();
+        match lifecycle_and_dump_token() {
+            (SessionLifecycleSnapshot::Serving(generation), token) if generation == active_gen => {
+                #[cfg(test)]
+                trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK);
+                match (get_state(), runtime::active_scope_for_session(active_gen)) {
+                    (Some(state), Some(scope)) => Some((token, state, scope)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }) else {
+        return;
+    };
+
+    clear_live_cache_sync(&s, "network change");
+
+    #[cfg(test)]
+    trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK);
+
+    remove_cache_dump_for_session(session_generation, "network change");
+
+    rebuild_upstreams_for_session(session_generation, active_gen, &s, &scope, "network change");
+}
+
 #[no_mangle]
 pub extern "C" fn dns_notify_network_change() {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // The serving generation is read before logging or waiting for the
-        // lock, so a call made by a generation that stops and restarts in the
-        // meantime acts on nothing instead of on the restarted session.
-        let active_gen = ACTIVE_SESSION_GENERATION.load(Ordering::Acquire);
-        if active_gen == 0 {
-            return;
-        }
-        log::debug!("flushing caches and rebuilding resolvers");
-        #[cfg(test)]
-        trigger_pause_hook(&TEST_NETWORK_CHANGE_BEFORE_LOCK_HOOK);
-        // Every step below blocks on the runtime and can outlive its session.
-        // Capture both halves once so nothing here reaches into a session that
-        // started while this call was running.
-        let Some((session_generation, s, scope)) = ({
-            let _lifecycle = lifecycle_lock();
-            match lifecycle_and_dump_token() {
-                (SessionLifecycleSnapshot::Serving(generation), token)
-                    if generation == active_gen =>
-                {
-                    #[cfg(test)]
-                    trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_ADMISSION_HOOK);
-                    match (get_state(), runtime::active_scope_for_session(active_gen)) {
-                        (Some(state), Some(scope)) => Some((token, state, scope)),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            }
-        }) else {
-            return;
-        };
-
-        clear_live_cache_sync(&s, "network change");
-
-        #[cfg(test)]
-        trigger_pause_hook(&TEST_NETWORK_CHANGE_AFTER_CACHE_CLEAR_HOOK);
-
-        remove_cache_dump_for_session(session_generation, "network change");
-
-        rebuild_upstreams_for_session(session_generation, active_gen, &s, &scope, "network change");
-    }))
-    .map_err(|_| log::error!("dns_notify_network_change: panic"));
+    let _ = catch_unwind(AssertUnwindSafe(dns_notify_network_change_in_process))
+        .map_err(|_| log::error!("dns_notify_network_change: panic"));
 }
 
 /// Rebuilds the upstreams of one captured session: every provider connection,

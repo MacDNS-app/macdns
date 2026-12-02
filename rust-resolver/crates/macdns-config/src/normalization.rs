@@ -195,6 +195,17 @@ pub fn known_key_beyond_f64(document: &JsonObject) -> Option<&'static str> {
         .find(|key| document.get(key).is_some_and(holds_number_beyond_f64))
 }
 
+/// Whether `document`'s `blocklist` entry holds a number `f64` cannot hold.
+///
+/// `foundation_view` leaves `blocklist` intact even beyond `f64` so a document
+/// with an unreadable blocklist timestamp is refused rather than treated as
+/// missing and overwritten with defaults.
+pub fn blocklist_holds_number_beyond_f64(document: &JsonObject) -> bool {
+    document
+        .get(BLOCKLIST_KEY)
+        .is_some_and(holds_number_beyond_f64)
+}
+
 /// Whether `value` holds, at any depth, a number `f64` cannot hold.
 pub(crate) fn holds_number_beyond_f64(value: &RawJsonValue) -> bool {
     let mut pending = vec![value];

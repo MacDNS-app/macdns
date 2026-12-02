@@ -1,0 +1,320 @@
+{
+  "comment": [
+    "Swift: AgentRuntimeStateSnapshot + ResolverStatsSnapshot exact JSON wire format, and MacDNSAgent.getCaptivePortalStatus wire string.",
+    "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "runtime_state_snapshot minimal without any optional fields",
+      "meta": {
+        "op": "runtime_state_snapshot_wire_roundtrip",
+        "services_running": false,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "lifecycle_generation": 0,
+        "transition_in_progress": false,
+        "proxy_interception_state": null,
+        "proxy_interception_reason": null,
+        "proxy_provider_version": null,
+        "proxy_control_unreachable": null,
+        "resolver_stats": null
+      },
+      "baseline": {
+        "wire_json": "{\"captivePortalDetected\":false,\"forwarding\":false,\"lifecycleGeneration\":0,\"servicesRunning\":false,\"transitionInProgress\":false}"
+      }
+    },
+    {
+      "name": "runtime_state_snapshot running intercepting with provider version",
+      "meta": {
+        "op": "runtime_state_snapshot_wire_roundtrip",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "lifecycle_generation": 3,
+        "transition_in_progress": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null,
+        "proxy_provider_version": "2.7.2",
+        "proxy_control_unreachable": false,
+        "resolver_stats": null
+      },
+      "baseline": {
+        "wire_json": "{\"captivePortalDetected\":false,\"forwarding\":false,\"lifecycleGeneration\":3,\"proxyControlUnreachable\":false,\"proxyInterceptionState\":\"intercepting\",\"proxyProviderVersion\":\"2.7.2\",\"servicesRunning\":true,\"transitionInProgress\":false}"
+      }
+    },
+    {
+      "name": "runtime_state_snapshot bypass with reason and unreachable outage",
+      "meta": {
+        "op": "runtime_state_snapshot_wire_roundtrip",
+        "services_running": true,
+        "captive_portal_detected": true,
+        "forwarding": true,
+        "lifecycle_generation": 42,
+        "transition_in_progress": true,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "challenge_failed",
+        "proxy_provider_version": "2.7.1",
+        "proxy_control_unreachable": true,
+        "resolver_stats": null
+      },
+      "baseline": {
+        "wire_json": "{\"captivePortalDetected\":true,\"forwarding\":true,\"lifecycleGeneration\":42,\"proxyControlUnreachable\":true,\"proxyInterceptionReason\":\"challenge_failed\",\"proxyInterceptionState\":\"bypass\",\"proxyProviderVersion\":\"2.7.1\",\"servicesRunning\":true,\"transitionInProgress\":true}"
+      }
+    },
+    {
+      "name": "runtime_state_snapshot all-zero resolverStats preserved distinctly from nil",
+      "meta": {
+        "op": "runtime_state_snapshot_wire_roundtrip",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "lifecycle_generation": 1,
+        "transition_in_progress": false,
+        "proxy_interception_state": null,
+        "proxy_interception_reason": null,
+        "proxy_provider_version": null,
+        "proxy_control_unreachable": null,
+        "resolver_stats": {
+          "queries_total": 0,
+          "cache_hits": 0,
+          "cache_misses": 0,
+          "blocked": 0,
+          "servfail": 0,
+          "prefetch_refills": 0,
+          "stale_served": 0,
+          "rebinding_filtered": 0,
+          "below_nxdomain_hits": 0,
+          "udp_overload_drops": 0,
+          "tcp_overload_drops": 0
+        }
+      },
+      "baseline": {
+        "wire_json": "{\"captivePortalDetected\":false,\"forwarding\":false,\"lifecycleGeneration\":1,\"resolverStats\":{\"belowNXDomainHits\":0,\"blocked\":0,\"cacheHits\":0,\"cacheMisses\":0,\"prefetchRefills\":0,\"queriesTotal\":0,\"rebindingFiltered\":0,\"servfail\":0,\"staleServed\":0,\"tcpOverloadDrops\":0,\"udpOverloadDrops\":0},\"servicesRunning\":true,\"transitionInProgress\":false}"
+      }
+    },
+    {
+      "name": "runtime_state_snapshot full payload with all optional fields and stats",
+      "meta": {
+        "op": "runtime_state_snapshot_wire_roundtrip",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": true,
+        "lifecycle_generation": 18446744073709551615,
+        "transition_in_progress": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": "ready",
+        "proxy_provider_version": "2.8.0",
+        "proxy_control_unreachable": false,
+        "resolver_stats": {
+          "queries_total": 18446744073709551615,
+          "cache_hits": 2,
+          "cache_misses": 3,
+          "blocked": 4,
+          "servfail": 5,
+          "prefetch_refills": 6,
+          "stale_served": 7,
+          "rebinding_filtered": 8,
+          "below_nxdomain_hits": 9,
+          "udp_overload_drops": 10,
+          "tcp_overload_drops": 11
+        }
+      },
+      "baseline": {
+        "wire_json": "{\"captivePortalDetected\":false,\"forwarding\":true,\"lifecycleGeneration\":18446744073709551615,\"proxyControlUnreachable\":false,\"proxyInterceptionReason\":\"ready\",\"proxyInterceptionState\":\"intercepting\",\"proxyProviderVersion\":\"2.8.0\",\"resolverStats\":{\"belowNXDomainHits\":9,\"blocked\":4,\"cacheHits\":2,\"cacheMisses\":3,\"prefetchRefills\":6,\"queriesTotal\":18446744073709551615,\"rebindingFiltered\":8,\"servfail\":5,\"staleServed\":7,\"tcpOverloadDrops\":11,\"udpOverloadDrops\":10},\"servicesRunning\":true,\"transitionInProgress\":false}"
+      }
+    },
+    {
+      "name": "captive_status_wire_string normal bypass=false forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "normal",
+        "full_bypass_active": false,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "normal|normal"
+      }
+    },
+    {
+      "name": "captive_status_wire_string normal bypass=false forwarding=true",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "normal",
+        "full_bypass_active": false,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "normal|forwarding"
+      }
+    },
+    {
+      "name": "captive_status_wire_string normal bypass=true forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "normal",
+        "full_bypass_active": true,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "normal|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string normal bypass=true forwarding=true bypass outranks forwarding",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "normal",
+        "full_bypass_active": true,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "normal|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string captive bypass=false forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "captive",
+        "full_bypass_active": false,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "captive|normal"
+      }
+    },
+    {
+      "name": "captive_status_wire_string captive bypass=false forwarding=true",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "captive",
+        "full_bypass_active": false,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "captive|forwarding"
+      }
+    },
+    {
+      "name": "captive_status_wire_string captive bypass=true forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "captive",
+        "full_bypass_active": true,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "captive|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string captive bypass=true forwarding=true bypass outranks forwarding",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "captive",
+        "full_bypass_active": true,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "captive|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string dns_intercepted bypass=false forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": false,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "dnsIntercepted|normal"
+      }
+    },
+    {
+      "name": "captive_status_wire_string dns_intercepted bypass=false forwarding=true",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": false,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "dnsIntercepted|forwarding"
+      }
+    },
+    {
+      "name": "captive_status_wire_string dns_intercepted bypass=true forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": true,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "dnsIntercepted|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string dns_intercepted bypass=true forwarding=true bypass outranks forwarding",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "dns_intercepted",
+        "full_bypass_active": true,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "dnsIntercepted|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string unknown bypass=false forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "unknown",
+        "full_bypass_active": false,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "unknown|normal"
+      }
+    },
+    {
+      "name": "captive_status_wire_string unknown bypass=false forwarding=true",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "unknown",
+        "full_bypass_active": false,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "unknown|forwarding"
+      }
+    },
+    {
+      "name": "captive_status_wire_string unknown bypass=true forwarding=false",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "unknown",
+        "full_bypass_active": true,
+        "forwarding": false
+      },
+      "baseline": {
+        "wire_string": "unknown|bypass"
+      }
+    },
+    {
+      "name": "captive_status_wire_string unknown bypass=true forwarding=true bypass outranks forwarding",
+      "meta": {
+        "op": "captive_status_wire_string",
+        "detector_status": "unknown",
+        "full_bypass_active": true,
+        "forwarding": true
+      },
+      "baseline": {
+        "wire_string": "unknown|bypass"
+      }
+    }
+  ]
+}

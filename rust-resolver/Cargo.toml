@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/macdns-captive", "crates/macdns-config", "crates/macdns-license", "crates/macdns-resolver"]
+members = ["crates/macdns-agent", "crates/macdns-captive", "crates/macdns-config", "crates/macdns-license", "crates/macdns-resolver"]
 exclude = ["vendor/hickory-net", "vendor/hickory-resolver"]
 
 [patch.crates-io]

@@ -6,8 +6,8 @@ import XCTest
 
 final class CaptivePortalDirectDoHWiringTests: XCTestCase {
     func testDetectorUsesDirectProviderProbeWithoutLoopbackOrDig() throws {
-        let detector = try source(
-            "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
+        let agentFFI = try source(
+            "rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
         )
         let captiveFFI = try source(
             "rust-resolver/crates/macdns-resolver/src/captive_ffi.rs"
@@ -16,16 +16,23 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
             "rust-resolver/crates/macdns-captive/src/detector.rs"
         )
 
+        XCTAssertTrue(agentFFI.contains("probe_direct_doh_in_process"))
         XCTAssertTrue(
             captiveFFI.contains("probe_direct_doh_in_process")
                 || captiveFFI.contains("probe_recursive_resolution")
         )
         for (name, contents) in [
-            ("CaptivePortalDetector.swift", detector),
+            ("agent_ffi.rs", agentFFI),
             ("captive_ffi.rs", captiveFFI),
             ("detector.rs", rustDetector),
         ] {
-            for forbidden in ["Process()", "/usr/bin/dig", "@127.0.0.1", "stale from"] {
+            for forbidden in ["Process()", "Command::new"] {
+                XCTAssertFalse(
+                    contents.contains(forbidden),
+                    "\(name) must not derive health from \(forbidden)"
+                )
+            }
+            for forbidden in ["/usr/bin/dig", "@127.0.0.1", "stale from"] {
                 XCTAssertFalse(
                     contents.localizedCaseInsensitiveContains(forbidden),
                     "\(name) must not derive health from \(forbidden)"
@@ -75,7 +82,7 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(rustCallers.sorted(), ["captive_ffi.rs", "lib.rs"])
+        XCTAssertEqual(rustCallers.sorted(), ["agent_ffi.rs", "captive_ffi.rs", "lib.rs"])
     }
 
     func testRustProbeBypassesLocalCacheForwardingAndListeners() throws {
@@ -127,27 +134,28 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
     }
 
     func testCompatibilityProbesTheResolversForwardingWouldUse() throws {
+        let agentFFI = try source(
+            "rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
+        )
+        XCTAssertTrue(
+            agentFFI.contains("CaptiveConnectivityPolicy::needs_network_dns_probe")
+        )
+        XCTAssertTrue(agentFFI.contains("probe_network_dns_in_process"))
+        XCTAssertTrue(agentFFI.contains("host.dhcp_dns_servers()"))
+
         let captiveFFI = try source(
             "rust-resolver/crates/macdns-resolver/src/captive_ffi.rs"
         )
         XCTAssertTrue(
             captiveFFI.contains("CaptiveConnectivityPolicy::needs_network_dns_probe")
         )
-        XCTAssertTrue(
-            captiveFFI.contains("probe_network_dns_in_process")
-        )
-
-        let detector = try source(
-            "Sources/MacDNSAgent/Services/CaptivePortalDetector.swift"
-        )
-        XCTAssertTrue(detector.contains("NetworkMonitor.getDHCPDNSServers()"))
-        XCTAssertTrue(detector.contains("CaptiveBindings.setDHCPServers("))
+        XCTAssertTrue(captiveFFI.contains("probe_network_dns_in_process"))
 
         let handler = try methodBody(
-            declaration: "private func handleNetworkCompatibilityRequired",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            declaration: "fn handle_network_compatibility_required",
+            in: "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
         )
-        XCTAssertTrue(handler.contains("NetworkMonitor.getDHCPDNSServers()"))
+        XCTAssertTrue(handler.contains("self.host.dhcp_dns_servers()"))
 
         let forward = try source(
             "rust-resolver/crates/macdns-resolver/src/forward.rs"
@@ -158,34 +166,37 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
 
     func testWakePathOnlyRequestsARecheck() throws {
         let body = try methodBody(
-            declaration: "func systemDidWake",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            declaration: "pub fn system_did_wake",
+            in: "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
         )
 
-        XCTAssertTrue(body.contains("trigger: .wake"))
-        XCTAssertFalse(body.contains("notifyNetworkChange"))
-        XCTAssertFalse(body.contains("flushCache"))
+        XCTAssertTrue(body.contains("CaptiveRecheckTrigger::Wake"))
+        XCTAssertFalse(body.contains("on_network_change"))
+        XCTAssertFalse(body.contains("flush_cache"))
     }
 
     func testDirectDoHRecoveryKeepsTheProvenProviderPath() throws {
         let body = try methodBody(
-            declaration: "private func completeVerifiedDirectDoHRecovery",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            declaration: "fn complete_verified_direct_doh_recovery",
+            in: "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
         )
 
-        XCTAssertTrue(body.contains("completeDirectDoHRecovery"))
-        XCTAssertFalse(body.contains("notifyNetworkChange"))
+        XCTAssertTrue(body.contains("direct_doh_recovery_step"))
+        XCTAssertFalse(body.contains("on_network_change"))
     }
 
     func testServiceStartRecheckFollowsSessionInstallation() throws {
-        let agent = try source("Sources/MacDNSAgent/MacDNSAgent.swift")
+        let body = try methodBody(
+            declaration: "pub fn start_services",
+            in: "rust-resolver/crates/macdns-agent/src/lifecycle.rs"
+        )
         let session = try XCTUnwrap(
-            agent.range(of: "ProxyControlClient.shared.ensureSessionInstalled()")
+            body.range(of: "self.host.proxy_control_ensure_session();")
         )
         let recheck = try XCTUnwrap(
-            agent.range(
-                of: "enqueueCaptivePortalRecheck(\n                trigger: .serviceStart",
-                range: session.upperBound..<agent.endIndex
+            body.range(
+                of: "CaptiveRecheckTrigger::ServiceStart",
+                range: session.upperBound..<body.endIndex
             )
         )
 
@@ -193,15 +204,19 @@ final class CaptivePortalDirectDoHWiringTests: XCTestCase {
     }
 
     func testResolverPreparationStaysBehindTheApprovedBypass() throws {
+        let captiveOrch = try source("rust-resolver/crates/macdns-agent/src/captive_orch.rs")
         let body = try methodBody(
-            declaration: "private func prepareResolverForCaptiveProbe",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            declaration: "fn prepare_resolver_for_captive_probe",
+            in: "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
         )
 
-        XCTAssertTrue(body.contains("guard captiveFullBypassIsAuthorized()"))
-        XCTAssertTrue(body.contains("keepProxyBypass: true"))
-        XCTAssertTrue(body.contains("defer"))
-        XCTAssertTrue(body.contains("isPreparingCaptiveResolver = false"))
+        XCTAssertTrue(body.contains("self.captive_full_bypass_is_authorized()"))
+        XCTAssertTrue(
+            body.contains("self.start_services(false, None, Some(expected_stop_generation), true)")
+        )
+        XCTAssertTrue(body.contains("let _prep_guard = PrepGuard(&self.captive_orch.prep_mu);"))
+        XCTAssertTrue(captiveOrch.contains("impl Drop for PrepGuard"))
+        XCTAssertTrue(captiveOrch.contains(".is_preparing_captive_resolver = false;"))
     }
 
     func testResolverPreparationFailureUsesABoundedDelayedRetry() throws {

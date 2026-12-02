@@ -27,7 +27,7 @@ pub type ReplyCallback = extern "C" fn(
 pub type ServfailCallback =
     extern "C" fn(domain: *const c_char, qtype: *const c_char, reason: *const c_char);
 /// Level mapping matches `log::Level as i32 - 1`: 0=Error, 1=Warn, 2=Info,
-/// 3=Debug, 4=Trace. Kept stable so the Swift side can rely on it.
+/// 3=Debug, 4=Trace, 5=Notice. Kept stable so the Swift side can rely on it.
 pub type LogCallback = extern "C" fn(level: i32, target: *const c_char, message: *const c_char);
 
 // ArcSwap<Option<Fn>> rather than `OnceLock<Fn>` because the Swift host
@@ -85,6 +85,14 @@ pub fn emit_log(level: log::Level, target: &str, message: &str) {
         log::Level::Trace => 4,
     };
     cb(lvl, t.as_ptr(), m.as_ptr());
+}
+
+pub fn emit_notice(target: &str, message: &str) {
+    let guard = log_slot().load();
+    let Some(cb) = **guard else { return };
+    let Ok(t) = CString::new(target) else { return };
+    let Ok(m) = CString::new(message) else { return };
+    cb(5, t.as_ptr(), m.as_ptr());
 }
 
 pub fn emit_query(domain: &str, qtype_str: &str) {

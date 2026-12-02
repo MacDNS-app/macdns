@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! Thin C-ABI HTTP transport adapter shared by `license_ffi` and `captive_ffi`.
+//! Thin C-ABI HTTP transport adapter shared by `license_ffi`, `captive_ffi`,
+//! and `agent_ffi`.
 //!
 //! All business rules (URLs, payloads, headers, signature verification, budget,
 //! retry loops, and captive-portal HTTP classification) stay in Rust. The host
@@ -14,12 +15,16 @@
 //! The callback writes its JSON reply through `reply_sink` before returning,
 //! and Rust copies the bytes immediately so no heap allocation crosses the FFI.
 
+use macdns_agent::traits::{
+    BoxFuture as AgentBoxFuture, UpdateHttpError, UpdateHttpResponse, UpdateHttpTransport,
+};
+use macdns_agent::update_checker::ReqwestUpdateHttpTransport;
 use macdns_captive::http_parse::TransportErrorKind;
 use macdns_captive::http_probe::{CaptiveHttpRawResponse, CaptiveHttpTransport};
 use macdns_config::base64;
 use macdns_license::client::{
     rewrite_url_with_override, BoxFuture, KeygenHttpRequest, KeygenHttpResponse,
-    KeygenHttpTransport, MAX_KEYGEN_RESPONSE_BYTES,
+    KeygenHttpTransport, ReqwestKeygenTransport, MAX_KEYGEN_RESPONSE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -56,6 +61,7 @@ struct WireHttpRequest<'a> {
     timeout_secs: f64,
     max_body_bytes: usize,
     truncate_at_max_body: bool,
+    follow_redirects: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +131,7 @@ struct PlatformHttpRequest {
     timeout: Duration,
     max_body_bytes: usize,
     truncate_at_max_body: bool,
+    follow_redirects: bool,
 }
 
 async fn execute_platform_http(
@@ -139,6 +146,7 @@ async fn execute_platform_http(
     let body_b64 = req.body.as_deref().map(base64::encode);
     let max_body_bytes = req.max_body_bytes;
     let truncate_at_max_body = req.truncate_at_max_body;
+    let follow_redirects = req.follow_redirects;
     let method = req.method;
     let url = req.url;
     let headers = req.headers;
@@ -156,6 +164,7 @@ async fn execute_platform_http(
             timeout_secs: remaining.as_secs_f64(),
             max_body_bytes,
             truncate_at_max_body,
+            follow_redirects,
         };
         let req_bytes = serde_json::to_vec(&wire_req).map_err(|_| {
             PlatformHttpError::Network("Failed to serialize HTTP request".to_string())
@@ -280,6 +289,7 @@ impl KeygenHttpTransport for FfiKeygenHttpTransport {
                     timeout: request.timeout,
                     max_body_bytes: MAX_KEYGEN_RESPONSE_BYTES,
                     truncate_at_max_body: false,
+                    follow_redirects: false,
                 },
             )
             .await
@@ -299,6 +309,66 @@ impl KeygenHttpTransport for FfiKeygenHttpTransport {
                 }
                 Err(PlatformHttpError::Network(msg)) => Err(msg),
             }
+        })
+    }
+}
+
+/// [`KeygenHttpTransport`] backed by a dynamically queried macOS `URLSession`
+/// callback, falling back to [`ReqwestKeygenTransport`] when none is registered.
+pub struct DynamicFfiKeygenHttpTransport {
+    cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
+    base_url_override: Option<String>,
+    expected_host: String,
+    fallback: Option<ReqwestKeygenTransport>,
+}
+
+impl DynamicFfiKeygenHttpTransport {
+    pub fn new(
+        cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
+        timeout: Duration,
+        base_url_override: Option<String>,
+        expected_host: String,
+    ) -> Self {
+        let base_url_override = base_url_override.filter(|s| !s.is_empty());
+        let fallback = match ReqwestKeygenTransport::new(
+            timeout.max(Duration::from_millis(100)),
+            base_url_override.clone(),
+            expected_host.clone(),
+        ) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                log::warn!("license reqwest fallback init failed: {error}");
+                None
+            }
+        };
+        Self {
+            cb_provider,
+            base_url_override,
+            expected_host,
+            fallback,
+        }
+    }
+}
+
+impl KeygenHttpTransport for DynamicFfiKeygenHttpTransport {
+    fn send<'a>(
+        &'a self,
+        request: KeygenHttpRequest,
+    ) -> BoxFuture<'a, Result<KeygenHttpResponse, String>> {
+        Box::pin(async move {
+            if let Some(cb) = (self.cb_provider)() {
+                let transport = FfiKeygenHttpTransport::new(
+                    0,
+                    cb,
+                    self.base_url_override.clone(),
+                    self.expected_host.clone(),
+                );
+                return transport.send(request).await;
+            }
+            let Some(fallback) = self.fallback.as_ref() else {
+                return Err("No HTTP transport available for license request".to_string());
+            };
+            fallback.send(request).await
         })
     }
 }
@@ -336,6 +406,7 @@ impl CaptiveHttpTransport for FfiCaptiveHttpTransport {
                     timeout,
                     max_body_bytes,
                     truncate_at_max_body: true,
+                    follow_redirects: false,
                 },
             )
             .await
@@ -350,6 +421,88 @@ impl CaptiveHttpTransport for FfiCaptiveHttpTransport {
                 }
                 Err(_) => Err(TransportErrorKind::Other),
             }
+        })
+    }
+}
+
+/// Maximum accepted appcast response body size (512 KiB; fits comfortably
+/// within `MAX_TRANSPORT_REPLY_BYTES` once base64-encoded).
+const MAX_UPDATE_APPCAST_BYTES: usize = 512 * 1024;
+
+/// [`UpdateHttpTransport`] backed by the host's macOS `URLSession` callback
+/// when registered, falling back to [`ReqwestUpdateHttpTransport`] otherwise.
+pub struct FfiUpdateHttpTransport {
+    cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
+    fallback: Option<ReqwestUpdateHttpTransport>,
+}
+
+impl FfiUpdateHttpTransport {
+    pub fn new(cb_provider: fn() -> Option<PlatformHttpTransportCallback>) -> Self {
+        let fallback = match ReqwestUpdateHttpTransport::new() {
+            Ok(client) => Some(client),
+            Err(error) => {
+                log::warn!("update checker reqwest fallback init failed: {error}");
+                None
+            }
+        };
+        Self {
+            cb_provider,
+            fallback,
+        }
+    }
+}
+
+impl UpdateHttpTransport for FfiUpdateHttpTransport {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        timeout: Duration,
+    ) -> AgentBoxFuture<'a, Result<UpdateHttpResponse, UpdateHttpError>> {
+        Box::pin(async move {
+            if let Some(cb) = (self.cb_provider)() {
+                return match execute_platform_http(
+                    0,
+                    cb,
+                    PlatformHttpRequest {
+                        method: "GET".to_string(),
+                        url: url.to_string(),
+                        headers: vec![
+                            ("Cache-Control".to_string(), "no-cache".to_string()),
+                            ("Pragma".to_string(), "no-cache".to_string()),
+                        ],
+                        body: None,
+                        timeout,
+                        max_body_bytes: MAX_UPDATE_APPCAST_BYTES,
+                        truncate_at_max_body: false,
+                        follow_redirects: true,
+                    },
+                )
+                .await
+                {
+                    Ok(resp) => Ok(UpdateHttpResponse {
+                        status_code: resp.status,
+                        body: resp.body,
+                    }),
+                    Err(PlatformHttpError::Timeout) => Err(UpdateHttpError::Timeout),
+                    Err(PlatformHttpError::BodyTooLarge) => Err(UpdateHttpError::Transport(
+                        format!("Appcast response exceeded {MAX_UPDATE_APPCAST_BYTES} bytes"),
+                    )),
+                    Err(PlatformHttpError::Cancelled) => {
+                        Err(UpdateHttpError::Transport("Request cancelled".to_string()))
+                    }
+                    Err(PlatformHttpError::TooManyRedirects) => Err(UpdateHttpError::Transport(
+                        "Unexpected HTTP redirect".to_string(),
+                    )),
+                    Err(PlatformHttpError::Network(msg)) => Err(UpdateHttpError::Transport(msg)),
+                };
+            }
+
+            let Some(fallback) = self.fallback.as_ref() else {
+                return Err(UpdateHttpError::Transport(
+                    "No HTTP transport available for update check".to_string(),
+                ));
+            };
+            fallback.get(url, timeout).await
         })
     }
 }

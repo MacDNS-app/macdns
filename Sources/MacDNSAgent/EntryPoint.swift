@@ -102,10 +102,10 @@ class AgentMain: NSObject, NSXPCListenerDelegate {
             )
         )
 
-        // initialize() loads license state from disk and must finish before
+        // initializeLicense() loads license state from disk and must finish before
         // restoreServicesIfEnabled() reads it.
         Task {
-            await LicenseManager.shared.initialize()
+            await MacDNSAgent.shared.initializeLicense()
 
             await MacDNSAgent.shared.restoreServicesIfEnabled()
             AgentLogger.shared.info("MacDNSAgent fully initialized")

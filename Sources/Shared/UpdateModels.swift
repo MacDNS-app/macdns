@@ -15,4 +15,10 @@ public struct UpdateInfo: Codable, Sendable {
         self.latestVersion = latestVersion
         self.isUpdateAvailable = latestVersion.compare(currentVersion, options: .numeric) == .orderedDescending
     }
+
+    public init(currentVersion: String, latestVersion: String, isUpdateAvailable: Bool) {
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.isUpdateAvailable = isUpdateAvailable
+    }
 }

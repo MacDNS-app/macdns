@@ -16,14 +16,16 @@ enum AgentAllowlistConfigClassification {
     case unavailable(reason: String)
 }
 
-/// Reads `allowlist` through the `validate_allowlist` op
-/// (`macdns_config::normalization`), which owns the entry rules.
+/// Reads `allowlist` through `macdns_agent::allowlist_ops::classify_allowlist`
+/// (which delegates to `macdns_config::normalization`), falling back to
+/// `ConfigOp.store` only when a test injects a custom `CoreDylib`.
 enum AgentAllowlistConfigPolicy {
+    private static let handleBox = AgentHandleBox { Data("{}".utf8) }
+
     static func classify(
         _ config: [String: Any],
         dylib: CoreDylib = .shared
     ) -> AgentAllowlistConfigClassification {
-        let op = "validate_allowlist"
         let sent = config["allowlist"].map { ["allowlist": $0] } ?? [:]
         // A value JSON cannot hold is not an entry the core could accept.
         guard JSONSerialization.isValidJSONObject(sent),
@@ -31,11 +33,35 @@ enum AgentAllowlistConfigPolicy {
         else {
             return .invalid
         }
+
+        let op: String
         let data: [String: Any]
-        switch ConfigOp.store(["op": op], doc1: document, dylib: dylib) {
-        case .success(let answer): data = answer
-        case .failure(let error): return .unavailable(reason: error.localizedDescription)
+        if dylib === CoreDylib.shared {
+            op = "allowlist_classify"
+            let handle = handleBox.ensureHandle()
+            guard handle != 0 else {
+                return .unavailable(reason: "agent core unavailable")
+            }
+            let cmd = Data(#"{"op":"allowlist_classify"}"#.utf8)
+            switch AgentBindings.command(handle: handle, cmd: cmd, doc: document, dylib: dylib) {
+            case .success(.ok(let raw)):
+                guard let dict = raw as? [String: Any] else {
+                    return .unavailable(reason: "\(op) answered outside its schema")
+                }
+                data = dict
+            case .success(.protocolError(let code, let message)):
+                return .unavailable(reason: "\(op): \(code): \(message)")
+            case .failure(let error):
+                return .unavailable(reason: error.localizedDescription)
+            }
+        } else {
+            op = "validate_allowlist"
+            switch ConfigOp.store(["op": op], doc1: document, dylib: dylib) {
+            case .success(let answer): data = answer
+            case .failure(let error): return .unavailable(reason: error.localizedDescription)
+            }
         }
+
         // `domains` is always present: null for `missing` and `invalid`, the
         // entries for `valid`. Any other answer is no verdict.
         switch (data["status"] as? String, data["domains"]) {

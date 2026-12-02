@@ -31,15 +31,12 @@ private typealias DnsWaitUntilStoppedFn = @convention(c) (UInt64) -> Int32
 private typealias DnsCurrentSessionGenerationFn = @convention(c) () -> UInt64
 private typealias DnsBoundPortFn = @convention(c) () -> UInt16
 private typealias DnsIsReadyFn = @convention(c) () -> Int32
-private typealias DnsSetProxyBypassRequestedFn = @convention(c) (Int32) -> Int32
 private typealias DnsConfigureProxyControlFn =
     @convention(c) (UnsafePointer<UInt8>, Int, UnsafePointer<UInt8>, Int) -> Int32
 private typealias DnsClearProxyControlFn = @convention(c) () -> Int32
 private typealias DnsStatsSnapshotFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
-private typealias DnsEnableFwdFn = @convention(c) (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Int32
 private typealias DnsDisableFwdFn = @convention(c) () -> Int32
 private typealias DnsFlushCacheFn = @convention(c) () -> Void
-private typealias DnsNetworkChgFn = @convention(c) () -> Void
 private typealias DnsMaintenanceTimerFn = @convention(c) () -> Int32
 private typealias DnsSetCachePathFn = @convention(c) (UnsafePointer<CChar>) -> Void
 private typealias BlockedSampledCCallback =
@@ -79,14 +76,10 @@ private typealias DnsBlocklistFromStateFn =
     @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UInt64) -> Int32
 private typealias DnsForceBlocklistUpdateForSessionFn = @convention(c) (UInt64) -> Int32
 private typealias DnsStartBlocklistSchedulerForSessionFn = @convention(c) (UInt64) -> Int32
-// `(state_path)`: 1 synced, 0 nothing written (the reason is logged), -1 panic.
-private typealias DnsConfigSyncAllowlistFromStateFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistSetPathFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistListFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
 private typealias DnsApplyPolicySnapshotFn =
     @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<CChar>?, Int) -> Int32
-private typealias DnsApplyEphemeralRoutesFn = @convention(c) (UnsafePointer<CChar>) -> Int32
-private typealias DnsApplyNetworkSnapshotFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistReplaceJsonFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 
@@ -230,15 +223,12 @@ final class ResolverModule {
     private var fnCurrentSessionGeneration: DnsCurrentSessionGenerationFn?
     private var fnBoundPort: DnsBoundPortFn?
     private var fnIsReady: DnsIsReadyFn?
-    private var fnSetProxyBypassRequested: DnsSetProxyBypassRequestedFn?
     private var fnConfigureProxyControl: DnsConfigureProxyControlFn?
     private var fnClearProxyControl: DnsClearProxyControlFn?
     private var fnReloadBlocklistFromState: DnsBlocklistFromStateFn?
     private var fnStatsSnapshot: DnsStatsSnapshotFn?
-    private var fnEnableFwd: DnsEnableFwdFn?
     private var fnDisableFwd: DnsDisableFwdFn?
     private var fnFlushCache: DnsFlushCacheFn?
-    private var fnNetworkChg: DnsNetworkChgFn?
     private var fnStartMaintenanceTimer: DnsMaintenanceTimerFn?
     private var fnStopMaintenanceTimer: DnsMaintenanceTimerFn?
     private var fnSetCachePath: DnsSetCachePathFn?
@@ -251,12 +241,9 @@ final class ResolverModule {
     private var fnConfigureBlocklistFromState: DnsBlocklistFromStateFn?
     private var fnForceBlocklistUpdateForSession: DnsForceBlocklistUpdateForSessionFn?
     private var fnStartBlocklistSchedulerForSession: DnsStartBlocklistSchedulerForSessionFn?
-    private var fnConfigSyncAllowlistFromState: DnsConfigSyncAllowlistFromStateFn?
     private var fnAllowlistSetPath: DnsAllowlistSetPathFn?
     private var fnAllowlistList: DnsAllowlistListFn?
     private var fnApplyPolicySnapshot: DnsApplyPolicySnapshotFn?
-    private var fnApplyEphemeralRoutes: DnsApplyEphemeralRoutesFn?
-    private var fnApplyNetworkSnapshot: DnsApplyNetworkSnapshotFn?
     private var fnAllowlistReplaceJson: DnsAllowlistReplaceJsonFn?
     private var fnAllowlistFreeJson: DnsAllowlistFreeJsonFn?
     private var fnSetHistoryPath: DnsSetHistoryPathFn?
@@ -329,15 +316,12 @@ final class ResolverModule {
             fnCurrentSessionGeneration = sym("dns_current_session_generation")
             fnBoundPort = sym("dns_bound_port")
             fnIsReady = sym("dns_is_ready")
-            fnSetProxyBypassRequested = sym("dns_set_proxy_bypass_requested")
             fnConfigureProxyControl = sym("dns_configure_proxy_control")
             fnClearProxyControl = sym("dns_clear_proxy_control")
             fnReloadBlocklistFromState = sym("dns_reload_blocklist_from_state")
             fnStatsSnapshot = sym("dns_stats_snapshot")
-            fnEnableFwd = sym("dns_enable_forwarding")
             fnDisableFwd = sym("dns_disable_forwarding")
             fnFlushCache = sym("dns_flush_cache")
-            fnNetworkChg = sym("dns_notify_network_change")
             fnStartMaintenanceTimer = sym("dns_start_maintenance_timer")
             fnStopMaintenanceTimer = sym("dns_stop_maintenance_timer")
             fnSetCachePath = sym("dns_set_cache_path")
@@ -350,12 +334,9 @@ final class ResolverModule {
             fnConfigureBlocklistFromState = sym("dns_configure_blocklist_from_state")
             fnForceBlocklistUpdateForSession = sym("dns_force_blocklist_update_for_session")
             fnStartBlocklistSchedulerForSession = sym("dns_start_blocklist_scheduler_for_session")
-            fnConfigSyncAllowlistFromState = sym("dns_config_sync_allowlist_from_state")
             fnAllowlistSetPath = sym("dns_allowlist_set_path")
             fnAllowlistList = sym("dns_allowlist_list")
             fnApplyPolicySnapshot = sym("dns_apply_policy_snapshot")
-            fnApplyEphemeralRoutes = sym("dns_apply_ephemeral_routes")
-            fnApplyNetworkSnapshot = sym("dns_apply_network_snapshot")
             fnAllowlistReplaceJson = sym("dns_allowlist_replace_json")
             fnAllowlistFreeJson = sym("dns_allowlist_free_json")
             fnSetHistoryPath = sym("dns_set_history_path")
@@ -395,6 +376,16 @@ final class ResolverModule {
             && fnLifecycleState != nil
             && fnWaitUntilStopped != nil
             && fnIsReady != nil
+    }
+
+    /// Ensures the dylib is loaded and all telemetry/log callbacks are registered
+    /// before Rust-owned `AgentEngine` lifecycle operations start the resolver.
+    func ensureCallbacksRegistered() {
+        guard load() else { return }
+        registerBlockedCallback()
+        registerQueryReplyCallbacks()
+        registerServfailCallback()
+        _ = AgentBindings.ensureHttpTransportRegistered()
     }
 
     /// Boots the in-process resolver. Fail-closed: if the dylib cannot load
@@ -490,14 +481,6 @@ final class ResolverModule {
         return Self.confirmedResolverOptionsApplySucceeded(result)
     }
 
-    /// Live-updates runtime knobs. Only `logQueries`, `logReplies`,
-    /// `prefetch`, and `serveExpired` take effect without a restart.
-    /// `dnssec` is captured by providers at build time, so it requires the
-    /// backend restart handled by `saveFullConfig`.
-    func updateResolverOptions(_ options: ResolverOptions) -> Bool {
-        applyResolverOptions(options)
-    }
-
     /// Points the Rust cache at an on-disk dump file so warm entries survive
     /// agent restarts. Must run before `fnInit`, because the Rust side reads
     /// the path during init to restore entries into the fresh cache. A dylib
@@ -556,7 +539,7 @@ final class ResolverModule {
     /// Without this the dylib's stderr is discarded (LaunchAgent plist has no
     /// StandardErrorPath), leaving hickory/provider failures invisible.
     /// Level mapping mirrors `log_hooks::LogCallback`: 0=Error, 1=Warn,
-    /// 2=Info, 3=Debug, 4=Trace. Trace collapses to debug because
+    /// 2=Info, 3=Debug, 4=Trace, 5=Notice. Trace collapses to debug because
     /// `os.Logger` has no trace tier.
     ///
     /// The resolver calls this synchronously on its own threads, including a
@@ -603,6 +586,7 @@ final class ResolverModule {
                 logger.info(line)
             }
         case 3, 4: logger.debug(line)
+        case 5: logger.notice(line)
         default: logger.info(line)
         }
     }
@@ -733,11 +717,6 @@ final class ResolverModule {
 
     func isRunning() -> Bool { (fnIsReady?() ?? 0) == 1 }
 
-    func setProxyBypassRequested(_ requested: Bool) -> Bool {
-        guard load(), let fnSetProxyBypassRequested else { return false }
-        return fnSetProxyBypassRequested(requested ? 1 : 0) == 1
-    }
-
     func configureProxyControl(sessionID: Data, key: Data) -> Bool {
         guard load(), let fnConfigureProxyControl,
             sessionID.count == 16, key.count == 32
@@ -794,33 +773,6 @@ final class ResolverModule {
         v2Result.map(forwardingCallSucceeded) ?? false
     }
 
-    func enableForwarding(servers: [String]) -> Bool {
-        guard !servers.isEmpty else {
-            AgentLogger.shared.warning("enableForwarding called with empty server list")
-            return false
-        }
-        guard load(), let fnEnableFwd else { return false }
-        return Self.withServerArray(servers) { baseAddress, count in
-            Self.forwardingCallSucceeded(fnEnableFwd(baseAddress, count))
-        }
-    }
-
-    private static func withServerArray(
-        _ servers: [String],
-        _ body: (UnsafePointer<UnsafePointer<CChar>?>, Int32) -> Bool
-    ) -> Bool {
-        let cStrings = servers.map { strdup($0) }
-        defer { cStrings.forEach { free($0) } }
-        guard cStrings.allSatisfy({ $0 != nil }) else { return false }
-        let pointers: [UnsafePointer<CChar>?] = cStrings.map {
-            UnsafePointer($0!)
-        }
-        return pointers.withUnsafeBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else { return false }
-            return body(baseAddress, Int32(servers.count))
-        }
-    }
-
     func disableForwarding() -> Bool {
         guard load(), let fnDisableFwd else {
             AgentLogger.shared.error(
@@ -850,7 +802,6 @@ final class ResolverModule {
         flush()
         return true
     }
-    func notifyNetworkChange() { fnNetworkChg?() }
 
     /// Arms the resolver's hourly cache snapshot. Called once at Agent boot:
     /// the timer runs on the resolver's process runtime, so stopping or
@@ -1039,17 +990,6 @@ final class ResolverModule {
         return path.path.withCString { p in fn(p) == 1 }
     }
 
-    /// Makes the allowlist LMDB hold exactly the enabled `allowlist` entries
-    /// of `stateFile`, read by Rust under `state.json.lock`. A missing file
-    /// empties it. `false` means nothing was written. Rust logged why.
-    func syncAllowlistFromState(_ stateFile: URL) -> Bool {
-        guard load(), let fn = fnConfigSyncAllowlistFromState else {
-            AgentLogger.shared.error("resolver: dns_config_sync_allowlist_from_state symbol missing")
-            return false
-        }
-        return stateFile.path.withCString { fn($0) == 1 }
-    }
-
     enum AllowlistListError: Error {
         case symbolsMissing
         case ffiFailure
@@ -1172,50 +1112,6 @@ final class ResolverModule {
         guard !applied else { return .applied }
         let reported = String(cString: reason)
         return .rejected(reported.isEmpty ? "policy snapshot rejected" : reported)
-    }
-
-    /// Publishes the routes discovered from the attached network's search
-    /// domains as one table. An empty array clears them.
-    ///
-    /// These routes are runtime-derived and never persisted to `state.json`.
-    /// The resolver drops any domain outside the private-use suffixes, so an
-    /// unauthenticated search-domain list cannot capture a public namespace.
-    @discardableResult
-    func applyEphemeralRoutes(_ routes: [EphemeralSearchDomainRoutes.Route]) -> Bool {
-        guard load(), let fn = fnApplyEphemeralRoutes else {
-            AgentLogger.shared.warning(
-                "resolver: dns_apply_ephemeral_routes symbol missing — discovered routes not published"
-            )
-            return false
-        }
-        let payload = routes.map { ["domain": $0.domain, "forwardIP": $0.forwardIP] }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            AgentLogger.shared.error("resolver: failed to encode discovered routes")
-            return false
-        }
-        return json.withCString { p in fn(p) == 1 }
-    }
-
-    /// Publishes the attached network's facts. The resolver starts a new
-    /// network generation, stops NAT64 synthesis at once, and resumes it only
-    /// if discovery against these resolvers finds a NAT64 prefix.
-    @discardableResult
-    func applyNetworkSnapshot(_ snapshot: NetworkProfileSnapshot) -> Bool {
-        guard load(), let fn = fnApplyNetworkSnapshot else {
-            AgentLogger.shared.warning(
-                "resolver: dns_apply_network_snapshot symbol missing — network profile not published"
-            )
-            return false
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: snapshot.payload),
-            let json = String(data: data, encoding: .utf8)
-        else {
-            AgentLogger.shared.error("resolver: failed to encode network snapshot")
-            return false
-        }
-        return json.withCString { p in fn(p) == 1 }
     }
 
     /// Replaces the entire allowlist LMDB contents in one transaction.

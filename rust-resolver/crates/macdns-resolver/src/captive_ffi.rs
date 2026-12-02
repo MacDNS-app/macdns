@@ -70,7 +70,7 @@ static DHCP_SERVERS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 #[cfg(feature = "test-hooks")]
 static TEST_PROBE_URL: OnceLock<RwLock<Option<String>>> = OnceLock::new();
 
-fn captive_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn captive_runtime() -> &'static tokio::runtime::Runtime {
     CAPTIVE_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -79,6 +79,12 @@ fn captive_runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("failed to build macdns-captive tokio runtime")
     })
+}
+
+pub(crate) fn current_http_transport_callback() -> Option<PlatformHttpTransportCallback> {
+    *CAPTIVE_HTTP_TRANSPORT_CALLBACK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
 }
 
 fn captive_detector() -> &'static CaptiveDetectorHandle {
@@ -114,7 +120,7 @@ fn test_probe_url_slot() -> &'static RwLock<Option<String>> {
 }
 
 #[cfg(feature = "test-hooks")]
-fn current_test_probe_url() -> Option<String> {
+pub(crate) fn current_test_probe_url() -> Option<String> {
     test_probe_url_slot()
         .read()
         .unwrap_or_else(|p| p.into_inner())

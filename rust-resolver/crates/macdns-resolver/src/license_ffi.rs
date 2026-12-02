@@ -54,7 +54,7 @@ static LICENSE_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static NEXT_ENGINE_HANDLE: AtomicU64 = AtomicU64::new(1);
 static LICENSE_ENGINES: OnceLock<Mutex<HashMap<u64, LicenseManager>>> = OnceLock::new();
 
-fn license_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn license_runtime() -> &'static tokio::runtime::Runtime {
     LICENSE_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -79,7 +79,7 @@ fn allocate_engine_handle() -> u64 {
 }
 
 #[cfg(unix)]
-fn native_monotonic_secs() -> f64 {
+pub(crate) fn native_monotonic_secs() -> f64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -93,12 +93,46 @@ fn native_monotonic_secs() -> f64 {
 }
 
 #[cfg(not(unix))]
-fn native_monotonic_secs() -> f64 {
+pub(crate) fn native_monotonic_secs() -> f64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_secs_f64()
+}
+
+pub(crate) fn native_fingerprint_provider() -> Arc<dyn Fn() -> Option<String> + Send + Sync> {
+    Arc::new(|| {
+        #[cfg(target_os = "macos")]
+        {
+            use macdns_license::fingerprint::{
+                resolve, HardwareIdentitySource, MachineIdentityResolution,
+            };
+            match resolve(
+                || crate::license_hardware_macos::MacosHardwareIdentitySource.read(),
+                |secs| std::thread::sleep(Duration::from_secs_f64(secs)),
+            ) {
+                MachineIdentityResolution::Fingerprint(fp) => Some(fp),
+                MachineIdentityResolution::Unreadable | MachineIdentityResolution::Unstable => None,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    })
+}
+
+pub(crate) fn native_host_metadata_provider(
+) -> Option<Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(Arc::new(crate::license_hardware_macos::read_host_metadata))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 fn build_fingerprint_provider(
@@ -125,25 +159,7 @@ fn build_fingerprint_provider(
         });
     }
 
-    Arc::new(|| {
-        #[cfg(target_os = "macos")]
-        {
-            use macdns_license::fingerprint::{
-                resolve, HardwareIdentitySource, MachineIdentityResolution,
-            };
-            match resolve(
-                || crate::license_hardware_macos::MacosHardwareIdentitySource.read(),
-                |secs| std::thread::sleep(Duration::from_secs_f64(secs)),
-            ) {
-                MachineIdentityResolution::Fingerprint(fp) => Some(fp),
-                MachineIdentityResolution::Unreadable | MachineIdentityResolution::Unstable => None,
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            None
-        }
-    })
+    native_fingerprint_provider()
 }
 
 fn engine_error_envelope(code: &str, message: impl Into<String>) -> String {
@@ -425,14 +441,7 @@ pub unsafe extern "C" fn dns_license_engine_create(
                 expected_host,
             )) as Arc<dyn KeygenHttpTransport>
         });
-        #[cfg(target_os = "macos")]
-        let host_metadata_provider: Option<
-            Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
-        > = Some(Arc::new(crate::license_hardware_macos::read_host_metadata));
-        #[cfg(not(target_os = "macos"))]
-        let host_metadata_provider: Option<
-            Arc<dyn Fn() -> macdns_license::client::MachineHostMetadata + Send + Sync>,
-        > = None;
+        let host_metadata_provider = native_host_metadata_provider();
 
         // Build within the persistent Tokio runtime context so tasks always see
         // the right runtime handle.

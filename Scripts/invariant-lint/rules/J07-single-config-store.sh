@@ -1,7 +1,7 @@
 #!/bin/sh
 # J7: `state.json` is the single source of truth for user config.
 #
-# Enforced mechanically as six properties:
+# Enforced mechanically as seven properties:
 #   1. PathResolver is the only place that names a config file or the support dir
 #   2. no Swift code writes the state file: the configuration core does
 #      (StateFileStore over `dns_config_store_json`), under its state.json.lock
@@ -10,12 +10,14 @@
 #   4. inside the App target, only the revision-aware store asks the core to
 #      write the state file
 #   5. no parallel persistence store (UserDefaults & friends) holds config
-#   6. the Agent's save transaction prepares, commits and rolls back inside the
-#      core's lock: its locked body runs only inside the closure that
-#      `saveFullConfigTransaction` hands to ConfigBindings.withStateFileLock,
-#      it is the only place that prepares a save, and it ends the core
-#      transaction before returning. A lock anywhere else in the file (the
-#      allowlist sync takes the same one) does not count.
+#   6. the Rust Agent's save transaction prepares, commits and rolls back inside
+#      the core's lock: `save_full_config` acquires
+#      `file_lock::acquire(&self.config.state_file)` before calling
+#      `save_full_config_locked`, nothing else calls `save_full_config_locked`
+#      or prepares a full-config save (in Rust or Swift Agent), and
+#      `PreparedTxGuard` discards the core transaction on Drop so it cannot
+#      outlive `state.json.lock`. A lock anywhere else in the file does not
+#      count.
 #   7. positive anchors: PathResolver still owns state.json and the App store
 #      still writes through cas_save_app_fallback
 set -u
@@ -27,16 +29,19 @@ rule_begin "J07 single config store" "single source of truth for user config"
 
 PATH_RESOLVER="$REPO_ROOT/Sources/Shared/PathResolver.swift"
 APP_STORE="$REPO_ROOT/Sources/MacDNS/Services/RevisionAwareConfigFileStore.swift"
-AGENT="$REPO_ROOT/Sources/MacDNSAgent/MacDNSAgent.swift"
+AGENT_RUST_DIR="$REPO_ROOT/rust-resolver/crates/macdns-agent/src"
+CONFIG_TX="$AGENT_RUST_DIR/config_tx.rs"
 
 require_file "$PATH_RESOLVER" || rule_end
 require_file "$APP_STORE" || rule_end
-require_file "$AGENT" || rule_end
+require_file "$CONFIG_TX" || rule_end
 
 SWIFT=$(swift_files "$REPO_ROOT/Sources")
 APP_SWIFT=$(swift_files "$REPO_ROOT/Sources/MacDNS")
 AGENT_SWIFT=$(swift_files "$REPO_ROOT/Sources/MacDNSAgent")
+AGENT_RUST=$(rust_files "$AGENT_RUST_DIR")
 assert_plain_paths "$SWIFT"
+assert_plain_paths "$AGENT_RUST"
 
 # The destination label, not the write call: `try data.write(` and
 # `to: PathResolver.stateFile,` land on separate lines after formatting.
@@ -84,23 +89,37 @@ lint_awk -v store_re='UserDefaults|NSUbiquitousKeyValueStore|AppStorage|CFPrefer
     -f "$AWKLIB" -f "$LINT_DIR/lib/J07-parallel-store.awk" $SWIFT
 report_stream "parallel persistence store outside the allowlist"
 
-# 6. The save transaction holds the core's lock from prepare to rollback. The
-#    core transaction exists only between prepare and discard, so commit and
-#    rollback cannot run outside the lock while both stay in the locked body.
-SAVE_LOCKED='saveFullConfigTransactionLocked'
-lint_awk -v fn_re='func[ ]+saveFullConfigTransaction[(]' \
-    -v lock_re='ConfigBindings[.]withStateFileLock[(]stateFile: stateFile[)]' \
-    -v call_re="${SAVE_LOCKED}[(]" \
-    -v subject="$AGENT" -v missing="no $SAVE_LOCKED call inside the closure saveFullConfigTransaction passes to the lock" \
-    -f "$AWKLIB" -f "$LINT_DIR/lib/J07-scoped-call.awk" $AGENT_SWIFT
+# 6. The save transaction holds the core's lock from prepare to rollback in
+#    Rust (`config_tx.rs`). The core transaction exists only between prepare
+#    and `PreparedTxGuard::drop`, so commit and rollback cannot run outside
+#    `state.json.lock`.
+lint_awk -v fn_re='fn[ ]+save_full_config[ ]*[(]' \
+    -v lock_re='file_lock::acquire[ ]*[(][ ]*&self[.]config[.]state_file[ ]*[)]' \
+    -v call_re='save_full_config_locked[ ]*[(]' \
+    -v subject="$CONFIG_TX" \
+    -v missing="no save_full_config_locked call under file_lock::acquire(&self.config.state_file) in save_full_config" \
+    -f "$AWKLIB" -f "$LINT_DIR/lib/J07-scoped-call.awk" $AGENT_RUST
 report_stream "the Agent's save transaction no longer holds the core's state.json.lock"
-lint_awk -v fn_re="func[ ]+${SAVE_LOCKED}[(]" \
-    -v call_re='StateFileStore[.]prepareFullConfigSave[(]' \
-    -v subject="$AGENT" -v missing="$SAVE_LOCKED no longer prepares the save" \
-    -f "$AWKLIB" -f "$LINT_DIR/lib/J07-scoped-call.awk" $AGENT_SWIFT
+
+lint_awk -v fn_re='fn[ ]+save_full_config_locked[ ]*[(]' \
+    -v call_re='"prepare_full_config_save"' \
+    -v match_strings=1 \
+    -v subject="$CONFIG_TX" \
+    -v missing="save_full_config_locked no longer prepares the save" \
+    -f "$AWKLIB" -f "$LINT_DIR/lib/J07-scoped-call.awk" $AGENT_RUST
 report_stream "save prepared outside the Agent's locked save transaction"
-require_region_present "$AGENT" "func[ ]+${SAVE_LOCKED}[(]" 'StateFileStore[.]discardTransaction[(]' \
-    "the Agent's locked save transaction no longer ends its core transaction, so a commit or rollback could run after the lock is released"
+
+lint_awk -v re='StateFileStore[.]prepareFullConfigSave[(]' \
+    -f "$AWKLIB" -f "$GREP_CODE_AWK" $AGENT_SWIFT
+report_stream "save prepared outside the Agent's locked save transaction"
+
+require_region_present "$CONFIG_TX" 'fn[ ]+save_full_config_locked[ ]*[(]' \
+    'let[ ]+(mut[ ]+)?(_[A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9_]*)[ ]*(:[^=]+)?=[ ]*PreparedTxGuard[ ]*[{]' \
+    "the Agent's locked save transaction no longer binds PreparedTxGuard, so a commit or rollback could run after the lock is released"
+
+require_region_present "$CONFIG_TX" 'impl[ ]+Drop[ ]+for[ ]+PreparedTxGuard' \
+    '"discard_full_config_tx"' \
+    "PreparedTxGuard's Drop no longer discards its core transaction via discard_full_config_tx"
 
 # 7. Positive anchors, so the rule cannot pass because the code vanished.
 require_present "$PATH_RESOLVER" 'appendingPathComponent[(]"state[.]json"[)]' \

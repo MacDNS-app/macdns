@@ -23,37 +23,114 @@ extension AgentLicenseControlling {
 
 final class LiveAgentLicenseController: AgentLicenseControlling, @unchecked Sendable {
     var onStatusChange: ((LicenseStatus, Bool) -> Void)? {
-        get { LicenseManager.shared.onStatusChange }
-        set { LicenseManager.shared.onStatusChange = newValue }
+        get { nil }
+        set {}
     }
 
     func cachedServiceAllowed() -> Bool {
-        LicenseManager.shared.cachedServiceAllowed()
+        MacDNSAgent.shared.licenseCachedServiceAllowed()
     }
 
     func ensureValidLicense() async -> Bool {
-        await LicenseManager.shared.ensureValidLicense()
+        await MacDNSAgent.shared.licenseEnsureValid()
     }
 
     func setServicesRunning(_ running: Bool) {
-        LicenseManager.shared.setServicesRunning(running)
+        MacDNSAgent.shared.licenseSetServicesRunning(running)
     }
 
     func reconcileAfterWake() {
-        LicenseManager.shared.reconcileAfterWake()
+        MacDNSAgent.shared.licenseReconcileAfterWake()
     }
 
     func getLicenseInfo() async -> LicenseInfo {
-        await LicenseManager.shared.getLicenseInfo()
+        await MacDNSAgent.shared.licenseGetInfo()
     }
 
     func activateLicense(key: String) async -> LicenseActivationResult {
-        await LicenseManager.shared.activateLicense(key: key)
+        await MacDNSAgent.shared.licenseActivate(key: key)
     }
 
     func validateLicense() async -> LicenseInfo {
-        await LicenseManager.shared.validateLicense()
+        await MacDNSAgent.shared.licenseValidate()
     }
+}
+
+enum CaptivePortalStatus: String, Equatable, CustomStringConvertible {
+    case unknown
+    case normal
+    case captive
+    case dnsIntercepted
+
+    var description: String { rawValue }
+}
+
+enum CaptivePortalRecheckTrigger: String, Equatable {
+    case serviceStart = "service-start"
+    case wake
+    case networkConfiguration = "network-configuration"
+
+    var ffiCode: Int32 {
+        switch self {
+        case .serviceStart: return 0
+        case .wake: return 1
+        case .networkConfiguration: return 2
+        }
+    }
+}
+
+enum CaptiveConnectivityOutcome: Equatable, CustomStringConvertible {
+    case healthy
+    case captive
+    case compatibilityRequired(portalCleared: Bool)
+
+    var status: CaptivePortalStatus {
+        switch self {
+        case .healthy:
+            return .normal
+        case .captive:
+            return .captive
+        case .compatibilityRequired:
+            return .dnsIntercepted
+        }
+    }
+
+    var wireValue: String {
+        switch self {
+        case .healthy:
+            return "healthy"
+        case .captive:
+            return "captive"
+        case .compatibilityRequired(portalCleared: false):
+            return "compatibility_required_not_cleared"
+        case .compatibilityRequired(portalCleared: true):
+            return "compatibility_required_cleared"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .healthy:
+            return "healthy"
+        case .captive:
+            return "captive"
+        case .compatibilityRequired(let portalCleared):
+            return "compatibility-required(portal-cleared=\(portalCleared))"
+        }
+    }
+}
+
+protocol CaptivePortalDetectorDelegate: AnyObject {
+    func captiveConnectivityOutcomeConfirmed(
+        from oldOutcome: CaptiveConnectivityOutcome?,
+        to newOutcome: CaptiveConnectivityOutcome,
+        callbackLifecycleGeneration: UInt64
+    )
+
+    func captivePortalResolverPreparationRequested(
+        probeGeneration: UInt64,
+        callbackLifecycleGeneration: UInt64
+    )
 }
 
 protocol AgentCaptivePortalDetecting: AnyObject {
@@ -76,7 +153,21 @@ extension AgentCaptivePortalDetecting {
     func supersedePendingCallbacks() {}
 }
 
-extension CaptivePortalDetector: AgentCaptivePortalDetecting {}
+/// No-op host seam used by `AgentTestEnvironment.live`: production runs the
+/// real Rust `macdns_captive::detector::CaptiveDetectorHandle` directly inside
+/// `AgentEngine`.
+final class NoopAgentCaptivePortalDetector: AgentCaptivePortalDetecting {
+    weak var delegate: CaptivePortalDetectorDelegate?
+
+    func invalidateForNetworkTransition() {}
+    func getCurrentStatus() -> CaptivePortalStatus { .unknown }
+    func forceRecheck(trigger _: CaptivePortalRecheckTrigger, callbackLifecycleGeneration _: UInt64) {}
+    func scheduleRetryAfterResolverPreparationFailure(
+        callbackLifecycleGeneration _: UInt64,
+        failureCount _: Int,
+        maxFailures _: Int
+    ) {}
+}
 
 protocol AgentProxyControlHandling: AnyObject {
     func ensureSessionInstalled()
@@ -219,7 +310,7 @@ struct AgentTestEnvironment {
             queryHistoryDB: PathResolver.queryHistoryDB,
             allowlistDB: PathResolver.allowlistDB,
             licenseAdmission: LiveAgentLicenseController(),
-            captivePortalDetector: CaptivePortalDetector.shared,
+            captivePortalDetector: NoopAgentCaptivePortalDetector(),
             proxyControlClient: nil,
             updateCheckerEnabled: true,
             maintenanceEnabled: true,

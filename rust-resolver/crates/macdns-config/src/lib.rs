@@ -26,6 +26,7 @@ pub mod policy_structural;
 pub mod state_file;
 pub mod store_normalization;
 mod store_read;
+pub use store_read::{build_full_config_read_wire_json, foundation_project};
 pub mod store_recovery;
 pub mod store_revision;
 pub mod store_write;

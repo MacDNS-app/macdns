@@ -42,16 +42,27 @@ LINT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 rule_begin "J18 network-ready gate" "Agent-originated external network work"
 
 AGENT_DIR="$REPO_ROOT/Sources/MacDNSAgent"
+AGENT_MAIN="$AGENT_DIR/MacDNSAgent.swift"
+AGENT_RUST_DIR="$REPO_ROOT/rust-resolver/crates/macdns-agent/src"
+LIFECYCLE="$AGENT_RUST_DIR/lifecycle.rs"
+AGENT_FFI="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
 INV="$LINT_TMP.inventory"
-trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$INV"' EXIT HUP INT TERM
+RUST_INV="$LINT_TMP.rust.inventory"
+BRIDGE_INV="$LINT_TMP.bridge.inventory"
+trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$INV" "$RUST_INV" "$BRIDGE_INV"' EXIT HUP INT TERM
 
 if [ ! -d "$AGENT_DIR" ]; then
     report "$AGENT_DIR" 0 "the agent target is missing; the invariant's subject moved"
     rule_end
 fi
+require_file "$AGENT_MAIN" || rule_end
+require_file "$LIFECYCLE" || rule_end
+require_file "$AGENT_FFI" || rule_end
 
 AGENT_SWIFT=$(swift_files "$AGENT_DIR")
+AGENT_RUST=$(rust_files "$AGENT_RUST_DIR")
 assert_plain_paths "$AGENT_SWIFT"
+assert_plain_paths "$AGENT_RUST"
 if [ -z "$AGENT_SWIFT" ]; then
     report "$AGENT_DIR" 0 "no Swift source in the agent target; the rule checked nothing"
     rule_end
@@ -73,10 +84,35 @@ lint_awk -v tokens="$TOKENS" -v scope="$AGENT_DIR" -v inventory_out="$INV" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J18-network-gate.awk" $AGENT_SWIFT
 report_stream "network-ready gate"
 
+# Rust agent gate: every `start_blocklist_scheduler(` in macdns-agent/src/ must
+# sit inside `network_ready_gate.run(` / `gate.run(` (or a positive
+# `network_ready_gate.is_ready()` guard), and `lifecycle.rs` must retain at
+# least one `network_ready_gate.run(` gated scheduler start.
+lint_awk -v lifecycle="$LIFECYCLE" -v inventory_out="$RUST_INV" \
+    -f "$AWKLIB" -f "$LINT_DIR/lib/J18-rust-gate.awk" $AGENT_RUST
+report_stream "Rust network-ready gate"
+
+# Swift-to-Rust bridge: MacDNSAgent.swift must bridge `networkReadyGate.run`
+# into `engine_network_ready_mark`, nothing may fire it outside the gate, and
+# no Swift agent source may set `network_ready_initially_open` to anything
+# other than literal `false`.
+lint_awk -v subject="$AGENT_MAIN" -v inventory_out="$BRIDGE_INV" \
+    -f "$AWKLIB" -f "$LINT_DIR/lib/J18-swift-bridge.awk" $AGENT_SWIFT
+report_stream "network-ready gate bridge"
+
+# Rust FFI handle config & AgentEngine gate construction: `agent_ffi.rs` must
+# default `network_ready_initially_open` to false (closed) and construct
+# `AgentEngine`'s gate closed unless explicitly opted in.
+lint_awk -v subject="$AGENT_FFI" \
+    -f "$AWKLIB" -f "$LINT_DIR/lib/J18-agent-ffi.awk" "$AGENT_FFI"
+report_stream "Rust FFI network-ready gate default"
+
 # The discovered table, on request. Written to a file rather than stderr because
 # lint_awk reserves a scanner's stderr for crash diagnostics.
-if [ -n "${J18_INVENTORY:-}" ] && [ -s "$INV" ]; then
-    cat "$INV"
+if [ -n "${J18_INVENTORY:-}" ]; then
+    [ -s "$INV" ] && cat "$INV"
+    [ -s "$RUST_INV" ] && cat "$RUST_INV"
+    [ -s "$BRIDGE_INV" ] && cat "$BRIDGE_INV"
 fi
 
 rule_end

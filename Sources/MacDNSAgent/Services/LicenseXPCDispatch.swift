@@ -15,11 +15,6 @@ struct LicenseXPCDispatch: Sendable {
     let validate: @Sendable () async -> Bool
     let info: @Sendable () async -> LicenseInfo
 
-    static let live = LicenseXPCDispatch(
-        validate: { await LicenseManager.shared.ensureValidLicense() },
-        info: { await LicenseManager.shared.getLicenseInfo() }
-    )
-
     func ensureValidLicense(reply: @escaping @Sendable (Bool) -> Void) {
         Task { [validate] in
             reply(await validate())

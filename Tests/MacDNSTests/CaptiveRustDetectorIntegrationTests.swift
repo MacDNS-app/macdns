@@ -12,6 +12,169 @@ private typealias CaptiveSetIntervalsMsFn = @convention(c) (UInt64, UInt64, UInt
 private typealias CaptiveSetNetworkDNSProbePortFn = @convention(c) (UInt16) -> Int32
 private typealias CaptiveSetWarmupMsFn = @convention(c) (UInt64) -> Int32
 
+private let captiveTestEventCallback: CaptiveBindings.CaptiveEventCallbackFn = {
+    eventKind, oldCode, newCode, probeGen, lifecycleGen, diagnostics in
+    let epoch = CaptiveFFITestDetector.shared.currentDispatchEpoch()
+    DispatchQueue.main.async {
+        CaptiveFFITestDetector.shared.handleRustEvent(
+            eventKind: eventKind,
+            oldCode: oldCode,
+            newCode: newCode,
+            probeGen: probeGen,
+            lifecycleGen: lifecycleGen,
+            diagnostics: diagnostics,
+            capturedEpoch: epoch
+        )
+    }
+}
+
+private let captiveTestDhcpRefreshCallback: CaptiveBindings.CaptiveDHCPRefreshCallbackFn = {
+    CaptiveFFITestDetector.shared.refreshDHCPServersForProbe()
+}
+
+/// File-private test harness wrapping the `captive_ffi` C exports so all 6
+/// integration tests keep exercising `captive_ffi` directly after
+/// `CaptivePortalDetector.swift` moved into Rust `AgentEngine`.
+private final class CaptiveFFITestDetector: AgentCaptivePortalDetecting {
+    static let shared = CaptiveFFITestDetector()
+
+    weak var delegate: CaptivePortalDetectorDelegate?
+
+    private let dhcpServersProviderLock = NSLock()
+    private var dhcpServersProvider: (() -> [String])?
+    private let eventDeliveryLock = NSLock()
+    private var dispatchEpoch: UInt64 = 0
+    private var callbacksInstalled = false
+
+    private init() {
+        ensureCallbacksRegistered()
+    }
+
+    func setDHCPServersProviderForTesting(_ provider: (() -> [String])?) {
+        dhcpServersProviderLock.withLock { dhcpServersProvider = provider }
+    }
+
+    fileprivate func refreshDHCPServersForProbe() {
+        let provider = dhcpServersProviderLock.withLock { dhcpServersProvider }
+        let servers = provider?() ?? []
+        _ = CaptiveBindings.setDHCPServers(servers)
+    }
+
+    private func ensureCallbacksRegistered() {
+        let alreadyInstalled = eventDeliveryLock.withLock { callbacksInstalled }
+        guard !alreadyInstalled else { return }
+        let eventOK = CaptiveBindings.setEventCallback(captiveTestEventCallback)
+        let dhcpOK = CaptiveBindings.setDHCPRefreshCallback(captiveTestDhcpRefreshCallback)
+        if eventOK && dhcpOK {
+            eventDeliveryLock.withLock { callbacksInstalled = true }
+        }
+    }
+
+    func currentDispatchEpoch() -> UInt64 {
+        eventDeliveryLock.withLock { dispatchEpoch }
+    }
+
+    func invalidateForNetworkTransition() {
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.invalidateNetwork()
+            dispatchEpoch &+= 1
+        }
+    }
+
+    func supersedePendingCallbacks() {
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.supersedePendingProbes()
+            dispatchEpoch &+= 1
+        }
+    }
+
+    func getCurrentStatus() -> CaptivePortalStatus {
+        switch CaptiveBindings.getStatus() {
+        case 1: return .normal
+        case 2: return .captive
+        case 3: return .dnsIntercepted
+        default: return .unknown
+        }
+    }
+
+    func forceRecheck(
+        trigger: CaptivePortalRecheckTrigger,
+        callbackLifecycleGeneration: UInt64
+    ) {
+        ensureCallbacksRegistered()
+        refreshDHCPServersForProbe()
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.forceRecheck(
+                trigger: trigger.ffiCode,
+                lifecycleGeneration: callbackLifecycleGeneration
+            )
+        }
+    }
+
+    func scheduleRetryAfterResolverPreparationFailure(
+        callbackLifecycleGeneration: UInt64,
+        failureCount: Int,
+        maxFailures: Int
+    ) {
+        ensureCallbacksRegistered()
+        eventDeliveryLock.withLock {
+            dispatchEpoch &+= 1
+            _ = CaptiveBindings.schedulePrepRetry(
+                lifecycleGeneration: callbackLifecycleGeneration,
+                failureCount: Int32(clamping: failureCount),
+                maxFailures: Int32(clamping: maxFailures)
+            )
+        }
+    }
+
+    func handleRustEvent(
+        eventKind: Int32,
+        oldCode: Int32,
+        newCode: Int32,
+        probeGen: UInt64,
+        lifecycleGen: UInt64,
+        diagnostics _: UInt64,
+        capturedEpoch: UInt64
+    ) {
+        eventDeliveryLock.withLock {
+            guard
+                dispatchEpoch == capturedEpoch,
+                CaptiveBindings.currentProbeGeneration() == probeGen
+            else { return }
+            switch eventKind {
+            case 1:
+                guard let newOutcome = Self.decodeOutcome(newCode) else { return }
+                let oldOutcome = Self.decodeOutcome(oldCode)
+                delegate?.captiveConnectivityOutcomeConfirmed(
+                    from: oldOutcome,
+                    to: newOutcome,
+                    callbackLifecycleGeneration: lifecycleGen
+                )
+            case 2:
+                delegate?.captivePortalResolverPreparationRequested(
+                    probeGeneration: probeGen,
+                    callbackLifecycleGeneration: lifecycleGen
+                )
+            default:
+                break
+            }
+        }
+    }
+
+    private static func decodeOutcome(_ code: Int32) -> CaptiveConnectivityOutcome? {
+        switch code {
+        case 0: return .healthy
+        case 1: return .captive
+        case 2: return .compatibilityRequired(portalCleared: false)
+        case 3: return .compatibilityRequired(portalCleared: true)
+        default: return nil
+        }
+    }
+}
+
 final class AtomicIntBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Int
@@ -297,7 +460,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
         if let fn: CaptiveSetWarmupMsFn = CoreDylib.shared.symbol("dns_test_captive_set_warmup_ms") {
             _ = fn(UInt64.max)
         }
-        CaptivePortalDetector.shared.setDHCPServersProviderForTesting(nil)
+        CaptiveFFITestDetector.shared.setDHCPServersProviderForTesting(nil)
     }
 
     func testCaptiveRedirectConfirmsCaptiveAndInvalidateResetsToUnknown() throws {
@@ -308,7 +471,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
                 body: Data()
             )
         }
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         let delegate = RecordingCaptiveDetectorDelegate()
 
         defer {
@@ -355,7 +518,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
                 body: successBody
             )
         }
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         let delegate = RecordingCaptiveDetectorDelegate()
 
         defer {
@@ -418,7 +581,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
                 body: successBody
             )
         }
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         let delegate = RecordingCaptiveDetectorDelegate()
 
         defer {
@@ -484,7 +647,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
                 body: successBody
             )
         }
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         let delegate = RecordingCaptiveDetectorDelegate()
 
         defer {
@@ -555,7 +718,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
         }
 
         let dhcpRefreshCount = AtomicIntBox(0)
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         let monitor = StubAgentNetworkAndWakeMonitor(
             isConnected: true,
             networkIdentity: "wifi-doh-blocked",
@@ -678,7 +841,7 @@ final class CaptiveRustDetectorIntegrationTests: XCTestCase {
     }
 
     func testInvalidationSerializesWithMainQueueEventDeliveryAndDropsStaleHealthyOutcome() throws {
-        let detector = CaptivePortalDetector.shared
+        let detector = CaptiveFFITestDetector.shared
         defer {
             detector.delegate = nil
             detector.invalidateForNetworkTransition()

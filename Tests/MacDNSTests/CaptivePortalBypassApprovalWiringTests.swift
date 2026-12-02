@@ -8,13 +8,14 @@ import XCTest
 
 @testable import MacDNSAgent
 
-/// The approval is the only writer of `captiveFullBypassApproval`, so it decides
-/// whether the whole DNS security model can be switched off. `MacDNSAgent`, the
-/// `XPCClient` and `AppViewModel` cannot be instantiated in a test process, so
-/// the pure policy is covered in `CaptivePortalDecisionPolicyTests` and the
-/// selected source structure that reaches it is checked here. Source checks do
-/// not execute the agent or its timers.
+/// The approval is the only writer of `captive_full_bypass_approval`, so it decides
+/// whether the whole DNS security model can be switched off. The pure policy is
+/// covered in `CaptivePortalDecisionPolicyTests` and `macdns-agent` unit tests;
+/// the selected source structure in `captive_orch.rs`, `MacDNSXPCProtocol`, and
+/// `XPCClient.swift` is checked here.
 final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
+    private static let captiveOrchPath = "rust-resolver/crates/macdns-agent/src/captive_orch.rs"
+
     func testXPCInterfaceExposesTheApprovalEntrypoint() throws {
         let description = protocol_getMethodDescription(
             MacDNSXPCProtocol.self,
@@ -30,24 +31,24 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     }
 
     /// The grant must bind to the network attached at grant time and must come
-    /// from `CaptivePortalFullBypassApproval.grant`, whose deadline is derived
+    /// from `CaptivePortalFullBypassApproval::grant`, whose deadline is derived
     /// from the grant instant, never from a probe result.
     func testAgentGrantsOnlyANetworkBoundApproval() throws {
         let body = try methodBody(
-            of: "func approveCaptivePortalBypass",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "pub fn approve_captive_bypass",
+            in: Self.captiveOrchPath
         )
 
         XCTAssertTrue(
-            body.contains("NetworkMonitor.currentNetworkIdentity()"),
+            body.contains("self.host.current_network_identity()"),
             "the approval must bind to the currently attached network"
         )
         XCTAssertTrue(
-            body.contains(".grant(") && body.contains("networkIdentity: identity"),
+            body.contains("CaptivePortalFullBypassApproval::grant(identity, now)"),
             "the approval must come from the grant factory bound to that identity"
         )
         XCTAssertTrue(
-            body.contains("reply(false)"),
+            body.contains("return false;"),
             "an unidentifiable network must refuse the grant"
         )
     }
@@ -68,43 +69,22 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
 
     /// Pressing the button while the constrained compatibility mode is already
     /// running has to change something. A probe re-confirmation cannot deliver
-    /// the approval: `CaptivePortalDetector` only calls the delegate when the
-    /// confirmed outcome changes, and a portal that keeps answering
-    /// `.captive` never changes it, so the grant has to be applied on its own.
-    func testAGrantedApprovalAppliesToAPortalTheDetectorAlreadySuspects() {
-        XCTAssertTrue(
-            CaptiveApprovalActivationPolicy.appliesImmediately(
-                detectorStatus: .captive,
-                fullBypassActive: false
-            )
-        )
-        XCTAssertTrue(
-            CaptiveApprovalActivationPolicy.appliesImmediately(
-                detectorStatus: .dnsIntercepted,
-                fullBypassActive: false
-            )
-        )
+    /// the approval, so the grant has to be applied on its own.
+    func testAGrantedApprovalAppliesToAPortalTheDetectorAlreadySuspects() throws {
+        XCTAssertTrue(try evalAppliesImmediately(detectorStatus: "captive", fullBypassActive: false))
+        XCTAssertTrue(try evalAppliesImmediately(detectorStatus: "dns_intercepted", fullBypassActive: false))
     }
 
-    func testAGrantedApprovalChangesNothingWithoutASuspectedPortal() {
+    func testAGrantedApprovalChangesNothingWithoutASuspectedPortal() throws {
         XCTAssertFalse(
-            CaptiveApprovalActivationPolicy.appliesImmediately(
-                detectorStatus: .normal,
-                fullBypassActive: false
-            ),
+            try evalAppliesImmediately(detectorStatus: "normal", fullBypassActive: false),
             "an approval must not switch protection off on a healthy network"
         )
         XCTAssertFalse(
-            CaptiveApprovalActivationPolicy.appliesImmediately(
-                detectorStatus: .unknown,
-                fullBypassActive: false
-            )
+            try evalAppliesImmediately(detectorStatus: "unknown", fullBypassActive: false)
         )
         XCTAssertFalse(
-            CaptiveApprovalActivationPolicy.appliesImmediately(
-                detectorStatus: .captive,
-                fullBypassActive: true
-            ),
+            try evalAppliesImmediately(detectorStatus: "captive", fullBypassActive: true),
             "a bypass that is already running needs no second transition"
         )
     }
@@ -113,21 +93,11 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     /// every status that could have justified the grant. Restoring only for
     /// `.captive` would drop a known-intercepted network into unconstrained
     /// resolution.
-    func testLeavingTheBypassCoversEveryStatusAGrantCouldHaveCovered() {
-        XCTAssertTrue(
-            CaptiveApprovalActivationPolicy.needsConstrainedForwarding(.captive)
-        )
-        XCTAssertTrue(
-            CaptiveApprovalActivationPolicy.needsConstrainedForwarding(
-                .dnsIntercepted
-            )
-        )
-        XCTAssertFalse(
-            CaptiveApprovalActivationPolicy.needsConstrainedForwarding(.normal)
-        )
-        XCTAssertFalse(
-            CaptiveApprovalActivationPolicy.needsConstrainedForwarding(.unknown)
-        )
+    func testLeavingTheBypassCoversEveryStatusAGrantCouldHaveCovered() throws {
+        XCTAssertTrue(try evalNeedsConstrainedForwarding(detectorStatus: "captive"))
+        XCTAssertTrue(try evalNeedsConstrainedForwarding(detectorStatus: "dns_intercepted"))
+        XCTAssertFalse(try evalNeedsConstrainedForwarding(detectorStatus: "normal"))
+        XCTAssertFalse(try evalNeedsConstrainedForwarding(detectorStatus: "unknown"))
     }
 
     /// The reconciliation pass reads the approval, then acts on it outside that
@@ -135,23 +105,23 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     /// the stale one would kill the new approval before its transition runs.
     func testRevocationStopsWhenTheApprovalItReadWasReplaced() throws {
         let body = try methodBody(
-            of: "private func reconcileCaptiveFullBypassAuthorization",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn reconcile_captive_full_bypass_authorization",
+            in: Self.captiveOrchPath
         )
         let branch = try XCTUnwrap(
-            body.range(of: "case .revokeBypass:"),
-            "reconciliation must handle .revokeBypass"
+            body.range(of: "CaptiveFullBypassContinuation::RevokeBypass => {"),
+            "reconciliation must handle RevokeBypass"
         )
         let revocation = String(body[branch.upperBound...])
 
         let clear = try XCTUnwrap(
             revocation.range(
-                of: "guard clearCaptiveFullBypassApproval(approval) else { return }"
+                of: "if !self.clear_captive_full_bypass_approval(approval_record.as_ref()) {"
             ),
             "revocation must abort when the approval it evaluated is no longer current"
         )
         let restore = try XCTUnwrap(
-            revocation.range(of: "restoreProtectionAfterApprovalLapsed(")
+            revocation.range(of: "self.restore_protection_after_approval_lapsed(")
         )
 
         XCTAssertTrue(
@@ -160,44 +130,53 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
         )
     }
 
-    /// Structurally requires a direct rearm in the keep branch. Timer behavior
-    /// is outside this source check.
+    /// Structurally requires a direct rearm in the keep branch.
     func testKeepBypassSourceBranchContainsADirectDeadlineRearm() throws {
         let body = try methodBody(
-            of: "private func reconcileCaptiveFullBypassAuthorization",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn reconcile_captive_full_bypass_authorization",
+            in: Self.captiveOrchPath
         )
 
         XCTAssertTrue(
             keptBypassHasScopedRearm(in: body),
-            "the .keepBypass branch must directly rearm the deadline"
+            "the KeepBypass branch must directly rearm the deadline"
         )
     }
 
-    /// Checks retry placement under the still-bypassed condition, not whether
-    /// a timer fires or a resolver restart succeeds.
+    /// Checks retry placement under the still-bypassed condition.
     func testRestorationSourceSchedulesRetryInsideStillBypassedGuard() throws {
         let body = try methodBody(
-            of: "private func restoreProtectionAfterApprovalLapsed",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn restore_protection_after_approval_lapsed",
+            in: Self.captiveOrchPath
         )
 
         XCTAssertTrue(
             restorationHasScopedRetry(in: body),
-            "the still-bypassed guard must schedule a retry before returning"
+            "the still-bypassed branch must schedule a retry before returning"
         )
     }
 
     func testRearmGuardRejectsACallMovedToAnotherSwitchCase() throws {
         let body = try methodBody(
-            of: "private func reconcileCaptiveFullBypassAuthorization",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn reconcile_captive_full_bypass_authorization",
+            in: Self.captiveOrchPath
         )
         let moved = body.replacingOccurrences(
             of:
-                "case .keepBypass:\n            rearmCaptiveApprovalExpiryTimer(for: approval)\n        case .dropApproval:",
+                """
+                            CaptiveFullBypassContinuation::KeepBypass => {
+                                self.rearm_captive_approval_expiry_timer(approval.as_ref());
+                            }
+                            CaptiveFullBypassContinuation::DropApproval => {
+                """,
             with:
-                "case .keepBypass:\n            return\n        case .dropApproval:\n            rearmCaptiveApprovalExpiryTimer(for: approval)"
+                """
+                            CaptiveFullBypassContinuation::KeepBypass => {
+                                return;
+                            }
+                            CaptiveFullBypassContinuation::DropApproval => {
+                                self.rearm_captive_approval_expiry_timer(approval.as_ref());
+                """
         )
 
         XCTAssertNotEqual(moved, body, "The mutation must move the rearm call")
@@ -205,21 +184,23 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     }
 
     private func keptBypassHasScopedRearm(in body: String) -> Bool {
-        guard let start = body.range(of: "\n        case .keepBypass:") else { return false }
+        guard let start = body.range(of: "CaptiveFullBypassContinuation::KeepBypass => {") else {
+            return false
+        }
         let remainder = body[start.upperBound...]
-        guard let end = remainder.range(of: "\n        case ") else { return false }
+        guard let end = remainder.range(of: "\n            }") else { return false }
         return remainder[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
-            == "rearmCaptiveApprovalExpiryTimer(for: approval)"
+            == "self.rearm_captive_approval_expiry_timer(approval.as_ref());"
     }
 
     func testRearmGuardRejectsAnUnreachableCallInTheKeepBranch() throws {
         let body = try methodBody(
-            of: "private func reconcileCaptiveFullBypassAuthorization",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn reconcile_captive_full_bypass_authorization",
+            in: Self.captiveOrchPath
         )
         let unreachable = body.replacingOccurrences(
-            of: "case .keepBypass:",
-            with: "case .keepBypass:\n            return"
+            of: "CaptiveFullBypassContinuation::KeepBypass => {",
+            with: "CaptiveFullBypassContinuation::KeepBypass => {\n                return;"
         )
 
         XCTAssertNotEqual(unreachable, body)
@@ -228,11 +209,10 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
 
     func testRetryGuardRejectsACallMovedOutsideTheStillBypassedBranch() throws {
         let body = try methodBody(
-            of: "private func restoreProtectionAfterApprovalLapsed",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn restore_protection_after_approval_lapsed",
+            in: Self.captiveOrchPath
         )
-        let call =
-            "startCaptiveApprovalExpiryTimer(\n                firingIn: Self.captiveProtectionRestoreRetryInterval\n            )"
+        let call = "self.start_captive_approval_expiry_timer(retry_secs);"
         let moved = body.replacingOccurrences(of: call, with: "") + "\n" + call
 
         XCTAssertTrue(body.contains(call), "The mutation must move an existing retry call")
@@ -241,16 +221,16 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
 
     func testRetryGuardRejectsAnUnreachableCallAndAnInvertedCondition() throws {
         let body = try methodBody(
-            of: "private func restoreProtectionAfterApprovalLapsed",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn restore_protection_after_approval_lapsed",
+            in: Self.captiveOrchPath
         )
         let unreachable = body.replacingOccurrences(
-            of: "            startCaptiveApprovalExpiryTimer(",
-            with: "            return\n            startCaptiveApprovalExpiryTimer("
+            of: "            self.start_captive_approval_expiry_timer(retry_secs);",
+            with: "            return;\n            self.start_captive_approval_expiry_timer(retry_secs);"
         )
         let inverted = body.replacingOccurrences(
-            of: "guard !lifecycleLock.withLock({ captivePortalBypassEnabled }) else {",
-            with: "guard lifecycleLock.withLock({ captivePortalBypassEnabled }) else {"
+            of: "if after_snap.captive_portal_bypass_enabled {",
+            with: "if !after_snap.captive_portal_bypass_enabled {"
         )
 
         XCTAssertNotEqual(unreachable, body)
@@ -260,16 +240,23 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     }
 
     private func restorationHasScopedRetry(in body: String) -> Bool {
-        let condition = "guard !lifecycleLock.withLock({ captivePortalBypassEnabled }) else {"
+        let condition = "if after_snap.captive_portal_bypass_enabled {"
         guard let start = body.range(of: condition) else { return false }
         let remainder = body[start.upperBound...]
         guard let end = remainder.range(of: "\n        }") else { return false }
         let branch = String(remainder[..<end.lowerBound])
-        let call =
-            "startCaptiveApprovalExpiryTimer(\n                firingIn: Self.captiveProtectionRestoreRetryInterval\n            )"
+        let call = "self.start_captive_approval_expiry_timer(retry_secs);"
         guard let retry = branch.range(of: call) else { return false }
         let beforeRetry = branch[..<retry.lowerBound]
-        return beforeRetry.range(of: #"(?m)^\s*return\b"#, options: .regularExpression) == nil
+        // Only the replacement-approval early-return block (`if after_snap.has_approval() { ... }`)
+        // may return before scheduling retry.
+        let strippedApprovalGuard: String
+        if let guardEnd = beforeRetry.range(of: "            }") {
+            strippedApprovalGuard = String(beforeRetry[guardEnd.upperBound...])
+        } else {
+            strippedApprovalGuard = String(beforeRetry)
+        }
+        return strippedApprovalGuard.range(of: #"(?m)^\s*return\b"#, options: .regularExpression) == nil
     }
 
     /// Runtime state only: a `Codable` approval could be written into
@@ -286,39 +273,63 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
     /// either window past its deadline.
     func testWakeAndApprovalExpiryUseWallClockAndReconcileOnWake() throws {
         let timerBody = try methodBody(
-            of: "private func startCaptiveApprovalExpiryTimer",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "pub fn start_captive_approval_expiry_timer",
+            in: Self.captiveOrchPath
         )
         XCTAssertTrue(
-            timerBody.contains("wallDeadline:"),
+            timerBody.contains("self.clock.now_unix_secs()"),
             "approval expiry timer must schedule against wall-clock time so macOS sleep does not extend the 900s bypass window"
         )
         XCTAssertFalse(
-            timerBody.contains("timer.schedule(deadline:"),
-            "approval expiry timer must not use monotonic DispatchTime"
+            timerBody.contains("Instant::now()"),
+            "approval expiry timer must not use monotonic Instant"
         )
 
         let wakeBody = try methodBody(
-            of: "func systemDidWake",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "pub fn system_did_wake",
+            in: Self.captiveOrchPath
         )
         XCTAssertTrue(
-            wakeBody.contains("reconcileAfterWake()"),
-            "systemDidWake must ask license admission to reconcile deadlines elapsed during sleep"
+            wakeBody.contains("self.license_reconcile_after_wake()"),
+            "system_did_wake must ask license admission to reconcile deadlines elapsed during sleep"
         )
         XCTAssertTrue(
-            wakeBody.contains("enqueueCaptiveApprovalReconciliation()"),
-            "systemDidWake must reconcile captive bypass approval expiry on wake"
+            wakeBody.contains("CaptiveOrchTask::ReconcileApproval"),
+            "system_did_wake must reconcile captive bypass approval expiry on wake"
         )
 
         let recoveryBody = try methodBody(
-            of: "private func completeVerifiedDirectDoHRecovery",
-            in: "Sources/MacDNSAgent/MacDNSAgent.swift"
+            of: "fn complete_verified_direct_doh_recovery",
+            in: Self.captiveOrchPath
         )
         XCTAssertTrue(
-            recoveryBody.contains("reconcileEffectiveForwardingMode("),
-            "completeVerifiedDirectDoHRecovery must reconcile isInForwardingMode when invalidated after disableForwarding()"
+            recoveryBody.contains("self.reconcile_effective_forwarding_mode("),
+            "complete_verified_direct_doh_recovery must reconcile is_in_forwarding_mode when invalidated after disable_forwarding()"
         )
+    }
+
+    // MARK: - Helpers
+
+    private func evalAppliesImmediately(
+        detectorStatus: String,
+        fullBypassActive: Bool
+    ) throws -> Bool {
+        let op = "approval_activation_applies_immediately"
+        let data = try CaptiveOp.run([
+            "op": op,
+            "detector_status": detectorStatus,
+            "full_bypass_active": fullBypassActive,
+        ]).get()
+        return try CaptiveOp.boolean(data, "applies_immediately", op: op).get()
+    }
+
+    private func evalNeedsConstrainedForwarding(detectorStatus: String) throws -> Bool {
+        let op = "approval_activation_needs_constrained_forwarding"
+        let data = try CaptiveOp.run([
+            "op": op,
+            "detector_status": detectorStatus,
+        ]).get()
+        return try CaptiveOp.boolean(data, "needs_constrained_forwarding", op: op).get()
     }
 
     // MARK: - Source inspection

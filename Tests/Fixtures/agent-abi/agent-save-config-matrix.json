@@ -1,0 +1,694 @@
+{
+  "comment": [
+    "Swift: MacDNSAgent.resolverOptions(from:), provider knob diff (dnssecEnabled/dohProviders), and MacDNSAgent.historySettingsOutcome(old:new:).",
+    "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "resolver_options empty config yields defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {}
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options all boolean toggles flipped",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dnssecEnabled": false,
+          "logQueriesEnabled": true,
+          "logRepliesEnabled": true,
+          "prefetchEnabled": false,
+          "serveExpiredEnabled": false,
+          "dnsAnswerRefinementEnabled": false
+        }
+      },
+      "baseline": {
+        "dnssec": false,
+        "log_queries": true,
+        "log_replies": true,
+        "prefetch": false,
+        "serve_expired": false,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": false
+      }
+    },
+    {
+      "name": "resolver_options partial override keeps unspecified defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "logQueriesEnabled": true,
+          "dohDispatchMode": "parallel"
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": true,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "parallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders canonicalized order and dedup",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": ["quad9", "cloudflare", "quad9"]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders drops unknown and case-mismatched ids",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": ["unknown", "Google", "quad9"]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders only unknown falls back to defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": ["unknown", "Cloudflare"]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders empty array falls back to defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": []
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders non-string array falls back to defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": ["quad9", 7, null]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohProviders wrong scalar type falls back to defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohProviders": "quad9"
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohDispatchMode sequentialTimeout",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohDispatchMode": "sequentialTimeout"
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "sequentialTimeout",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohDispatchMode unknown string falls back to default",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohDispatchMode": "roundRobin"
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options dohDispatchMode non-string falls back to default",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dohDispatchMode": 42
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "resolver_options wrong-typed bools fall back to defaults",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "dnssecEnabled": "false",
+          "logQueriesEnabled": "true",
+          "prefetchEnabled": "no",
+          "dnsAnswerRefinementEnabled": "no"
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true
+      }
+    },
+    {
+      "name": "provider_knob_differs both empty does not differ",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {},
+        "new": {}
+      },
+      "baseline": {
+        "differs": false
+      }
+    },
+    {
+      "name": "provider_knob_differs missing dnssec defaults to true matching explicit true",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {},
+        "new": {
+          "dnssecEnabled": true
+        }
+      },
+      "baseline": {
+        "differs": false
+      }
+    },
+    {
+      "name": "provider_knob_differs missing dnssec vs explicit false differs",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {},
+        "new": {
+          "dnssecEnabled": false
+        }
+      },
+      "baseline": {
+        "differs": true
+      }
+    },
+    {
+      "name": "provider_knob_differs explicit false vs missing dnssec differs",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dnssecEnabled": false
+        },
+        "new": {}
+      },
+      "baseline": {
+        "differs": true
+      }
+    },
+    {
+      "name": "provider_knob_differs explicit false vs explicit false does not differ",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dnssecEnabled": false
+        },
+        "new": {
+          "dnssecEnabled": false
+        }
+      },
+      "baseline": {
+        "differs": false
+      }
+    },
+    {
+      "name": "provider_knob_differs same dohProviders does not differ",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dohProviders": ["cloudflare", "google", "quad9"]
+        },
+        "new": {
+          "dohProviders": ["cloudflare", "google", "quad9"]
+        }
+      },
+      "baseline": {
+        "differs": false
+      }
+    },
+    {
+      "name": "provider_knob_differs changed dohProviders subset differs",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dohProviders": ["cloudflare", "google", "quad9"]
+        },
+        "new": {
+          "dohProviders": ["cloudflare", "quad9"]
+        }
+      },
+      "baseline": {
+        "differs": true
+      }
+    },
+    {
+      "name": "provider_knob_differs missing dohProviders vs explicit default array differs",
+      "note": "resolverArrayKnobDiffers compares raw arrays with [] fallback, not canonicalized defaults.",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {},
+        "new": {
+          "dohProviders": ["cloudflare", "google", "quad9"]
+        }
+      },
+      "baseline": {
+        "differs": true
+      }
+    },
+    {
+      "name": "provider_knob_differs reordered dohProviders differs",
+      "note": "Raw array comparison treats different element order as a change.",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dohProviders": ["cloudflare", "quad9"]
+        },
+        "new": {
+          "dohProviders": ["quad9", "cloudflare"]
+        }
+      },
+      "baseline": {
+        "differs": true
+      }
+    },
+    {
+      "name": "provider_knob_differs non-bounce live knobs changed does not differ",
+      "meta": {
+        "op": "provider_knob_differs",
+        "old": {
+          "dnssecEnabled": true,
+          "dohProviders": ["cloudflare", "google", "quad9"],
+          "logQueriesEnabled": false,
+          "logRepliesEnabled": false,
+          "prefetchEnabled": true,
+          "serveExpiredEnabled": true,
+          "dohDispatchMode": "staggeredParallel",
+          "dnsAnswerRefinementEnabled": true
+        },
+        "new": {
+          "dnssecEnabled": true,
+          "dohProviders": ["cloudflare", "google", "quad9"],
+          "logQueriesEnabled": true,
+          "logRepliesEnabled": true,
+          "prefetchEnabled": false,
+          "serveExpiredEnabled": false,
+          "dohDispatchMode": "parallel",
+          "dnsAnswerRefinementEnabled": false
+        }
+      },
+      "baseline": {
+        "differs": false
+      }
+    },
+    {
+      "name": "history_settings_outcome both empty unchanged",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {}
+      },
+      "baseline": {
+        "outcome": "unchanged",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome empty old vs explicit defaults unchanged",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryEnabled": true,
+          "queryHistoryRetentionDays": 30,
+          "popularPrefetchCount": 0,
+          "popularPrefetchDays": 7
+        }
+      },
+      "baseline": {
+        "outcome": "unchanged",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome whole double in persisted old equals int in new",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {
+          "queryHistoryRetentionDays": 30.0,
+          "popularPrefetchDays": 7.0
+        },
+        "new": {
+          "queryHistoryRetentionDays": 30,
+          "popularPrefetchDays": 7
+        }
+      },
+      "baseline": {
+        "outcome": "unchanged",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome disable history applies",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryEnabled": false
+        }
+      },
+      "baseline": {
+        "outcome": "apply",
+        "enabled": false,
+        "retention_days": 30,
+        "popular_count": 0,
+        "popular_days": 7,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome custom valid settings apply",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryEnabled": true,
+          "queryHistoryRetentionDays": 90,
+          "popularPrefetchCount": 500,
+          "popularPrefetchDays": 14
+        }
+      },
+      "baseline": {
+        "outcome": "apply",
+        "enabled": true,
+        "retention_days": 90,
+        "popular_count": 500,
+        "popular_days": 14,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome identical custom settings unchanged",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {
+          "queryHistoryEnabled": false,
+          "queryHistoryRetentionDays": 90,
+          "popularPrefetchCount": 500,
+          "popularPrefetchDays": 14
+        },
+        "new": {
+          "queryHistoryEnabled": false,
+          "queryHistoryRetentionDays": 90,
+          "popularPrefetchCount": 500,
+          "popularPrefetchDays": 14
+        }
+      },
+      "baseline": {
+        "outcome": "unchanged",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome rejected invalid popularPrefetchCount",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "popularPrefetchCount": 300
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "popularPrefetchCount 300 is not one of 0, 100, 250, 500, 1000, 2000"
+      }
+    },
+    {
+      "name": "history_settings_outcome rejected invalid queryHistoryRetentionDays",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryRetentionDays": 8
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "queryHistoryRetentionDays 8 is not one of 7, 14, 30, 90"
+      }
+    },
+    {
+      "name": "history_settings_outcome rejected invalid popularPrefetchDays",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "popularPrefetchDays": 2
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "popularPrefetchDays 2 is not one of 1, 7, 14, 30"
+      }
+    },
+    {
+      "name": "history_settings_outcome rejected popularPrefetchDays exceeds retention",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryRetentionDays": 7,
+          "popularPrefetchDays": 30
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "popularPrefetchDays 30 is longer than queryHistoryRetentionDays 7"
+      }
+    },
+    {
+      "name": "history_settings_outcome rejected wrong type for queryHistoryEnabled",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {},
+        "new": {
+          "queryHistoryEnabled": "yes"
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "queryHistoryEnabled has the wrong type"
+      }
+    },
+    {
+      "name": "history_settings_outcome malformed old retention recovers to apply defaults",
+      "note": "A previous value the core rejects counts as a change because history stayed off at launch.",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {
+          "queryHistoryRetentionDays": 8
+        },
+        "new": {}
+      },
+      "baseline": {
+        "outcome": "apply",
+        "enabled": true,
+        "retention_days": 30,
+        "popular_count": 0,
+        "popular_days": 7,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome malformed old wrong type recovers to apply",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {
+          "queryHistoryEnabled": "yes"
+        },
+        "new": {
+          "queryHistoryEnabled": true,
+          "queryHistoryRetentionDays": 14,
+          "popularPrefetchCount": 100,
+          "popularPrefetchDays": 7
+        }
+      },
+      "baseline": {
+        "outcome": "apply",
+        "enabled": true,
+        "retention_days": 14,
+        "popular_count": 100,
+        "popular_days": 7,
+        "reason": null
+      }
+    },
+    {
+      "name": "history_settings_outcome malformed old and malformed new rejects new",
+      "meta": {
+        "op": "history_settings_outcome",
+        "old": {
+          "queryHistoryEnabled": "yes"
+        },
+        "new": {
+          "popularPrefetchCount": 300
+        }
+      },
+      "baseline": {
+        "outcome": "rejected",
+        "enabled": null,
+        "retention_days": null,
+        "popular_count": null,
+        "popular_days": null,
+        "reason": "popularPrefetchCount 300 is not one of 0, 100, 250, 500, 1000, 2000"
+      }
+    }
+  ]
+}

@@ -13,8 +13,8 @@ protocol AllowlistResolverBackend {
 
 extension ResolverModule: AllowlistResolverBackend {}
 
-/// Wraps the in-process allowlist FFI (`dns_allowlist_*`) exposed by the
-/// resolver dylib. LMDB ownership lives inside the resolver so the Swift
+/// Wraps the in-process allowlist orchestrator (`macdns_agent::allowlist_ops`)
+/// via `AgentBindings`. LMDB ownership lives inside the resolver so the Swift
 /// side never forks a helper.
 ///
 /// `ResolverModule.shared.setAllowlistPath(...)` runs once at agent startup and
@@ -22,12 +22,50 @@ extension ResolverModule: AllowlistResolverBackend {}
 /// method here is therefore safe while the resolver is stopped, which
 /// Preferences relies on to list and replace long before `start()`.
 class AllowlistManager {
-    static let shared = AllowlistManager()
+    static let shared = AllowlistManager(
+        stateFile: PathResolver.stateFile,
+        allowlistDB: PathResolver.allowlistDB
+    )
 
     private let resolver: AllowlistResolverBackend
+    private let stateFile: URL
+    private let handleBox: AgentHandleBox
 
-    init(resolver: AllowlistResolverBackend = ResolverModule.shared) {
+    init(
+        resolver: AllowlistResolverBackend = ResolverModule.shared,
+        stateFile: URL = PathResolver.stateFile,
+        allowlistDB: URL = PathResolver.allowlistDB
+    ) {
         self.resolver = resolver
+        self.stateFile = stateFile
+        let statePath = stateFile.path
+        let dbPath = allowlistDB.path
+        self.handleBox = AgentHandleBox {
+            (try? JSONSerialization.data(withJSONObject: [
+                "state_file": statePath,
+                "allowlist_db": dbPath,
+            ])) ?? Data("{}".utf8)
+        }
+    }
+
+    /// Copies the enabled entries from the handle's bound `state.json` into its
+    /// bound allowlist LMDB at launch, verifying both source and destination
+    /// paths under the handle's binding and `ALLOWLIST_INIT_LOCK`.
+    @discardableResult
+    func syncFromState() -> Bool {
+        guard (resolver as? ResolverModule) === ResolverModule.shared else {
+            return false
+        }
+        let handle = handleBox.ensureHandle()
+        guard handle != 0 else { return false }
+        let cmd = Data(#"{"op":"allowlist_sync_boot"}"#.utf8)
+        guard case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd),
+            let dict = raw as? [String: Any],
+            let synced = dict["synced"] as? Bool
+        else {
+            return false
+        }
+        return synced
     }
 
     /// Publishes the authoritative allowlist as a single atomic replacement.
@@ -36,6 +74,25 @@ class AllowlistManager {
     /// replacement itself either commits in full or leaves LMDB untouched.
     @discardableResult
     func syncToLMDBStrict(domains: [AllowedDomain]) -> (success: Bool, added: [String], removed: [String]) {
+        if (resolver as? ResolverModule) === ResolverModule.shared {
+            let handle = handleBox.ensureHandle()
+            guard handle != 0 else {
+                return (success: false, added: [], removed: [])
+            }
+            let payload = domains.map { AllowlistSyncEntry(domain: $0.domain, enabled: $0.enabled) }
+            let cmd = Data(#"{"op":"allowlist_sync_strict"}"#.utf8)
+            guard let doc = try? JSONEncoder().encode(payload),
+                case .success(.ok(let raw)) = AgentBindings.command(handle: handle, cmd: cmd, doc: doc),
+                let dict = raw as? [String: Any],
+                let success = dict["success"] as? Bool,
+                let added = dict["added"] as? [String],
+                let removed = dict["removed"] as? [String]
+            else {
+                return (success: false, added: [], removed: [])
+            }
+            return (success: success, added: added, removed: removed)
+        }
+
         let currentLMDBDomains: Set<String>
         switch resolver.listAllowedDomains() {
         case .success(let listedDomains):
@@ -60,4 +117,9 @@ class AllowlistManager {
 
         return (success: true, added: added, removed: removed)
     }
+}
+
+private struct AllowlistSyncEntry: Encodable {
+    let domain: String
+    let enabled: Bool
 }

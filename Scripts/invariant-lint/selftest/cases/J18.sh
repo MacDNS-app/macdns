@@ -13,6 +13,9 @@ UPDATER=Sources/MacDNSAgent/Services/UpdateChecker.swift
 RESOLVER=Sources/MacDNSAgent/Services/ResolverModule.swift
 BLOCKLIST=Sources/MacDNSAgent/Services/BlocklistManager.swift
 BOOT=Sources/MacDNSAgent/AgentBoot.swift
+AGENT_MAIN=Sources/MacDNSAgent/MacDNSAgent.swift
+LIFECYCLE=rust-resolver/crates/macdns-agent/src/lifecycle.rs
+AGENT_FFI=rust-resolver/crates/macdns-resolver/src/agent_ffi.rs
 
 # j18_write <rel> — writes a fixture file from a heredoc on stdin.
 j18_write() {
@@ -448,6 +451,88 @@ expect J18 fail "names no work item from the invariant's enumeration"
 j18_begin "J18 catches a release path that is no longer wired"
 drop "$BOOT" 'armTimeoutFallback(seconds: 30)'
 expect J18 fail "armTimeoutFallback() has no caller outside the signal"
+
+# --- Rust blocklist scheduler gate & Swift->Rust bridge ----------------------
+
+j18_begin "J18 catches an ungated Rust start_blocklist_scheduler call in lifecycle.rs"
+swap "$LIFECYCLE" 'self.schedule_gated_blocklist_scheduler(session_generation);' \
+    '        let _ = self.resolver.start_blocklist_scheduler(session_generation);'
+expect J18 fail "ungated call to start_blocklist_scheduler()"
+
+j18_begin "J18 catches Rust start_blocklist_scheduler outside gate.run in another agent file"
+put rust-resolver/crates/macdns-agent/src/stray_scheduler.rs \
+    'fn stray(r: &Resolver) { let _ = r.start_blocklist_scheduler(1); }'
+expect J18 fail "ungated call to start_blocklist_scheduler()"
+
+j18_begin "J18 catches Rust start_blocklist_scheduler when gate.run wrapper is removed"
+drop "$LIFECYCLE" 'gate.run(|| async move {'
+drop "$LIFECYCLE" '            })'
+drop "$LIFECYCLE" '            .await;'
+expect J18 fail "ungated call to start_blocklist_scheduler()"
+
+j18_begin "J18 catches engine_network_ready_mark fired outside networkReadyGate.run in MacDNSAgent.swift"
+j18_append "$AGENT_MAIN" <<'SWIFT'
+
+extension MacDNSAgent {
+    func openRustGatePrematurely() {
+        _ = AgentBindings.commandObject(
+            handle: engineHandle,
+            cmd: ["op": "engine_network_ready_mark", "reason": "early"]
+        )
+    }
+}
+SWIFT
+expect J18 fail "ungated engine_network_ready_mark"
+
+j18_begin "J18 fails when MacDNSAgent.swift drops the networkReadyGate bridge"
+drop "$AGENT_MAIN" '"engine_network_ready_mark"'
+expect J18 fail "no longer bridges networkReadyGate.run into engine_network_ready_mark"
+
+j18_begin "J18 catches MacDNSAgent.swift setting network_ready_initially_open to true"
+swap "$AGENT_MAIN" '"network_ready_initially_open": false,' \
+    '            "network_ready_initially_open": true,'
+expect J18 fail "network_ready_initially_open must be literal false in Swift agent code"
+
+j18_begin "J18 catches MacDNSAgent.swift setting network_ready_initially_open to a dynamic expression"
+swap "$AGENT_MAIN" '"network_ready_initially_open": false,' \
+    '            "network_ready_initially_open": environment.isLive,'
+expect J18 fail "network_ready_initially_open must be literal false in Swift agent code"
+
+j18_begin "J18 catches MacDNSAgent.swift setting network_ready_initially_open via multiline subscript assignment"
+j18_append "$AGENT_MAIN" <<'SWIFT'
+
+extension MacDNSAgent {
+    func overrideEngineConfig(_ config: inout [String: Any]) {
+        config["network_ready_initially_open"] = false
+            || environment.maintenanceEnabled
+    }
+}
+SWIFT
+expect J18 fail "network_ready_initially_open must be literal false in Swift agent code"
+
+# --- Rust FFI handle config & AgentEngine gate default -----------------------
+
+j18_begin "J18 catches AgentHandleConfig defaulting network_ready_initially_open to true"
+swap_after "$AGENT_FFI" 'state_file: String,' \
+    '#[serde(default)]' \
+    '    #[serde(default = "default_true")]'
+expect J18 fail "AgentHandleConfig.network_ready_initially_open specifies a custom serde default"
+
+j18_begin "J18 catches AgentEngine constructed with unconditional NetworkReadyGate::already_ready()"
+drop "$AGENT_FFI" 'let gate = if config.network_ready_initially_open {'
+drop "$AGENT_FFI" '} else {'
+drop "$AGENT_FFI" 'NetworkReadyGate::new()'
+swap_after "$AGENT_FFI" 'NetworkReadyGate::already_ready()' \
+    '};' \
+    ''
+swap "$AGENT_FFI" 'NetworkReadyGate::already_ready()' \
+    '        let gate = NetworkReadyGate::already_ready();'
+expect J18 fail "AgentEngine gate creation no longer defaults to closed NetworkReadyGate::new()"
+
+j18_begin "J18 catches AgentEngine gate inverting the network_ready_initially_open branch"
+swap "$AGENT_FFI" 'let gate = if config.network_ready_initially_open {' \
+    '        let gate = if !config.network_ready_initially_open {'
+expect J18 fail "outside an explicit network_ready_initially_open opt-in"
 
 # --- engine ------------------------------------------------------------------
 #

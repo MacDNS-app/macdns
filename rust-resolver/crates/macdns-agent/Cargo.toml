@@ -1,0 +1,24 @@
+[package]
+name = "macdns-agent"
+version = "0.1.0"
+edition = "2021"
+license = "LicenseRef-FCL-1.0-ALv2"
+publish = false
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+log = "0.4"
+macdns-captive = { path = "../macdns-captive" }
+macdns-config = { path = "../macdns-config" }
+macdns-license = { path = "../macdns-license" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }

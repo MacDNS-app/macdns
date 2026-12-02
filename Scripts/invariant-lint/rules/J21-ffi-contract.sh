@@ -29,6 +29,7 @@ RUST_SRC="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src"
 CONFIG_SRC="$REPO_ROOT/rust-resolver/crates/macdns-config/src"
 CAPTIVE_SRC="$REPO_ROOT/rust-resolver/crates/macdns-captive/src"
 LICENSE_SRC="$REPO_ROOT/rust-resolver/crates/macdns-license/src"
+AGENT_SRC="$REPO_ROOT/rust-resolver/crates/macdns-agent/src"
 PAIRS="$LINT_TMP.pairs"
 INV="$LINT_TMP.inventory"
 BINDINGS="$LINT_TMP.bindings"
@@ -51,8 +52,8 @@ lint_awk -v srcdir="$RUST_SRC" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-rust.awk" $RUST
 report_stream "FFI contract"
 
-# 2b. `macdns-config`, `macdns-captive`, and `macdns-license` are pure-Rust rlibs with zero FFI surface.
-for PURE_SRC in "$CONFIG_SRC" "$CAPTIVE_SRC" "$LICENSE_SRC"; do
+# 2b. `macdns-config`, `macdns-captive`, `macdns-license`, and `macdns-agent` are pure-Rust rlibs with zero FFI surface.
+for PURE_SRC in "$CONFIG_SRC" "$CAPTIVE_SRC" "$LICENSE_SRC" "$AGENT_SRC"; do
     if [ -d "$PURE_SRC" ]; then
         PURE_RUST=$(rust_files "$PURE_SRC")
         assert_plain_paths "$PURE_RUST"
