@@ -53,8 +53,8 @@ pub(crate) mod test_dns_server;
 pub mod zones;
 
 pub use agent_ffi::{
-    dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_eval_json,
-    dns_agent_free_json, dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
+    dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_free_json,
+    dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
 };
 pub use captive_ffi::{dns_captive_eval_json, dns_captive_free_json};
 pub use license_ffi::{dns_license_eval_json, dns_license_free_json};
@@ -1190,8 +1190,8 @@ pub(crate) fn dns_shutdown_with_timeout_in_process(skip_snapshot: bool, timeout_
     dns_shutdown_with_timeout_inner(skip_snapshot, timeout_ms) == 1
 }
 
-#[no_mangle]
-pub extern "C" fn dns_shutdown(skip_snapshot: c_int) -> c_int {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_shutdown(skip_snapshot: c_int) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         dns_shutdown_with_timeout_inner(skip_snapshot != 0, default_shutdown_deadline_ms())
     }))
@@ -1673,8 +1673,8 @@ pub(crate) fn dns_set_proxy_bypass_requested_in_process(requested: bool) {
     set_proxy_bypass_requested(requested);
 }
 
-#[no_mangle]
-pub extern "C" fn dns_set_proxy_bypass_requested(enabled: c_int) -> c_int {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_set_proxy_bypass_requested(enabled: c_int) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         set_proxy_bypass_requested(enabled != 0);
         1
@@ -2087,8 +2087,8 @@ pub unsafe extern "C" fn dns_test_blocklist_stamp_refresh_for_active_session(
 /// Spawns the blocklist refresh task on the active session runtime for
 /// `expected_session`. Returns `1` on success, `0` on session mismatch /
 /// stopped / unconfigured, `-1` on panic.
-#[no_mangle]
-pub extern "C" fn dns_start_blocklist_scheduler_for_session(expected_session: u64) -> c_int {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_start_blocklist_scheduler_for_session(expected_session: u64) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         if blocklist_scheduler::start_for_session(expected_session).is_ok() {
             1
@@ -2202,6 +2202,7 @@ pub extern "C" fn dns_allowlist_list() -> *mut c_char {
 ///
 /// # Safety
 /// `buf` must be either NULL or point to `len` writable bytes.
+#[cfg(test)]
 unsafe fn write_caller_buffer(buf: *mut c_char, len: usize, message: &str) {
     if buf.is_null() || len == 0 {
         return;
@@ -2256,8 +2257,8 @@ pub(crate) fn dns_apply_policy_snapshot_in_process(snapshot: &[u8]) -> Result<()
 /// candidate policy is built and validated before anything live changes, and a
 /// rejected entry leaves the previous policy fully active. Returns 1 on
 /// success, 0 on invalid input, build failure, missing runtime state, or panic.
-#[no_mangle]
-pub unsafe extern "C" fn dns_apply_policy_snapshot(
+#[cfg(test)]
+pub(crate) unsafe extern "C" fn dns_apply_policy_snapshot(
     json: *const c_char,
     error_buf: *mut c_char,
     error_len: usize,
@@ -2328,8 +2329,8 @@ pub(crate) fn dns_apply_ephemeral_routes_in_process(
 /// # Safety
 /// `json` must be NULL or a valid, NUL-terminated UTF-8 C string for the call
 /// duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_int {
+#[cfg(test)]
+pub(crate) unsafe extern "C" fn dns_apply_ephemeral_routes(json: *const c_char) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         let Some((captured_gen, captured_state, captured_scope)) =
             capture_live_session_for_mutation()
@@ -2435,27 +2436,6 @@ pub(crate) fn dns_apply_network_snapshot_in_process(raw: Option<&str>) -> bool {
 /// `json` must be a valid, NUL-terminated UTF-8 C string valid for the call
 /// duration, holding the attached network's facts:
 /// `{"ipv4":bool,"ipv6":bool,"interface":"en0","interfaceIndex":11,
-/// "resolvers":["172.20.10.1","fe80::1"]}`. `resolvers` are the primary
-/// service's own DNS servers, never a VPN or system-wide override.
-///
-/// Starts a new network generation: NAT64 synthesis stops at once and resumes
-/// only after RFC 7050 discovery against these resolvers finds a prefix. The
-/// host calls this on service start, on every network configuration change,
-/// and on wake. A rejected snapshot still ends the current generation, so the
-/// previous network's prefix never outlives it. Returns 1 on success, 0 on
-/// invalid input, missing runtime state, or panic.
-#[no_mangle]
-pub unsafe extern "C" fn dns_apply_network_snapshot(json: *const c_char) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { cstr_to_string(json) };
-        c_int::from(dns_apply_network_snapshot_in_process(raw.as_deref()))
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_apply_network_snapshot: panic");
-        0
-    })
-}
-
 /// # Safety
 /// `domains_json` must be a valid, NUL-terminated UTF-8 C string holding a
 /// JSON array of domain strings, valid for the call duration. Every domain is
@@ -2528,8 +2508,10 @@ pub unsafe extern "C" fn dns_allowlist_replace_json(domains_json: *const c_char)
 /// # Safety
 /// `state_path` must be NULL or a valid NUL-terminated C string for the call
 /// duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_config_sync_allowlist_from_state(state_path: *const c_char) -> c_int {
+#[cfg(test)]
+pub(crate) unsafe extern "C" fn dns_config_sync_allowlist_from_state(
+    state_path: *const c_char,
+) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: forwarded caller contract.
         let Some(path) = (unsafe { cstr_to_string(state_path) }) else {
@@ -2914,6 +2896,7 @@ const MAX_FORWARDING_SERVERS: usize = 64;
 ///
 /// # Safety
 /// `servers` must point to a valid array of `count` null-terminated UTF-8 C strings.
+#[cfg(test)]
 unsafe fn read_forwarding_servers(
     entrypoint: &str,
     servers: *const *const c_char,
@@ -2994,8 +2977,8 @@ pub(crate) fn dns_enable_forwarding_in_process(servers: &[String]) -> bool {
 
 /// # Safety
 /// `servers` must point to a valid array of `count` null-terminated UTF-8 C strings.
-#[no_mangle]
-pub unsafe extern "C" fn dns_enable_forwarding(
+#[cfg(test)]
+pub(crate) unsafe extern "C" fn dns_enable_forwarding(
     servers: *const *const c_char,
     count: c_int,
 ) -> c_int {
@@ -3034,8 +3017,8 @@ pub(crate) fn dns_disable_forwarding_in_process() -> bool {
     true
 }
 
-#[no_mangle]
-pub extern "C" fn dns_disable_forwarding() -> c_int {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_disable_forwarding() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         c_int::from(dns_disable_forwarding_in_process())
     }))
@@ -3078,8 +3061,8 @@ pub(crate) fn dns_flush_cache_in_process() {
 /// acts on the session that restart brings up. Every step runs on that one
 /// captured session, so a restart in the middle never splits the flush across
 /// two generations: the steps left after it are skipped.
-#[no_mangle]
-pub extern "C" fn dns_flush_cache() {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_flush_cache() {
     let _ = catch_unwind(AssertUnwindSafe(dns_flush_cache_in_process))
         .map_err(|_| log::error!("dns_flush_cache: panic"));
 }
@@ -3713,119 +3696,6 @@ pub extern "C" fn dns_stop_maintenance_timer() -> c_int {
     })
 }
 
-/// Clears every maintenance override and the observer, lets a parked tick
-/// through and waits up to 2 s for it to finish. Returns `1` when idle, `0` on
-/// timeout, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_reset() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        c_int::from(maintenance::hooks::reset(Duration::from_secs(2)))
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_reset: panic");
-        -1
-    })
-}
-
-/// Configures the next ticks. `running_override`: `-1` reads the real
-/// resolver state, `0` forces stopped, `1` forces serving. With
-/// `use_injected_raw_code` the tick maps `injected_raw_code` as if
-/// `dns_snapshot_cache` had returned it. With `hold_on_barrier` each tick parks
-/// before reading the resolver state until `dns_test_maintenance_release_barrier`.
-/// Returns `1`, or `-1` for another `running_override` or on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_configure(
-    running_override: c_int,
-    use_injected_raw_code: bool,
-    injected_raw_code: c_int,
-    hold_on_barrier: bool,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let running = match running_override {
-            -1 => None,
-            0 => Some(false),
-            1 => Some(true),
-            _ => return -1,
-        };
-        let injected = use_injected_raw_code.then_some(injected_raw_code);
-        maintenance::hooks::configure(running, injected, hold_on_barrier);
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_configure: panic");
-        -1
-    })
-}
-
-/// Installs (or, with NULL, clears) the tick observer:
-/// `cb(event_kind, outcome_kind, entries, on_main_thread, ctx)`. `event_kind`:
-/// `1` Enqueued, `2` SnapshotEntered, `3` Completed. `outcome_kind` (Completed
-/// only): `0` Skipped, `1` Coalesced, `2` Wrote (`entries`), `3` TimedOut, `4`
-/// Busy, `5` Failed. Enqueued and Coalesced fire on the `trigger_tick` caller
-/// before it returns. Returns `1`, or `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_set_observer(
-    cb: Option<maintenance::hooks::Observer>,
-    ctx: *mut std::os::raw::c_void,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        maintenance::hooks::set_observer(cb, ctx);
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_set_observer: panic");
-        -1
-    })
-}
-
-/// Runs one tick exactly as the hourly timer does. Returns `1`, or `-1` on
-/// panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_trigger_tick() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        maintenance::tick();
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_trigger_tick: panic");
-        -1
-    })
-}
-
-/// Waits up to `timeout_ms` for a tick parked on the barrier. Returns `1` when
-/// one is parked, `0` on timeout, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_wait_barrier_reached(timeout_ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        c_int::from(maintenance::hooks::wait_barrier_reached(
-            Duration::from_millis(timeout_ms),
-        ))
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_wait_barrier_reached: panic");
-        -1
-    })
-}
-
-/// Lets one parked tick through the barrier. Returns `1`, or `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_maintenance_release_barrier() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        maintenance::hooks::release_barrier();
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_maintenance_release_barrier: panic");
-        -1
-    })
-}
-
 // --- End maintenance timer (F1A-01) ---
 
 /// Runs one periodic snapshot attempt under `deadline` and maps it onto the
@@ -3939,8 +3809,8 @@ pub(crate) fn dns_notify_network_change_in_process() {
     rebuild_upstreams_for_session(session_generation, active_gen, &s, &scope, "network change");
 }
 
-#[no_mangle]
-pub extern "C" fn dns_notify_network_change() {
+#[cfg(test)]
+pub(crate) extern "C" fn dns_notify_network_change() {
     let _ = catch_unwind(AssertUnwindSafe(dns_notify_network_change_in_process))
         .map_err(|_| log::error!("dns_notify_network_change: panic"));
 }
@@ -4179,9 +4049,8 @@ pub extern "C" fn dns_test_set_init_restore_delay_ms(ms: u64) -> c_int {
 /// Installs a fresh test sampler with `limit` lines per `window_ms` window for
 /// `dns_test_blocked_emit_at`. The production sampler is never touched.
 /// Returns `1` on success, `-1` when either value is zero, or on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_blocked_sampler_configure(limit: u32, window_ms: u64) -> c_int {
+#[cfg(test)]
+fn dns_test_blocked_sampler_configure(limit: u32, window_ms: u64) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         if blocklist::test_sampler_configure(limit, window_ms) {
             1
@@ -4203,9 +4072,8 @@ pub extern "C" fn dns_test_blocked_sampler_configure(limit: u32, window_ms: u64)
 /// # Safety
 /// `domain`, `rule` and `category` must be valid, NUL-terminated C strings for
 /// the call duration.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub unsafe extern "C" fn dns_test_blocked_emit_at(
+#[cfg(test)]
+unsafe fn dns_test_blocked_emit_at(
     now_ms: u64,
     domain: *const c_char,
     rule: *const c_char,
@@ -4231,7 +4099,7 @@ pub unsafe extern "C" fn dns_test_blocked_emit_at(
     })
 }
 
-#[cfg(all(test, feature = "test-hooks"))]
+#[cfg(test)]
 mod blocked_sampler_hook_tests {
     use super::*;
 
@@ -9258,9 +9126,11 @@ mod tests {
                 "{deleted} mutates policy incrementally instead of publishing one validated snapshot"
             );
         }
+        let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs"))
+            .expect("lib.rs must be readable from the crate manifest dir");
         assert!(
-            exports.contains(&"dns_apply_policy_snapshot".to_string()),
-            "the snapshot export that replaced the incremental FFI is missing"
+            source.contains("fn dns_apply_policy_snapshot_in_process("),
+            "the snapshot helper that replaced the incremental FFI is missing"
         );
     }
 

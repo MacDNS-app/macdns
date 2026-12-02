@@ -24,7 +24,6 @@ import Foundation
 import Shared
 
 private typealias DnsInitFn = @convention(c) (UInt16) -> Int32
-private typealias DnsShutdownFn = @convention(c) (Int32) -> Int32
 private typealias DnsShutdownWithTimeoutFn = @convention(c) (Int32, UInt64) -> Int32
 private typealias DnsLifecycleStateFn = @convention(c) () -> Int32
 private typealias DnsWaitUntilStoppedFn = @convention(c) (UInt64) -> Int32
@@ -35,8 +34,6 @@ private typealias DnsConfigureProxyControlFn =
     @convention(c) (UnsafePointer<UInt8>, Int, UnsafePointer<UInt8>, Int) -> Int32
 private typealias DnsClearProxyControlFn = @convention(c) () -> Int32
 private typealias DnsStatsSnapshotFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
-private typealias DnsDisableFwdFn = @convention(c) () -> Int32
-private typealias DnsFlushCacheFn = @convention(c) () -> Void
 private typealias DnsMaintenanceTimerFn = @convention(c) () -> Int32
 private typealias DnsSetCachePathFn = @convention(c) (UnsafePointer<CChar>) -> Void
 private typealias BlockedSampledCCallback =
@@ -75,11 +72,8 @@ private typealias DnsSetLogCbFn = @convention(c) (LogCCallback) -> Int32
 private typealias DnsBlocklistFromStateFn =
     @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UInt64) -> Int32
 private typealias DnsForceBlocklistUpdateForSessionFn = @convention(c) (UInt64) -> Int32
-private typealias DnsStartBlocklistSchedulerForSessionFn = @convention(c) (UInt64) -> Int32
 private typealias DnsAllowlistSetPathFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistListFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
-private typealias DnsApplyPolicySnapshotFn =
-    @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<CChar>?, Int) -> Int32
 private typealias DnsAllowlistReplaceJsonFn = @convention(c) (UnsafePointer<CChar>) -> Int32
 private typealias DnsAllowlistFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 
@@ -216,7 +210,6 @@ final class ResolverModule {
 
     private var bindingsLoaded = false
     private var fnInit: DnsInitFn?
-    private var fnShutdown: DnsShutdownFn?
     private var fnShutdownWithTimeout: DnsShutdownWithTimeoutFn?
     private var fnLifecycleState: DnsLifecycleStateFn?
     private var fnWaitUntilStopped: DnsWaitUntilStoppedFn?
@@ -227,8 +220,6 @@ final class ResolverModule {
     private var fnClearProxyControl: DnsClearProxyControlFn?
     private var fnReloadBlocklistFromState: DnsBlocklistFromStateFn?
     private var fnStatsSnapshot: DnsStatsSnapshotFn?
-    private var fnDisableFwd: DnsDisableFwdFn?
-    private var fnFlushCache: DnsFlushCacheFn?
     private var fnStartMaintenanceTimer: DnsMaintenanceTimerFn?
     private var fnStopMaintenanceTimer: DnsMaintenanceTimerFn?
     private var fnSetCachePath: DnsSetCachePathFn?
@@ -240,10 +231,8 @@ final class ResolverModule {
     private var fnSetLogCallback: DnsSetLogCbFn?
     private var fnConfigureBlocklistFromState: DnsBlocklistFromStateFn?
     private var fnForceBlocklistUpdateForSession: DnsForceBlocklistUpdateForSessionFn?
-    private var fnStartBlocklistSchedulerForSession: DnsStartBlocklistSchedulerForSessionFn?
     private var fnAllowlistSetPath: DnsAllowlistSetPathFn?
     private var fnAllowlistList: DnsAllowlistListFn?
-    private var fnApplyPolicySnapshot: DnsApplyPolicySnapshotFn?
     private var fnAllowlistReplaceJson: DnsAllowlistReplaceJsonFn?
     private var fnAllowlistFreeJson: DnsAllowlistFreeJsonFn?
     private var fnSetHistoryPath: DnsSetHistoryPathFn?
@@ -309,7 +298,6 @@ final class ResolverModule {
             }
 
             fnInit = sym("dns_init")
-            fnShutdown = sym("dns_shutdown")
             fnShutdownWithTimeout = sym("dns_shutdown_with_timeout")
             fnLifecycleState = sym("dns_lifecycle_state")
             fnWaitUntilStopped = sym("dns_wait_until_stopped")
@@ -320,8 +308,6 @@ final class ResolverModule {
             fnClearProxyControl = sym("dns_clear_proxy_control")
             fnReloadBlocklistFromState = sym("dns_reload_blocklist_from_state")
             fnStatsSnapshot = sym("dns_stats_snapshot")
-            fnDisableFwd = sym("dns_disable_forwarding")
-            fnFlushCache = sym("dns_flush_cache")
             fnStartMaintenanceTimer = sym("dns_start_maintenance_timer")
             fnStopMaintenanceTimer = sym("dns_stop_maintenance_timer")
             fnSetCachePath = sym("dns_set_cache_path")
@@ -333,10 +319,8 @@ final class ResolverModule {
             fnSetLogCallback = sym("dns_set_log_callback")
             fnConfigureBlocklistFromState = sym("dns_configure_blocklist_from_state")
             fnForceBlocklistUpdateForSession = sym("dns_force_blocklist_update_for_session")
-            fnStartBlocklistSchedulerForSession = sym("dns_start_blocklist_scheduler_for_session")
             fnAllowlistSetPath = sym("dns_allowlist_set_path")
             fnAllowlistList = sym("dns_allowlist_list")
-            fnApplyPolicySnapshot = sym("dns_apply_policy_snapshot")
             fnAllowlistReplaceJson = sym("dns_allowlist_replace_json")
             fnAllowlistFreeJson = sym("dns_allowlist_free_json")
             fnSetHistoryPath = sym("dns_set_history_path")
@@ -371,7 +355,6 @@ final class ResolverModule {
 
     private func requiredLifecycleSymbolsBoundLocked() -> Bool {
         fnInit != nil
-            && fnShutdown != nil
             && fnShutdownWithTimeout != nil
             && fnLifecycleState != nil
             && fnWaitUntilStopped != nil
@@ -773,35 +756,7 @@ final class ResolverModule {
         v2Result.map(forwardingCallSucceeded) ?? false
     }
 
-    func disableForwarding() -> Bool {
-        guard load(), let fnDisableFwd else {
-            AgentLogger.shared.error(
-                "resolver: dns_disable_forwarding symbol missing"
-            )
-            return false
-        }
-        return Self.confirmedForwardingDisableSucceeded(
-            fnDisableFwd()
-        )
-    }
-
-    // MARK: - Cache + Network
-
-    /// Registers the dump path before flushing. A relaunched Agent can flush
-    /// before its first `start()` set the path, and the dump left by the
-    /// previous run would otherwise survive to be restored by the next Enable.
-    /// Returns false when the dylib or the symbol is unavailable.
-    @discardableResult
-    func flushCache() -> Bool {
-        guard load() else { return false }
-        guard let flush = fnFlushCache else {
-            AgentLogger.shared.error("resolver: dns_flush_cache symbol missing, cache flush skipped")
-            return false
-        }
-        applyCachePath()
-        flush()
-        return true
-    }
+    // MARK: - Maintenance
 
     /// Arms the resolver's hourly cache snapshot. Called once at Agent boot:
     /// the timer runs on the resolver's process runtime, so stopping or
@@ -869,14 +824,6 @@ final class ResolverModule {
             return .failed
         }
         return blocklistFromState(fn, stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession)
-    }
-
-    func reloadBlocklist() -> Bool {
-        reloadBlocklist(
-            stateFile: nil,
-            blocklistsDir: nil,
-            expectedSession: currentSessionGeneration()
-        ).isApplied
     }
 
     /// Applies the category selection of `stateFile` to the live
@@ -960,17 +907,6 @@ final class ResolverModule {
             return .failed
         }
         return Self.sessionBlocklistUpdateResult(fn(expectedSession))
-    }
-
-    /// Spawns the in-process blocklist refresh task for `expectedSession`.
-    func startBlocklistScheduler(expectedSession: UInt64) -> Bool {
-        guard load(), let fn = fnStartBlocklistSchedulerForSession else {
-            AgentLogger.shared.warning(
-                "resolver: dns_start_blocklist_scheduler_for_session symbol missing — periodic refresh disabled"
-            )
-            return false
-        }
-        return fn(expectedSession) == 1
     }
 
     // MARK: - Allowlist
@@ -1077,41 +1013,6 @@ final class ResolverModule {
     private static func historyAnswer(status: String, reason: String) -> Data {
         (try? JSONSerialization.data(withJSONObject: ["status": status, "reason": reason]))
             ?? Data(#"{"status":"unavailable","reason":"internal error"}"#.utf8)
-    }
-
-    /// Publishes overrides and forward zones as one atomic policy snapshot.
-    ///
-    /// A rejected record leaves the previous policy fully active, so a failed
-    /// apply can never expose a partially configured resolver. Rejections carry
-    /// the offending entry when the resolver can report it, because a
-    /// whole-snapshot rejection the user cannot attribute to an entry is not
-    /// actionable. Fails closed when no apply symbol is available instead of
-    /// falling back to per-entry mutation.
-    ///
-    /// `snapshot` is the document `policy_build_runtime_snapshot` built
-    /// (`DNSPolicyStructuralPolicy.runtimeSnapshot`), passed on as it is.
-    func applyPolicySnapshot(_ snapshot: Data) -> PolicySnapshotApplyResult {
-        guard load() else {
-            return .rejected("resolver module unavailable")
-        }
-        guard let json = String(data: snapshot, encoding: .utf8) else {
-            return .rejected("policy snapshot is not UTF-8")
-        }
-
-        guard let fn = fnApplyPolicySnapshot else {
-            return .rejected(
-                "dns_apply_policy_snapshot symbol missing — policy apply refused"
-            )
-        }
-        var reason = [CChar](repeating: 0, count: 512)
-        let applied = json.withCString { p in
-            reason.withUnsafeMutableBufferPointer { buffer in
-                fn(p, buffer.baseAddress, buffer.count) == 1
-            }
-        }
-        guard !applied else { return .applied }
-        let reported = String(cString: reason)
-        return .rejected(reported.isEmpty ? "policy snapshot rejected" : reported)
     }
 
     /// Replaces the entire allowlist LMDB contents in one transaction.

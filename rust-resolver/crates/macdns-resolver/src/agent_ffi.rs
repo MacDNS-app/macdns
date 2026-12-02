@@ -46,9 +46,9 @@ use macdns_captive::detector::{
     CaptiveDetectorEvent, CaptiveDetectorHandle, CaptiveEventSink, CaptivePortalConfig,
     CaptiveProbeRuntime,
 };
-use macdns_captive::http_probe::{
-    ReqwestHttpProbeClient, TransportHttpProbeClient, DEFAULT_APPLE_PROBE_URL,
-};
+#[cfg(test)]
+use macdns_captive::http_probe::ReqwestHttpProbeClient;
+use macdns_captive::http_probe::{TransportHttpProbeClient, DEFAULT_APPLE_PROBE_URL};
 use macdns_config::base64;
 use macdns_config::blocklist::LastUpdatedPolicy;
 use macdns_config::json_codec::{self, ParseError, RawJsonValue};
@@ -160,14 +160,21 @@ struct FfiAgentPlatformHost {
     handle_id: u64,
     use_host_config_core: bool,
     has_host_on_network_ready: bool,
+    current_version: Arc<Mutex<String>>,
 }
 
 impl FfiAgentPlatformHost {
-    fn new(handle_id: u64, use_host_config_core: bool, has_host_on_network_ready: bool) -> Self {
+    fn new(
+        handle_id: u64,
+        use_host_config_core: bool,
+        has_host_on_network_ready: bool,
+        current_version: Arc<Mutex<String>>,
+    ) -> Self {
         Self {
             handle_id,
             use_host_config_core,
             has_host_on_network_ready,
+            current_version,
         }
     }
 
@@ -466,6 +473,13 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
             .as_str()
             .unwrap_or("host config_store failed")
             .to_owned()))
+    }
+
+    fn current_bundle_version(&self) -> String {
+        self.current_version
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 }
 
@@ -874,13 +888,15 @@ impl CaptiveDetectorBackend for HostCaptiveDetector {
 struct AgentCaptiveProbeRuntime {
     host: Arc<dyn AgentPlatformHost>,
     http_probe_timeout: Duration,
+    #[cfg(test)]
     http_client: Option<ReqwestHttpProbeClient>,
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(test)]
     test_http_client: Option<ReqwestHttpProbeClient>,
 }
 
 impl AgentCaptiveProbeRuntime {
     fn new(host: Arc<dyn AgentPlatformHost>, http_probe_timeout: Duration) -> Self {
+        #[cfg(test)]
         let http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
             Ok(client) => Some(client),
             Err(error) => {
@@ -888,7 +904,7 @@ impl AgentCaptiveProbeRuntime {
                 None
             }
         };
-        #[cfg(any(test, feature = "test-hooks"))]
+        #[cfg(test)]
         let test_http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
             Ok(mut client) => {
                 client.set_honor_debug_file(false);
@@ -902,8 +918,9 @@ impl AgentCaptiveProbeRuntime {
         Self {
             host,
             http_probe_timeout,
+            #[cfg(test)]
             http_client,
-            #[cfg(any(test, feature = "test-hooks"))]
+            #[cfg(test)]
             test_http_client,
         }
     }
@@ -912,7 +929,7 @@ impl AgentCaptiveProbeRuntime {
 impl CaptiveProbeRuntime for AgentCaptiveProbeRuntime {
     fn probe_http(&self) -> Pin<Box<dyn Future<Output = CaptiveHttpProbeEvidence> + Send + '_>> {
         Box::pin(async move {
-            #[cfg(any(test, feature = "test-hooks"))]
+            #[cfg(test)]
             {
                 if let Some(override_url) = crate::captive_ffi::current_test_probe_url() {
                     let Some(client) = self.test_http_client.as_ref() else {
@@ -929,10 +946,14 @@ impl CaptiveProbeRuntime for AgentCaptiveProbeRuntime {
                 );
                 return client.probe_url(DEFAULT_APPLE_PROBE_URL).await;
             }
-            let Some(client) = self.http_client.as_ref() else {
-                return CaptiveHttpProbeEvidence::Error;
-            };
-            client.probe_url(DEFAULT_APPLE_PROBE_URL).await
+            #[cfg(test)]
+            if let Some(client) = self.http_client.as_ref() {
+                return client.probe_url(DEFAULT_APPLE_PROBE_URL).await;
+            }
+            log::error!(
+                "captive HTTP probe failed: no platform HTTP transport callback registered"
+            );
+            CaptiveHttpProbeEvidence::Error
         })
     }
 
@@ -1260,6 +1281,10 @@ struct AgentHandleConfig {
     #[serde(default)]
     maintenance_enabled: bool,
     #[serde(default)]
+    update_checker_enabled: bool,
+    #[serde(default)]
+    arm_network_ready_timeout_fallback: bool,
+    #[serde(default)]
     network_ready_initially_open: bool,
     #[serde(default)]
     use_host_config_core: bool,
@@ -1287,12 +1312,9 @@ struct AgentHandleConfig {
 
 struct AgentFfiHandle {
     default_state_file: String,
-    blocklists_dir: String,
     current_version: Arc<Mutex<String>>,
     update_checker: UpdateChecker,
-    resolver: Arc<ResolverBackendImpl>,
     blocklist_store: Option<Arc<ResolverStateFileBlocklistSettingsStore>>,
-    blocklist_orchestrator: OnceLock<BlocklistOrchestrator>,
     allowlist: AllowlistOrchestrator,
     engine: Option<Arc<AgentEngine>>,
 }
@@ -1350,8 +1372,9 @@ impl AgentFfiHandle {
             engine_cfg.allowlist_db_path = config.allowlist_db.filter(|s| !s.is_empty());
             engine_cfg.resolver_port = config.resolver_port.unwrap_or(DEFAULT_RESOLVER_PORT);
             engine_cfg.maintenance_enabled = config.maintenance_enabled;
-            engine_cfg.update_checker_enabled = false;
-            engine_cfg.arm_network_ready_timeout_fallback = false;
+            engine_cfg.update_checker_enabled = config.update_checker_enabled;
+            engine_cfg.arm_network_ready_timeout_fallback =
+                config.arm_network_ready_timeout_fallback;
             engine_cfg.appcast_feed_url = feed_url;
             engine_cfg.use_host_license_admission = config.use_host_license_admission;
             if let Some(retry_ms) = config.captive_protection_restore_retry_interval_ms {
@@ -1368,16 +1391,20 @@ impl AgentFfiHandle {
                 handle_id,
                 config.use_host_config_core,
                 config.has_host_on_network_ready,
+                Arc::clone(&current_version),
             ));
-            let engine = Arc::new(AgentEngine::new(
-                engine_cfg,
-                Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
-                Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
-                Arc::new(SystemAgentClock),
-                gate,
-                Some(transport as Arc<dyn macdns_agent::traits::UpdateHttpTransport>),
-                Some(agent_runtime().handle().clone()),
-            ));
+            let engine = Arc::new(
+                AgentEngine::new(
+                    engine_cfg,
+                    Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+                    Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+                    Arc::new(SystemAgentClock),
+                    gate,
+                    Some(transport as Arc<dyn macdns_agent::traits::UpdateHttpTransport>),
+                    Some(agent_runtime().handle().clone()),
+                )
+                .with_blocklist_store(Arc::clone(&store) as Arc<dyn BlocklistSettingsStore>),
+            );
             engine.start_captive_worker();
             if config.use_host_captive_detector {
                 engine.set_captive_detector(Arc::new(HostCaptiveDetector(host)));
@@ -1466,12 +1493,9 @@ impl AgentFfiHandle {
 
         Self {
             default_state_file: config.state_file,
-            blocklists_dir: config.blocklists_dir,
             current_version,
             update_checker,
-            resolver,
             blocklist_store,
-            blocklist_orchestrator: OnceLock::new(),
             allowlist,
             engine,
         }
@@ -1487,22 +1511,7 @@ impl AgentFfiHandle {
     }
 
     fn blocklist_orchestrator(&self) -> Result<&BlocklistOrchestrator, (&'static str, String)> {
-        let store = self.blocklist_store.as_ref().ok_or_else(|| {
-            (
-                "invalid_argument",
-                "handle was created without state_file and blocklists_dir".to_string(),
-            )
-        })?;
-        Ok(self.blocklist_orchestrator.get_or_init(|| {
-            // In Slice 3A, Swift's `NetworkReadyWorkGate` owns boot-time deferral
-            // for `J18` until Slice 3B moves `NetworkReadySignal` into Rust.
-            BlocklistOrchestrator::new(
-                Arc::clone(&self.resolver) as Arc<dyn BlocklistResolverBackend>,
-                Arc::clone(store) as Arc<dyn BlocklistSettingsStore>,
-                self.blocklists_dir.clone(),
-                NetworkReadyGate::already_ready(),
-            )
-        }))
+        Ok(self.engine()?.blocklist())
     }
 }
 
@@ -1770,11 +1779,20 @@ fn dispatch_command(
                     }
                 }
             }
-            let info = agent_runtime().block_on(handle.update_checker.check_for_updates());
+            let checker = handle
+                .engine
+                .as_ref()
+                .and_then(|e| e.update_checker().map(Arc::as_ref))
+                .unwrap_or(&handle.update_checker);
+            let info = agent_runtime().block_on(checker.check_for_updates());
             Ok(encode_update_info(info))
         }
         "update_get_cached" => {
-            let info = handle.update_checker.get_cached_update_info();
+            let info = handle
+                .engine
+                .as_ref()
+                .and_then(|e| e.update_checker().map(|u| u.get_cached_update_info()))
+                .unwrap_or_else(|| handle.update_checker.get_cached_update_info());
             Ok(encode_update_info(info))
         }
         "blocklist_get_settings" => {
@@ -2077,9 +2095,12 @@ fn dispatch_command(
                     }
                 }
             }
-            let synced = handle
-                .allowlist
-                .sync_boot_from_state(&handle.default_state_file);
+            let synced = match handle.engine.as_ref() {
+                Some(engine) => engine.sync_allowlist_to_lmdb(),
+                None => handle
+                    .allowlist
+                    .sync_boot_from_state(&handle.default_state_file),
+            };
             Ok(json!({ "synced": synced }))
         }
         "allowlist_sync_strict" => {
@@ -2145,15 +2166,6 @@ fn dispatch_command(
             let engine = handle.engine()?;
             engine.initialize_launch();
             Ok(json!({ "initialized": true }))
-        }
-        "engine_bootstrap" => {
-            let engine = handle.engine()?;
-            let bootstrapped = engine.bootstrap_required_files().is_some();
-            let history_configured = engine.configure_history_at_launch();
-            Ok(json!({
-                "bootstrapped": bootstrapped,
-                "history_configured": history_configured,
-            }))
         }
         "engine_start_services" => {
             let engine = handle.engine()?;
@@ -2252,6 +2264,11 @@ fn dispatch_command(
             let engine = handle.engine()?;
             engine.abort_restore();
             Ok(json!({ "aborted": true }))
+        }
+        "engine_restore_services" => {
+            let engine = handle.engine()?;
+            let started = agent_runtime().block_on(engine.restore_services_if_enabled_async());
+            Ok(json!({ "started": started }))
         }
         "engine_license_status_changed" => {
             let engine = handle.engine()?;
@@ -2516,36 +2533,16 @@ fn dispatch_command(
             );
             Ok(json!({ "ok": true }))
         }
-        "engine_reconcile_effective_forwarding_mode" => {
-            let engine = handle.engine()?;
-            let expected_stop_generation = opt_u64(cmd_obj, "expected_stop_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.expected_stop_generation is required".to_string(),
-                    )
-                })?;
-            let forwarding_enabled = opt_bool(cmd_obj, "forwarding_enabled")?.ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "cmd.forwarding_enabled is required".to_string(),
-                )
-            })?;
-            engine
-                .reconcile_effective_forwarding_mode(expected_stop_generation, forwarding_enabled);
-            Ok(json!({ "ok": true }))
-        }
         _ => Err(("unknown_op", "cmd.op names no agent command".to_string())),
     }
 }
 
-/// Releases a string returned by `dns_agent_eval_json` or
-/// `dns_agent_command_json`. NULL is a no-op.
+/// Releases a string returned by `dns_agent_command_json`. NULL is a no-op.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by
-/// `dns_agent_eval_json` or `dns_agent_command_json` and not yet released.
-/// Passing any other value is undefined behaviour.
+/// `dns_agent_command_json` and not yet released. Passing any other value is
+/// undefined behaviour.
 #[no_mangle]
 pub unsafe extern "C" fn dns_agent_free_json(ptr: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -2556,58 +2553,6 @@ pub unsafe extern "C" fn dns_agent_free_json(ptr: *mut c_char) {
         drop(unsafe { CString::from_raw(ptr) });
     }))
     .map_err(|_| log::error!("dns_agent_free_json: panic"));
-}
-
-/// Evaluates one pure agent policy op (`macdns_agent::abi`).
-///
-/// `meta_ptr` / `meta_len` carry the UTF-8 JSON `{"op": ...}` request object;
-/// `doc1` and `doc2` are optional auxiliary JSON documents. Answers
-/// `{"ok": true, "data": ...}` or, for an invalid request,
-/// `{"ok": false, "error": {"code", "message"}}`. The caller owns the returned
-/// string and must release it through `dns_agent_free_json`. NULL is returned
-/// only on panic or when the serialized answer contains an interior NUL byte.
-///
-/// # Safety
-/// When any pointer is non-NULL and its length is `> 0`, it must be valid for
-/// reads of that many bytes for the duration of this call. The bytes need no
-/// NUL terminator.
-#[no_mangle]
-pub unsafe extern "C" fn dns_agent_eval_json(
-    meta_ptr: *const u8,
-    meta_len: usize,
-    doc1_ptr: *const u8,
-    doc1_len: usize,
-    doc2_ptr: *const u8,
-    doc2_len: usize,
-) -> *mut c_char {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
-        let to_slice = |ptr: *const u8, len: usize| -> Option<&[u8]> {
-            if ptr.is_null() {
-                None
-            } else if len == 0 {
-                Some(&[][..])
-            } else {
-                // SAFETY: caller contract guarantees `ptr` is valid for reads
-                // of `len` bytes for the duration of this call.
-                Some(unsafe { std::slice::from_raw_parts(ptr, len) })
-            }
-        };
-        let meta = to_slice(meta_ptr, meta_len);
-        let doc1 = to_slice(doc1_ptr, doc1_len);
-        let doc2 = to_slice(doc2_ptr, doc2_len);
-        let json = macdns_agent::abi::eval_json_opt(meta, doc1, doc2);
-        CString::new(json)
-            .map_err(|_| log::error!("dns_agent_eval_json: answer contains a NUL byte"))
-            .ok()
-    }));
-    match result {
-        Ok(Some(answer)) => answer.into_raw(),
-        Ok(None) => std::ptr::null_mut(),
-        Err(_) => {
-            log::error!("dns_agent_eval_json: panic");
-            std::ptr::null_mut()
-        }
-    }
 }
 
 /// Registers or clears the platform HTTP transport callback (`URLSession` on
@@ -2783,23 +2728,6 @@ mod tests {
 
     static HTTP_CB_TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn eval_call(meta: &[u8], doc1: Option<&[u8]>, doc2: Option<&[u8]>) -> Value {
-        let (d1_ptr, d1_len) = doc1.map_or((std::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
-        let (d2_ptr, d2_len) = doc2.map_or((std::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
-        // SAFETY: test passes valid slice pointers and lengths.
-        let raw = unsafe {
-            dns_agent_eval_json(meta.as_ptr(), meta.len(), d1_ptr, d1_len, d2_ptr, d2_len)
-        };
-        assert!(!raw.is_null());
-        // SAFETY: `raw` came from `dns_agent_eval_json` and is freed once below.
-        let text = unsafe { CStr::from_ptr(raw) }
-            .to_str()
-            .expect("UTF-8")
-            .to_owned();
-        unsafe { dns_agent_free_json(raw) };
-        serde_json::from_str(&text).expect("valid JSON envelope")
-    }
-
     fn cmd_call(handle: u64, cmd: &Value, doc: Option<&Value>) -> Value {
         let cmd_bytes = serde_json::to_vec(cmd).unwrap();
         let doc_bytes = doc.map(|v| serde_json::to_vec(v).unwrap());
@@ -2849,50 +2777,6 @@ mod tests {
         })
         .to_string();
         reply_sink(reply_ctx, reply.as_ptr(), reply.len());
-    }
-
-    #[test]
-    fn eval_json_handles_policy_ops_and_protocol_errors() {
-        // SAFETY: null pointer is handled gracefully by `dns_agent_eval_json`.
-        let null_raw = unsafe {
-            dns_agent_eval_json(
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                0,
-            )
-        };
-        assert!(!null_raw.is_null());
-        let null_text = unsafe { CStr::from_ptr(null_raw) }
-            .to_str()
-            .unwrap()
-            .to_owned();
-        unsafe { dns_agent_free_json(null_raw) };
-        let null_env: Value = serde_json::from_str(&null_text).unwrap();
-        assert_eq!(null_env["ok"], json!(false));
-        assert_eq!(null_env["error"]["code"], json!("null_input"));
-
-        let ok = eval_call(
-            br#"{"op":"lifecycle_generations_match","lifecycle_generation":7,"stop_generation":3,"expected_lifecycle_generation":7,"expected_stop_generation":3}"#,
-            None,
-            None,
-        );
-        assert_eq!(ok["ok"], json!(true));
-        assert_eq!(ok["data"]["matches"], json!(true));
-
-        let admitted = eval_call(
-            br#"{"op":"blocklist_admitted_session","state1":"serving","gen1":4,"state2":"serving","gen2":4}"#,
-            None,
-            None,
-        );
-        assert_eq!(admitted["ok"], json!(true));
-        assert_eq!(admitted["data"]["admitted_session"], json!(4));
-
-        let unknown = eval_call(br#"{"op":"no_such_op"}"#, None, None);
-        assert_eq!(unknown["ok"], json!(false));
-        assert_eq!(unknown["error"]["code"], json!("unknown_op"));
     }
 
     #[test]
@@ -2966,6 +2850,7 @@ mod tests {
             "state_file": state_file.to_string_lossy(),
             "projection_file": projection_file.to_string_lossy(),
             "blocklists_dir": blocklists_dir.to_string_lossy(),
+            "network_ready_initially_open": true,
         }));
         assert_ne!(handle, 0);
 
@@ -3755,7 +3640,12 @@ mod tests {
             None,
             None,
         ));
-        let host = Arc::new(FfiAgentPlatformHost::new(0, false, false));
+        let host = Arc::new(FfiAgentPlatformHost::new(
+            0,
+            false,
+            false,
+            Arc::new(Mutex::new("0.0.0".to_owned())),
+        ));
         let cfg = AgentEngineConfig::new(
             state_file.clone(),
             dir.path().join("blocklist_settings.json"),

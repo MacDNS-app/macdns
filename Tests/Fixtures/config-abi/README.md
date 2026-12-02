@@ -1,6 +1,6 @@
 # `dns_config_validate_json` fixtures
 
-These fixtures pin the C-ABI that `macdns-config` exposes to the App and the Agent in Fatia 1B. They are the contract between three parties: the Swift code that runs today, the Rust port, and the Swift facade that will call the port.
+These fixtures pin the `macdns-config` validation and store ops exposed via `dns_config_validate_json` and `dns_config_store_json` (used by the App directly over FFI and by `macdns-agent` / `macdns-resolver` in-process).
 
 | Files | Owner | What they pin |
 | --- | --- | --- |

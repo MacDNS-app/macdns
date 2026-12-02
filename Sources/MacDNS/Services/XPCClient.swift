@@ -775,22 +775,6 @@ class XPCClient {
         }
     }
 
-    // MARK: - License Management
-
-    func validateLicense(completion: @escaping (LicenseInfo?) -> Void) {
-        getProxy { _ in completion(nil) }?.validateLicense { data in
-            DispatchQueue.main.async {
-                guard let data = data,
-                    let info = try? JSONCoding.decoder.decode(LicenseInfo.self, from: data)
-                else {
-                    completion(nil)
-                    return
-                }
-                completion(info)
-            }
-        }
-    }
-
     // MARK: - Update Management
 
     /// The agent's cached update info, without a network call.

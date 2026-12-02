@@ -1,8 +1,8 @@
 # License ABI fixtures
 
-These fixtures pin the C-ABI for the licensing subsystem in Wave 2 (Slice 2.0): hardware fingerprint derivation, Keygen HTTP response signature verification, trusted monotonic clock and rollback detection, fail-closed admission policies, block reason messaging, Keygen error parsing, retry backoff, request budgets, and on-disk JSON round-trip / App fallback classification.
+These golden fixtures pin the licensing policies of `macdns-license`: hardware fingerprint derivation, Keygen HTTP response signature verification, trusted monotonic clock and rollback detection, fail-closed admission policies, block reason messaging, Keygen error parsing, retry backoff, request budgets, and on-disk JSON round-trip / App fallback classification.
 
-They are the contract between today's Swift implementation, the Rust port, and the Swift facade that will call the port.
+In production, `macdns-agent` runs `macdns-license::LicenseManager` directly in-process, while the App's file fallback calls `app_fallback_load_path` through `dns_license_eval_json`. The table below notes the pre-migration Swift types whose behavior these vectors originally captured.
 
 | File | Ops | Swift baseline |
 | --- | --- | --- |

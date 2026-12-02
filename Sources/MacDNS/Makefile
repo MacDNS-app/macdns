@@ -180,6 +180,19 @@ verify_build:
 				exit 1; \
 			}; \
 		done; \
+		REQ_ONELINE=$$(printf '%s\n' "$$REQUIRED_SYMS" | tr '\n' ' '); \
+		DEAD_SYMS=$$(printf '%s\n' "$$EXPORTS" | awk -v req="$$REQ_ONELINE" ' \
+			BEGIN { n = split(req, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") allow[a[i]] = 1 } \
+			$$2 == "T" && $$3 ~ /^_dns_/ { name = substr($$3, 2); if (!(name in allow)) print name } \
+		' | sort -u) || { \
+			echo "FAIL: dead-export scan failed for $$arch"; \
+			exit 1; \
+		}; \
+		if [ -n "$$DEAD_SYMS" ]; then \
+			echo "FAIL: Release dylib ($$arch) exports unreferenced dns_* symbol(s) not bound by Swift or RETAINED_ABI_EXPORTS:"; \
+			printf '%s\n' "$$DEAD_SYMS"; \
+			exit 1; \
+		fi; \
 	done; \
 	NEWEST_SRC=$$(find ../../$(RUST_RESOLVER_DIR)/crates -name '*.rs' -type f -print0 \
 	              | xargs -0 stat -f '%m %N' \

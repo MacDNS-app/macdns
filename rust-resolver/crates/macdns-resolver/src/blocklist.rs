@@ -1071,11 +1071,11 @@ fn invoke_blocked_callback(
 /// `dns_test_blocked_emit_at` under a manual clock. It runs the same
 /// `deliver_sampled` as the consumer, synchronously on the caller's thread,
 /// and never touches the production sampler.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 static TEST_SAMPLER: Mutex<Option<BlockedLogSampler>> = Mutex::new(None);
 
 /// Replaces the test sampler with a fresh one. Zero limits are rejected.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn test_sampler_configure(limit_per_window: u32, window_ms: u64) -> bool {
     if limit_per_window == 0 || window_ms == 0 {
         return false;
@@ -1087,7 +1087,7 @@ pub(crate) fn test_sampler_configure(limit_per_window: u32, window_ms: u64) -> b
 
 /// One observation at `now_ms` through the test sampler and the registered
 /// callback. `false` when no test sampler is configured.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn test_sampler_emit_at(now_ms: u64, domain: &str, rule: &str, category: &str) -> bool {
     let mut guard = TEST_SAMPLER.lock().unwrap_or_else(|p| p.into_inner());
     let Some(sampler) = guard.as_mut() else {

@@ -22,13 +22,17 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// Computed once at startup.
     private let binaryHash: String? = BinaryHasher.currentExecutableHash()
 
-    private var scheduledUpdateTask: Task<Void, Never>?
-    private var networkReadyBridgeTask: Task<Void, Never>?
-
     private let configSaveQueue = DispatchQueue(label: "app.macdns.agent.config-save", qos: .userInitiated)
     /// Lookup-history reads and the clear (which waits up to 5 s for the
     /// resolver's writer) run here so they never hold the XPC thread.
     private let historyQueue = DispatchQueue(label: "app.macdns.agent.history", qos: .userInitiated)
+    /// Concurrent queue for gated blocklist download refreshes so XPC handlers
+    /// never block behind `NetworkReadyGate` or serialize behind one another.
+    private static let blocklistRefreshQueue = DispatchQueue(
+        label: "app.macdns.agent.blocklist-refresh",
+        qos: .utility,
+        attributes: .concurrent
+    )
     /// Concurrent queue for blocking Rust license engine FFI calls so XPC
     /// license handlers never block the main thread or serialize behind one another.
     private static let licenseFfiQueue = DispatchQueue(
@@ -58,6 +62,11 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         ResolverModule.shared.configurePaths(environment.resolverPaths)
         ResolverModule.shared.ensureCallbacksRegistered()
 
+        let currentBundleVersion =
+            environment.currentBundleVersion
+            ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+            ?? "0.0.0"
+
         var engineConfig: [String: Any] = [
             "state_file": environment.stateFile.path,
             "projection_file": environment.blocklistSettings.path,
@@ -67,14 +76,20 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             "query_history_db": environment.queryHistoryDB.path,
             "resolver_port": Int(environment.resolverPort),
             "maintenance_enabled": environment.maintenanceEnabled,
+            "update_checker_enabled": environment.updateCheckerEnabled,
+            "arm_network_ready_timeout_fallback": environment.armNetworkReadyTimeoutFallback,
             "network_ready_initially_open": false,
+            "current_version": currentBundleVersion,
             "use_host_config_core": environment.configCore !== CoreDylib.shared,
             "use_host_captive_detector": !environment.isLive,
             "use_host_license_admission": !environment.isLive,
             "license_request_timeout_secs": LicenseRequestBudget.perRequest,
             "license_validation_wait_timeout_secs": LicenseRequestBudget.operation,
-            "has_host_on_network_ready": environment.onNetworkReady != nil || environment.isLive,
+            "has_host_on_network_ready": environment.onNetworkReady != nil,
         ]
+        if let feedURL = environment.appcastFeedURL {
+            engineConfig["feed_url"] = feedURL
+        }
         if environment.isLive {
             engineConfig["license_file"] = PathResolver.licenseFile.path
             if let trialToken = KeygenTrialToken.trialToken(from: Bundle.main.infoDictionary) {
@@ -117,39 +132,15 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 }
             }
         }
-
-        if environment.updateCheckerEnabled {
-            UpdateChecker.shared.onUpdateAvailable = { [weak self] in
-                self?.notifyUpdateAvailable()
-            }
-
-            scheduledUpdateTask = Task {
-                AgentLogger.shared.info("Scheduled update checks deferred until network-ready")
-                await UpdateChecker.runScheduledChecks()
-            }
-        }
-
-        // When services do not start at boot (isEnabled=false, license
-        // failure, resolver start failure) the captive-portal probe never
-        // runs, so this timeout is the only release path. 30 s also covers
-        // Content Filter activation when services do start, so firing the
-        // fallback there is harmless.
-        if environment.armNetworkReadyTimeoutFallback {
-            Task { await NetworkReadySignal.shared.armTimeoutFallback(seconds: 30) }
-        }
     }
 
     deinit {
-        let (handle, bridgeTask): (UInt64, Task<Void, Never>?) = engineHandleLock.withLock {
+        let handle: UInt64 = engineHandleLock.withLock {
             engineHandleDestroyed = true
             let current = _engineHandle
             _engineHandle = 0
-            let task = networkReadyBridgeTask
-            networkReadyBridgeTask = nil
-            return (current, task)
+            return current
         }
-        bridgeTask?.cancel()
-        scheduledUpdateTask?.cancel()
         if handle != 0 {
             AgentBindings.unregisterHost(handle: handle)
             AgentBindings.destroy(handle: handle)
@@ -224,17 +215,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                 }
                 _engineHandle = created
                 publishedHandle = created
-                if networkReadyBridgeTask == nil {
-                    let gate = environment.networkReadyGate
-                    networkReadyBridgeTask = Task { [weak self] in
-                        await gate.run {
-                            guard !Task.isCancelled, let self else { return }
-                            _ = self.engineCommandObject(
-                                cmd: ["op": "engine_network_ready_mark", "reason": "host_gate_opened"]
-                            )
-                        }
-                    }
-                }
                 return false
             }
             if destroyedDuringInit {
@@ -336,13 +316,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
                     guard isStillCurrent() else { return }
                     await onNetworkReady(reason)
                 }
-            } else if environment.isLive {
-                Task {
-                    await NetworkReadySignal.shared.markReady(
-                        reason: reason,
-                        ifStillCurrent: isStillCurrent
-                    )
-                }
             }
             return Data("{}".utf8)
         case "captive_invalidate_network":
@@ -423,7 +396,7 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             case "update_available":
                 notifyUpdateAvailable()
             default:
-                break
+                AgentLogger.shared.warning("Ignoring unknown host Darwin notification kind: \(kind)")
             }
             return Data("{}".utf8)
         case "license_cached_service_allowed":
@@ -551,101 +524,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
     }
 
-    static func resolverKnobDiffers(
-        old: [String: Any], new: [String: Any], key: String
-    ) -> Bool {
-        (old[key] as? Bool ?? true) != (new[key] as? Bool ?? true)
-    }
-
-    static func resolverArrayKnobDiffers(
-        old: [String: Any], new: [String: Any], key: String
-    ) -> Bool {
-        (old[key] as? [String] ?? []) != (new[key] as? [String] ?? [])
-    }
-
-    static func providerKnobDiffers(old oldConfig: [String: Any], new fullConfig: [String: Any]) -> Bool {
-        resolverKnobDiffers(old: oldConfig, new: fullConfig, key: "dnssecEnabled")
-            || resolverArrayKnobDiffers(old: oldConfig, new: fullConfig, key: "dohProviders")
-    }
-
-    static func resolverOptions(from cfg: [String: Any]) -> ResolverModule.ResolverOptions {
-        let providers = DoHProviderID.canonicalized(
-            cfg["dohProviders"] as? [String] ?? DoHProviderID.defaultProviders.map(\.rawValue)
-        )
-        let mode = (cfg["dohDispatchMode"] as? String).flatMap(DoHDispatchMode.init(rawValue:)) ?? .defaultMode
-        return ResolverModule.ResolverOptions(
-            dnssec: cfg["dnssecEnabled"] as? Bool ?? true,
-            logQueries: cfg["logQueriesEnabled"] as? Bool ?? false,
-            logReplies: cfg["logRepliesEnabled"] as? Bool ?? false,
-            prefetch: cfg["prefetchEnabled"] as? Bool ?? true,
-            serveExpired: cfg["serveExpiredEnabled"] as? Bool ?? true,
-            dohProviders: providers,
-            dohDispatchMode: mode,
-            dnsAnswerRefinementEnabled: cfg["dnsAnswerRefinementEnabled"] as? Bool ?? true
-        )
-    }
-
-    /// Lookup history works while the resolver is stopped, so the agent
-    /// configures it once at launch, like the allowlist path. A persisted value
-    /// outside the allowed set is never adjusted: history stays off (the
-    /// resolver's default) and neither the agent nor protection is blocked.
-    @discardableResult
-    static func configureHistoryAtLaunch(
-        config: [String: Any],
-        configure: (QueryHistorySettings) -> Bool
-    ) -> Bool {
-        let settings: QueryHistorySettings
-        do {
-            settings = try QueryHistorySettings(persisted: config)
-        } catch {
-            AgentLogger.shared.error("Lookup history stays off: \(error.localizedDescription)")
-            return false
-        }
-        guard configure(settings) else { return false }
-        return true
-    }
-
-    enum HistorySettingsOutcome: Equatable {
-        case unchanged
-        case apply(QueryHistorySettings)
-        /// The core rejected the settings the save would write.
-        case rejected(reason: String)
-        /// The core gave no verdict on either document. The settings may be
-        /// valid, so this is an internal fault, never "unchanged": a save that
-        /// reported success without applying `queryHistoryEnabled: false`
-        /// would keep recording.
-        case unavailable(reason: String)
-    }
-
-    /// The history settings a save of the merged document `new` over the
-    /// persisted `old` must apply. Both are read as persisted documents, so a
-    /// number counts by its value. The payload's own float rule ran at
-    /// admission (`fullConfigAdmissionFailure`). A previous value the core
-    /// rejects counts as a change, because history stayed off at launch.
-    static func historySettingsOutcome(
-        old: [String: Any],
-        new: [String: Any],
-        dylib: CoreDylib = .shared
-    ) -> HistorySettingsOutcome {
-        let pending: QueryHistorySettings
-        do {
-            pending = try QueryHistorySettings(persisted: new, dylib: dylib)
-        } catch QueryHistorySettings.ValidationError.unavailable(let reason) {
-            return .unavailable(reason: reason)
-        } catch {
-            return .rejected(reason: error.localizedDescription)
-        }
-        let previous: QueryHistorySettings?
-        do {
-            previous = try QueryHistorySettings(persisted: old, dylib: dylib)
-        } catch QueryHistorySettings.ValidationError.unavailable(let reason) {
-            return .unavailable(reason: "previous settings: \(reason)")
-        } catch {
-            previous = nil
-        }
-        return previous == pending ? .unchanged : .apply(pending)
-    }
-
     /// Builds the runtime snapshot of `candidate` in the configuration core
     /// and hands its bytes to `publish`. The conversion from `dnsOverrides`
     /// and `customZones` lives only in `policy_build_runtime_snapshot`.
@@ -766,7 +644,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         teardownQueue.async {
             defer { done.signal() }
             let agent = resolveAgent()
-            agent.scheduledUpdateTask?.cancel()
             let remainingMs = ResolverModule.remainingMilliseconds(until: deadline)
             let confirmedStopped = agent.shutdownEngine(terminationBudgetMs: remainingMs)
             resultBox.store(confirmedStopped)
@@ -1048,162 +925,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         }
     }
 
-    enum AcceptedFullConfigOptionsResult {
-        case applied
-        case response(FullConfigSaveResponse)
-    }
-
-    struct FullConfigTransactionContext {
-        let resolverRunning: Bool
-        let backendBounceRequired: Bool
-        let applyOptions: () -> AcceptedFullConfigOptionsResult
-        let performBackendBounce: (_ rollback: () -> Bool) -> Bool
-        /// Runs last, after every step that can fail, because the rollback
-        /// does not reapply the previous history settings.
-        let applyHistory: () -> Bool
-        /// Restores `state.json`, the allowlist and, while the resolver runs,
-        /// its options and the previous policy snapshot. `nil` when the core
-        /// rejected the persisted policy, which leaves nothing to republish.
-        let rollback: (_ previousPolicy: Data?) -> Bool
-        let didCommit: () -> Void
-    }
-
-    enum FullConfigTransactionPreparation {
-        case ready(FullConfigTransactionContext)
-        case response(FullConfigSaveResponse)
-    }
-
-    static func performFullConfigTransaction(
-        nextRevision transactionRevision: ConfigRevision,
-        persistedRevision: ConfigRevision,
-        oldConfig: [String: Any],
-        fullConfig: [String: Any],
-        prepareAccepted: ([String: Any]) -> FullConfigTransactionPreparation,
-        buildPolicySnapshot: ([String: Any]) -> Result<Data, DNSPolicyStructuralFailure>,
-        writeFile: ([String: Any]) throws -> Void,
-        syncAllowlist: ([String: Any]) -> Bool,
-        applyZonesAndOverrides: (Data) -> Bool,
-        reloadBlocklist: () -> Bool
-    ) -> FullConfigSaveResponse {
-        var acceptedConfig = fullConfig
-        acceptedConfig["configRevision"] = transactionRevision
-
-        let context: FullConfigTransactionContext
-        switch prepareAccepted(acceptedConfig) {
-        case .ready(let preparedContext):
-            context = preparedContext
-        case .response(let response):
-            return response
-        }
-
-        let refusedWithoutWrite = FullConfigSaveResponse(
-            status: .rejected,
-            authoritativeRevision: persistedRevision,
-            rejectionReason: .persistenceFailure
-        )
-        // Both snapshots are built before state.json changes. A core that
-        // gives no verdict refuses the save with nothing written and the live
-        // policy untouched, and the rollback republishes the previous bytes
-        // without asking the core again.
-        let previousPolicy: Data?
-        switch buildPolicySnapshot(oldConfig) {
-        case .success(let snapshot):
-            previousPolicy = snapshot
-        case .failure(.rejected(let reason)):
-            AgentLogger.shared.error("Persisted overrides/zones have no runtime snapshot: \(reason)")
-            previousPolicy = nil
-        case .failure(.unavailable(let reason)):
-            AgentLogger.shared.error("Configuration save refused: persisted DNS policy not built: \(reason)")
-            return refusedWithoutWrite
-        }
-        // A rejected candidate keeps the rejection at apply time: it fails
-        // the save only while the resolver runs.
-        let candidatePolicy: Data?
-        switch buildPolicySnapshot(acceptedConfig) {
-        case .success(let snapshot):
-            candidatePolicy = snapshot
-        case .failure(.rejected(let reason)):
-            AgentLogger.shared.error(
-                "resolver: overrides/zones candidate rejected — previous overrides and zones retained: \(reason)"
-            )
-            candidatePolicy = nil
-        case .failure(.unavailable(let reason)):
-            AgentLogger.shared.error("Configuration save refused: DNS policy snapshot not built: \(reason)")
-            return refusedWithoutWrite
-        }
-
-        do {
-            try writeFile(acceptedConfig)
-        } catch {
-            return refusedWithoutWrite
-        }
-
-        var rollbackResult: Bool?
-
-        func rollbackOnce() -> Bool {
-            if let rollbackResult {
-                return rollbackResult
-            }
-            let result = context.rollback(previousPolicy)
-            rollbackResult = result
-            return result
-        }
-
-        func rejected(
-            _ reason: FullConfigSaveResponse.RejectionReason
-        ) -> FullConfigSaveResponse {
-            _ = rollbackOnce()
-            return FullConfigSaveResponse(
-                status: .rejected,
-                authoritativeRevision: transactionRevision,
-                rejectionReason: reason
-            )
-        }
-
-        if context.resolverRunning && !context.backendBounceRequired {
-            switch context.applyOptions() {
-            case .applied:
-                break
-            case .response(let response):
-                _ = rollbackOnce()
-                return FullConfigSaveResponse(
-                    status: response.status,
-                    authoritativeRevision: transactionRevision,
-                    rejectionReason: response.rejectionReason
-                )
-            }
-        }
-
-        guard syncAllowlist(acceptedConfig) else {
-            return rejected(.runtimeApplyFailure)
-        }
-
-        if context.backendBounceRequired {
-            guard context.performBackendBounce(rollbackOnce) else {
-                return rejected(.runtimeApplyFailure)
-            }
-        } else if context.resolverRunning {
-            guard let candidatePolicy, applyZonesAndOverrides(candidatePolicy) else {
-                return rejected(.runtimeApplyFailure)
-            }
-            guard reloadBlocklist() else {
-                return rejected(.runtimeApplyFailure)
-            }
-        }
-
-        guard context.applyHistory() else {
-            return rejected(.runtimeApplyFailure)
-        }
-
-        if !context.backendBounceRequired {
-            context.didCommit()
-        }
-        return FullConfigSaveResponse(
-            status: .committed,
-            authoritativeRevision: transactionRevision
-        )
-    }
-
     // MARK: - State Management
 
     /// Copies the allowlist persisted in state.json into LMDB at launch, so the
@@ -1212,13 +933,28 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
     /// which it logs. Serialized with saves on `configSaveQueue`.
     func syncAllowlistToLMDB() {
         configSaveQueue.sync {
-            _ = environment.allowlistManager.syncFromState()
+            _ = engineCommandObject(cmd: ["op": "allowlist_sync_boot"])
         }
+    }
+
+    /// Releases the Rust `NetworkReadyGate` explicitly in hermetic tests.
+    @discardableResult
+    func markNetworkReadyForTesting(reason: String = "test") -> Bool {
+        guard !environment.isLive else { return false }
+        return engineCommandObject(cmd: [
+            "op": "engine_network_ready_mark",
+            "reason": reason,
+        ])?["released"] as? Bool ?? false
     }
 
     /// Restores services if MacDNS was enabled before the agent restarted. Async
     /// so the license check never blocks the main thread.
     func restoreServicesIfEnabled() async {
+        if environment.isLive {
+            _ = await runLicenseEngineCommandAsync(["op": "engine_restore_services"]) { _ in () }
+            return
+        }
+
         guard
             let begin = engineCommandObject(
                 cmd: ["op": "engine_begin_restore"]
@@ -1337,31 +1073,102 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
         reply(approved)
     }
 
-    func reconcileEffectiveForwardingMode(
-        expectedStopGeneration: UInt64,
-        forwardingEnabled: Bool
-    ) {
-        _ = engineCommandObject(cmd: [
-            "op": "engine_reconcile_effective_forwarding_mode",
-            "expected_stop_generation": expectedStopGeneration,
-            "forwarding_enabled": forwardingEnabled,
-        ])
-    }
-
     // MARK: - Blocklist Management
 
     func getBlocklistSettings(withReply reply: @escaping (Data?) -> Void) {
-        reply(environment.blocklistManager.getSettingsData())
+        let settings: BlocklistSettings
+        if let raw = engineCommandObject(cmd: ["op": "blocklist_get_settings"]),
+            JSONSerialization.isValidJSONObject(raw),
+            let encoded = try? JSONSerialization.data(withJSONObject: raw),
+            let decoded = try? JSONCoding.decoder.decode(BlocklistSettings.self, from: encoded)
+        {
+            settings = decoded
+        } else {
+            settings = BlocklistSettings(dbBasePath: environment.blocklistsDir.path)
+        }
+        reply(try? JSONCoding.encoder.encode(settings))
     }
 
     func saveBlocklistSettings(settingsData: Data, withReply reply: @escaping (Bool) -> Void) {
-        environment.blocklistManager.updateSettings(from: settingsData, reloadAfterUpdate: true) { success in
-            reply(success)
+        let newSettings: BlocklistSettings
+        do {
+            newSettings = try JSONCoding.decoder.decode(BlocklistSettings.self, from: settingsData)
+        } catch {
+            AgentLogger.shared.error("Failed to decode blocklist settings from XPC: \(error)")
+            reply(false)
+            return
+        }
+        guard let doc = try? JSONCoding.encoder.encode(newSettings),
+            let staged = engineCommandObject(
+                cmd: [
+                    "op": "blocklist_stage_settings",
+                    "reload_after_update": true,
+                ],
+                doc: doc
+            ),
+            let status = staged["status"] as? String
+        else {
+            reply(false)
+            return
+        }
+
+        switch status {
+        case "completed":
+            reply(true)
+        case "needs_refresh":
+            guard
+                let prevRaw = staged["previous_settings"],
+                JSONSerialization.isValidJSONObject(prevRaw),
+                let prevData = try? JSONSerialization.data(withJSONObject: prevRaw),
+                let previousSettings = try? JSONCoding.decoder.decode(BlocklistSettings.self, from: prevData),
+                let sessionNumber = staged["session_generation"] as? NSNumber,
+                let isFirstEnable = staged["is_first_enable"] as? Bool,
+                let finishDoc = try? JSONCoding.encoder.encode(
+                    BlocklistFinishRefreshPayload(
+                        newSettings: newSettings,
+                        previousSettings: previousSettings
+                    )
+                )
+            else {
+                reply(false)
+                return
+            }
+            Self.blocklistRefreshQueue.async { [weak self] in
+                guard let self else {
+                    reply(false)
+                    return
+                }
+                let updated =
+                    self.engineCommandObject(
+                        cmd: [
+                            "op": "blocklist_finish_settings_refresh",
+                            "reload_after_update": true,
+                            "expected_session": sessionNumber,
+                            "is_first_enable": isFirstEnable,
+                        ],
+                        doc: finishDoc
+                    )?["updated"] as? Bool ?? false
+                reply(updated)
+            }
+        default:
+            reply(false)
         }
     }
 
     func forceBlocklistUpdate(withReply reply: @escaping (Bool) -> Void) {
-        environment.blocklistManager.forceUpdate(completion: reply)
+        let expectedSession = ResolverModule.shared.currentSessionGeneration()
+        Self.blocklistRefreshQueue.async { [weak self] in
+            guard let self else {
+                reply(false)
+                return
+            }
+            let refreshed =
+                self.engineCommandObject(cmd: [
+                    "op": "blocklist_force_update",
+                    "expected_session": NSNumber(value: expectedSession),
+                ])?["refreshed"] as? Bool ?? false
+            reply(refreshed)
+        }
     }
 
     // MARK: - Cache Management
@@ -1542,11 +1349,23 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate,
             reply(nil)
             return
         }
-        Task {
-            let info = await UpdateChecker.shared.getCachedUpdateInfo()
-            let data = try? JSONEncoder().encode(info)
-            reply(data)
+        guard let raw = engineCommandObject(cmd: ["op": "update_get_cached"]),
+            let info = AgentBindings.decodeUpdateInfo(from: raw)
+        else {
+            reply(nil)
+            return
         }
+        reply(try? JSONEncoder().encode(info))
+    }
+}
+
+private struct BlocklistFinishRefreshPayload: Encodable {
+    let newSettings: BlocklistSettings
+    let previousSettings: BlocklistSettings
+
+    enum CodingKeys: String, CodingKey {
+        case newSettings = "new_settings"
+        case previousSettings = "previous_settings"
     }
 }
 
@@ -1674,55 +1493,5 @@ enum FullConfigNormalizationPolicy {
             let reason = (data["reason"] as? String).map { ": \($0)" } ?? ""
             return .failure(.unavailable(reason: "\(op) gave no verdict\(reason)"))
         }
-    }
-}
-
-/// Recovery for a configuration rollback that could not be fully restored.
-///
-/// A partial restore leaves the persisted document and the live resolver policy
-/// divergent, so DNS must stop. Requesting the stop is not enough: an
-/// unconfirmed teardown keeps queries flowing through policy nobody can
-/// describe. The escalation is a fail-closed bypass first, so the provider
-/// stops intercepting immediately, and only then a forced teardown.
-enum IncompleteRollbackRecoveryPolicy {
-    enum Outcome: Equatable {
-        case restored
-        case stopped
-        case forcedStop
-        /// Teardown was never confirmed. Interception stays bypassed.
-        case bypassed
-    }
-
-    static func recover(
-        fullyRestored: Bool,
-        stopServices: () -> Bool,
-        forceStopServices: () -> Bool,
-        failClosedBypass: () -> Void
-    ) -> Outcome {
-        guard !fullyRestored else { return .restored }
-        if stopServices() { return .stopped }
-        failClosedBypass()
-        return forceStopServices() ? .forcedStop : .bypassed
-    }
-}
-
-/// Sequencing for a stop request that arrives while another stop is still
-/// running.
-///
-/// Answering `!isRunning()` right away answers "is the resolver stopped *yet*",
-/// which is almost always `false` mid-teardown, and the App turns that into a
-/// spurious "Stopping DNS failed - retrying". The late caller waits for the
-/// in-flight stop and then reports the confirmed state. A wait that times out
-/// falls back to the observed state instead of blocking forever.
-enum ConcurrentStopSequencer {
-    static func awaitInFlightStop<Waiter>(
-        enqueueWaiter: () -> Waiter?,
-        wait: (Waiter) -> Bool,
-        resolverStopped: () -> Bool
-    ) -> Bool {
-        while let waiter = enqueueWaiter() {
-            guard wait(waiter) else { break }
-        }
-        return resolverStopped()
     }
 }

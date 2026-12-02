@@ -182,7 +182,7 @@ impl UpdateHttpTransport for ReqwestUpdateHttpTransport {
         Box::pin(async move {
             let parsed = reqwest::Url::parse(url)
                 .map_err(|err| UpdateHttpError::InvalidUrl(err.to_string()))?;
-            let response = self
+            let mut response = self
                 .client
                 .get(parsed)
                 .timeout(timeout)
@@ -198,11 +198,20 @@ impl UpdateHttpTransport for ReqwestUpdateHttpTransport {
                     }
                 })?;
             let status_code = response.status().as_u16();
-            let body = response
-                .bytes()
+            const MAX_APPCAST_BYTES: usize = 512 * 1024;
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
                 .await
                 .map_err(|err| UpdateHttpError::Transport(err.to_string()))?
-                .to_vec();
+            {
+                if body.len().saturating_add(chunk.len()) > MAX_APPCAST_BYTES {
+                    return Err(UpdateHttpError::Transport(format!(
+                        "Appcast response exceeded {MAX_APPCAST_BYTES} bytes"
+                    )));
+                }
+                body.extend_from_slice(&chunk);
+            }
             Ok(UpdateHttpResponse { status_code, body })
         })
     }

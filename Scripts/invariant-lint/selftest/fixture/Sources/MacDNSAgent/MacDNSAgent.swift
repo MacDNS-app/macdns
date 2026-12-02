@@ -67,15 +67,12 @@ class MacDNSAgent: NSObject {
         ]
     }
 
-    private func installNetworkReadyBridge() {
-        let gate = environment.networkReadyGate
-        networkReadyBridgeTask = Task {
-            await gate.run {
-                _ = AgentBindings.commandObject(
-                    handle: engineHandle,
-                    cmd: ["op": "engine_network_ready_mark", "reason": "host_gate_opened"]
-                )
-            }
-        }
+    private func markNetworkReadyForTesting(reason: String = "test") -> Bool {
+        guard !environment.isLive else { return false }
+        _ = AgentBindings.commandObject(
+            handle: engineHandle,
+            cmd: ["op": "engine_network_ready_mark", "reason": reason]
+        )
+        return true
     }
 }

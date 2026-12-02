@@ -1,6 +1,6 @@
 # Agent ABI fixtures
 
-These fixtures pin the C-ABI for the agent lifecycle, update checker, config save matrix, blocklist transaction, and runtime-state snapshot policies in Wave 3 (Slice 3.0). They are the contract between today's Swift implementation, the Rust port, and the Swift facades that will call the port.
+These golden fixtures pin the pure policies of `macdns-agent` (lifecycle, update checker, config save matrix, blocklist transaction, and runtime-state snapshot). `macdns-agent` runs them directly inside `AgentEngine` (the standalone `dns_agent_eval_json` C export has been retired). The table below notes the pre-migration Swift types whose behavior these vectors originally captured.
 
 | File | Ops | Swift baseline |
 | --- | --- | --- |

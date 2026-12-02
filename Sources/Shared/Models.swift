@@ -426,66 +426,6 @@ public enum BlocklistSettingsTransactionPolicy {
         return fragment
     }
 
-    public static func persisted(
-        in config: [String: Any],
-        dbBasePath: String
-    ) -> PersistedSettings {
-        guard let rawFragment = config[stateKey] else { return .missing }
-        guard
-            let fragment = rawFragment as? [String: Any],
-            let enabled = parseBool(fragment["enabled"]),
-            let rawCategories = fragment["categories"] as? [Any]
-        else {
-            return .malformed
-        }
-
-        var categories: [CategoryConfig] = []
-        categories.reserveCapacity(rawCategories.count)
-        for rawCategory in rawCategories {
-            guard
-                let category = rawCategory as? [String: Any],
-                let name = category["name"] as? String,
-                let identifier = category["identifier"] as? String,
-                let level = category["level"] as? String,
-                let action = category["action"] as? String,
-                let categoryEnabled = parseBool(category["enabled"])
-            else {
-                return .malformed
-            }
-            categories.append(
-                CategoryConfig(
-                    name: name,
-                    identifier: identifier,
-                    level: level,
-                    action: action,
-                    enabled: categoryEnabled
-                )
-            )
-        }
-
-        var lastUpdated: Date?
-        if let rawLastUpdated = fragment["last_updated"] {
-            guard
-                let seconds = rawLastUpdated as? NSNumber,
-                CFGetTypeID(seconds as CFTypeRef) != CFBooleanGetTypeID()
-            else {
-                return .malformed
-            }
-            lastUpdated = Date(
-                timeIntervalSinceReferenceDate: seconds.doubleValue
-            )
-        }
-
-        return .valid(
-            BlocklistSettings(
-                enabled: enabled,
-                categories: categories,
-                dbBasePath: dbBasePath,
-                lastUpdated: lastUpdated
-            )
-        )
-    }
-
     public static func config(
         _ config: [String: Any],
         settings: BlocklistSettings
@@ -504,16 +444,6 @@ public enum BlocklistSettingsTransactionPolicy {
         var stripped = config
         stripped.removeValue(forKey: stateKey)
         return stripped
-    }
-
-    private static func parseBool(_ rawValue: Any?) -> Bool? {
-        guard
-            let rawValue,
-            CFGetTypeID(rawValue as CFTypeRef) == CFBooleanGetTypeID()
-        else {
-            return nil
-        }
-        return rawValue as? Bool
     }
 }
 

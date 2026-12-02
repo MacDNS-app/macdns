@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 import Shared
 
-/// A decoded answer of `dns_agent_eval_json` or `dns_agent_command_json`.
+/// A decoded answer of `dns_agent_command_json`.
 enum AgentEnvelope {
     case ok(data: Any)
     case protocolError(code: String, message: String)
@@ -101,15 +101,6 @@ struct AgentBindings {
             AgentHostReplySinkFn
         ) -> Void
 
-    typealias DnsAgentEvalJsonFn =
-        @convention(c) (
-            UnsafePointer<UInt8>?,
-            Int,
-            UnsafePointer<UInt8>?,
-            Int,
-            UnsafePointer<UInt8>?,
-            Int
-        ) -> UnsafeMutablePointer<CChar>?
     typealias DnsAgentFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
     typealias DnsAgentSetHttpTransportFn = @convention(c) (PlatformHttpTransportCallbackFn?) -> Int32
     typealias DnsAgentSetHostCallbackFn = @convention(c) (AgentHostCallbackFn?) -> Int32
@@ -124,7 +115,6 @@ struct AgentBindings {
             Int
         ) -> UnsafeMutablePointer<CChar>?
 
-    let fnAgentEvalJson: DnsAgentEvalJsonFn
     let fnAgentFreeJson: DnsAgentFreeJsonFn
     let fnAgentSetHttpTransport: DnsAgentSetHttpTransportFn
     let fnAgentSetHostCallback: DnsAgentSetHostCallbackFn
@@ -149,8 +139,6 @@ struct AgentBindings {
             guard let pointer = dlsym(handle, name) else { return nil }
             return unsafeBitCast(pointer, to: T.self)
         }
-        let fnAgentEvalJson: DnsAgentEvalJsonFn?
-        fnAgentEvalJson = sym("dns_agent_eval_json")
         let fnAgentFreeJson: DnsAgentFreeJsonFn?
         fnAgentFreeJson = sym("dns_agent_free_json")
         let fnAgentSetHttpTransport: DnsAgentSetHttpTransportFn?
@@ -164,9 +152,6 @@ struct AgentBindings {
         let fnAgentCommandJson: DnsAgentCommandJsonFn?
         fnAgentCommandJson = sym("dns_agent_command_json")
 
-        guard let evalFn = fnAgentEvalJson else {
-            return .failure(.symbolMissing("dns_agent_eval_json"))
-        }
         guard let freeFn = fnAgentFreeJson else {
             return .failure(.symbolMissing("dns_agent_free_json"))
         }
@@ -187,7 +172,6 @@ struct AgentBindings {
         }
         return .success(
             AgentBindings(
-                fnAgentEvalJson: evalFn,
                 fnAgentFreeJson: freeFn,
                 fnAgentSetHttpTransport: setTransportFn,
                 fnAgentSetHostCallback: setHostFn,
@@ -236,20 +220,6 @@ struct AgentBindings {
         return ok
     }
 
-    static func setHttpTransportCallback(
-        _ callback: PlatformHttpTransportCallbackFn?,
-        dylib: CoreDylib = .shared
-    ) -> Bool {
-        guard case .success(let bindings) = load(from: dylib) else {
-            return false
-        }
-        let ok = bindings.fnAgentSetHttpTransport(callback) == 1
-        if ok {
-            httpTransportLock.withLock { httpTransportRegistered = (callback != nil) }
-        }
-        return ok
-    }
-
     static func create(
         config: Data,
         dylib: CoreDylib = .shared
@@ -273,37 +243,6 @@ struct AgentBindings {
             return false
         }
         return bindings.fnAgentDestroy(handle) == 1
-    }
-
-    static func eval(
-        meta: Data,
-        doc1: Data? = nil,
-        doc2: Data? = nil,
-        dylib: CoreDylib = .shared
-    ) -> Result<AgentEnvelope, ConfigBindingsError> {
-        let loadResult = load(from: dylib)
-        guard case .success(let bindings) = loadResult else {
-            if case .failure(let error) = loadResult {
-                return .failure(error)
-            }
-            return .failure(.noAnswer)
-        }
-        let answer: Data? = Self.withPart(meta) { metaPtr, metaLen in
-            Self.withOptionalPart(doc1) { doc1Ptr, doc1Len in
-                Self.withOptionalPart(doc2) { doc2Ptr, doc2Len in
-                    guard let ptr = bindings.fnAgentEvalJson(metaPtr, metaLen, doc1Ptr, doc1Len, doc2Ptr, doc2Len)
-                    else {
-                        return nil
-                    }
-                    defer { bindings.fnAgentFreeJson(ptr) }
-                    return Data(bytes: ptr, count: strlen(ptr))
-                }
-            }
-        }
-        guard let answer else {
-            return .failure(.noAnswer)
-        }
-        return Self.decodeEnvelope(answer)
     }
 
     static func command(
@@ -395,33 +334,6 @@ struct AgentBindings {
                 )
             }
         }
-    }
-
-    static func evalObject(
-        _ payload: [String: Any],
-        dylib: CoreDylib = .shared
-    ) -> [String: Any]? {
-        guard JSONSerialization.isValidJSONObject(payload),
-            let data = try? JSONSerialization.data(withJSONObject: payload),
-            case .success(.ok(let raw)) = eval(meta: data, dylib: dylib),
-            let dict = raw as? [String: Any]
-        else {
-            return nil
-        }
-        return dict
-    }
-
-    static func evalEncodable<T: Encodable>(
-        _ payload: T,
-        dylib: CoreDylib = .shared
-    ) -> [String: Any]? {
-        guard let data = try? JSONEncoder().encode(payload),
-            case .success(.ok(let raw)) = eval(meta: data, dylib: dylib),
-            let dict = raw as? [String: Any]
-        else {
-            return nil
-        }
-        return dict
     }
 
     static func decodeUpdateInfo(from data: Any) -> UpdateInfo? {

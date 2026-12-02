@@ -1,18 +1,16 @@
-# Swift-to-Rust bridge scanner for J18: verifies that `MacDNSAgent.swift`
-# bridges `networkReadyGate.run` into `"engine_network_ready_mark"`, that no
-# Swift source in the agent target fires `"engine_network_ready_mark"` outside
-# a `networkReadyGate.run { ... }` / `NetworkReadyWorkGate.*.run { ... }`
-# closure, and that no Swift source in the agent target sets
-# `"network_ready_initially_open"` to anything other than literal `false`.
-#
-# Inputs:
-#   subject        path to Sources/MacDNSAgent/MacDNSAgent.swift
-#   inventory_out  optional path for J18_INVENTORY=1 output
+# Swift agent boundary scanner for J18:
+#   1. No Swift source in `Sources/MacDNSAgent` may set
+#      `"network_ready_initially_open"` to anything other than literal `false`.
+#   2. No Swift source in `Sources/MacDNSAgent` may fire
+#      `"engine_network_ready_mark"` unless inside a function guarded by
+#      `guard !environment.isLive` (hermetic test helper only).
+#   3. No Swift source in `Sources/MacDNSAgent` outside
+#      `MacOSURLSessionTransport.swift` may reference `URLSession`, so Swift
+#      never opens an ungated outbound HTTP path behind Rust's back.
 #
 # Output: "<file>\t<line>\t<message>" per violation.
 
 BEGIN {
-    subject_bridge_count = 0
     n_inv = 0
     pending_open_mode = 0
     pending_open_file = ""
@@ -47,35 +45,16 @@ function check_open_dict_val(val, file, lineno) {
 FNR == 1 {
     flush_pending_open()
     depth = 0
-    alias_cnt = 0
-    gate_run_arm = 0
-    gate_open = 0
-    gate_level = 0
-    gate_start = 0
-    gate_has_mark = 0
-}
-
-function active_gate_re(   i, re) {
-    re = "NetworkReadyWorkGate|networkReadyGate"
-    for (i = 1; i <= alias_cnt; i++) {
-        re = re "|" alias_name[i]
-    }
-    return re
-}
-
-function pop_aliases(cur_depth) {
-    while (alias_cnt > 0 && alias_depth[alias_cnt] > cur_depth) {
-        alias_cnt--
-    }
+    is_transport_file = (FILENAME ~ /\/MacOSURLSessionTransport[.]swift$/)
+    test_only_guard_level = 0
 }
 
 {
     il_guard_raw($0, FILENAME, FNR)
     code = il_decomment($0)
     blank = il_blank_strings(code)
-    start_depth = depth
-
     tcode = il_trim(code)
+
     if (pending_open_mode > 0 && tcode != "") {
         if (pending_open_mode == 1) {
             check_open_dict_val(tcode, pending_open_file, pending_open_line)
@@ -109,91 +88,34 @@ function pop_aliases(cur_depth) {
         }
     }
 
-    # Track local handles initialized from `networkReadyGate` or typed `NetworkReadyWorkGate`.
-    if (blank ~ /(^|[^A-Za-z0-9_])(let|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(:[^=]+)?=.*(^|[^A-Za-z0-9_])(networkReadyGate|NetworkReadyWorkGate)([^A-Za-z0-9_]|$)/) {
-        if (match(blank, /(^|[^A-Za-z0-9_])(let|var)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*(:[^=]+)?=/)) {
-            seg = substr(blank, RSTART, RLENGTH)
-            sub(/^.*(let|var)[ \t]+/, "", seg)
-            sub(/[ \t]*(:.*)?=$/, "", seg)
-            if (seg != "" && seg != "networkReadyGate" && seg != "NetworkReadyWorkGate") {
-                alias_cnt++
-                alias_name[alias_cnt] = seg
-                alias_depth[alias_cnt] = start_depth
-            }
-        }
-    } else if (match(blank, /[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*NetworkReadyWorkGate([^A-Za-z0-9_]|$)/)) {
-        seg = substr(blank, RSTART, RLENGTH)
-        sub(/[ \t]*:.*$/, "", seg)
-        if (seg != "" && seg != "networkReadyGate" && seg != "NetworkReadyWorkGate") {
-            alias_cnt++
-            alias_name[alias_cnt] = seg
-            alias_depth[alias_cnt] = start_depth
+    if (!is_transport_file && blank ~ /(^|[^A-Za-z0-9_])URLSession([^A-Za-z0-9_]|$)/) {
+        printf("%s\t%d\tdirect URLSession use in Swift agent outside MacOSURLSessionTransport.swift; agent external network work must run in Rust behind NetworkReadyGate\n",
+            FILENAME, FNR)
+    }
+
+    if (blank ~ /guard[ \t]+![ \t]*environment[.]isLive[ \t]+else[ \t]*[{][ \t]*return[ \t]+false[ \t]*[}]/) {
+        if (test_only_guard_level == 0) {
+            test_only_guard_level = depth
         }
     }
 
-    gate_re = active_gate_re()
-
-    gate_arm_pos = 0
-    if (!gate_open && !gate_run_arm) {
-        if (match(blank, "(^|[^A-Za-z0-9_])(" gate_re ")([ \t]*[.][ \t]*[A-Za-z_][A-Za-z0-9_]*)*[ \t]*[.][ \t]*run[ \t]*[({]")) {
-            gate_arm_pos = RSTART
+    if (code ~ /"engine_network_ready_mark"/) {
+        if (test_only_guard_level > 0 && depth >= test_only_guard_level) {
+            inv_lines[++n_inv] = sprintf("J18 Swift test-only mark: %s:%d (guarded by !environment.isLive)", FILENAME, FNR)
+        } else {
+            printf("%s\t%d\tungated engine_network_ready_mark; Swift agent must never release the Rust network-ready gate in live mode\n",
+                FILENAME, FNR)
         }
     }
 
-    # Collect positions of `"engine_network_ready_mark"` in comment-stripped code.
-    split("", marks)
-    nmark = 0
-    off = 0
-    rest = code
-    while (match(rest, /"engine_network_ready_mark"/)) {
-        marks[++nmark] = off + RSTART
-        off += RSTART + RLENGTH - 1
-        rest = substr(rest, RSTART + RLENGTH)
-    }
-
-    k = 1
-    n = length(blank)
-    for (i = 1; i <= n; i++) {
-        if (i == gate_arm_pos) {
-            gate_run_arm = 1
-            gate_start = FNR
-        }
-        while (k <= nmark && marks[k] == i) {
-            if (gate_open) {
-                gate_has_mark = 1
-                if (FILENAME == subject) subject_bridge_count++
-            } else {
-                printf("%s\t%d\tungated engine_network_ready_mark; MacDNSAgent must only open the Rust network-ready gate from inside networkReadyGate.run { ... }\n", FILENAME, FNR)
-            }
-            k++
-        }
-        c = substr(blank, i, 1)
-        if (c == "{") {
-            depth++
-            if (gate_run_arm) {
-                gate_run_arm = 0
-                gate_open = 1
-                gate_level = depth
-                gate_has_mark = 0
-            }
-        } else if (c == "}") {
-            depth--
-            if (gate_open && depth < gate_level) {
-                if (gate_has_mark) {
-                    inv_lines[++n_inv] = sprintf("J18 bridge region: %s:%d-%d (engine_network_ready_mark)", FILENAME, gate_start, FNR)
-                }
-                gate_open = 0
-            }
-            pop_aliases(depth)
-        }
+    depth += il_delta(blank, "{", "}")
+    if (test_only_guard_level > 0 && depth < test_only_guard_level) {
+        test_only_guard_level = 0
     }
 }
 
 END {
     flush_pending_open()
-    if (subject_bridge_count == 0) {
-        printf("%s\t1\tMacDNSAgent.swift no longer bridges networkReadyGate.run into engine_network_ready_mark\n", subject)
-    }
     if (inventory_out != "" && n_inv > 0) {
         for (i = 1; i <= n_inv; i++) {
             print inv_lines[i] > inventory_out

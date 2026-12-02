@@ -7,182 +7,16 @@ import XCTest
 
 @testable import MacDNSAgent
 
-private final class AttemptRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    var attempts: Int {
-        lock.withLock { count }
-    }
-
-    func record() -> Int {
-        lock.withLock {
-            count += 1
-            return count
-        }
-    }
-}
-
+/// End-to-end Swift/Rust boundary tests for the AgentEngine's scheduled update
+/// checker (`NetworkReadyGate` deferral, HTTP redirect through
+/// `MacOSURLSessionTransport`, cached `getUpdateInfo`, and `updateAvailable`
+/// Darwin notification). Scheduling and retry-policy unit tests live in
+/// `macdns-agent/src/update_checker.rs`.
 final class UpdateCheckSchedulingPolicyTests: XCTestCase {
-    private let info = UpdateInfo(currentVersion: "1.0.0", latestVersion: "1.1.0")
-
-    func testTransientFailureRetriesWithinBounds() async {
-        let recorder = AttemptRecorder()
-
-        let result = await UpdateChecker.withBoundedRetry(retryDelays: [0.01, 0.01, 0.01]) {
-            recorder.record() < 3 ? nil : self.info
+    func testAgentUpdateCheckerWaitsForNetworkReadyFollowsRedirectAndNotifies() async throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
         }
-
-        XCTAssertEqual(result?.latestVersion, "1.1.0")
-        XCTAssertEqual(recorder.attempts, 3)
-    }
-
-    func testRetriesStopWhenBackoffScheduleIsExhausted() async {
-        let recorder = AttemptRecorder()
-
-        let result = await UpdateChecker.withBoundedRetry(retryDelays: [0.01, 0.01]) {
-            _ = recorder.record()
-            return nil
-        }
-
-        XCTAssertNil(result)
-        XCTAssertEqual(
-            recorder.attempts,
-            3,
-            "one immediate attempt plus one per configured backoff delay"
-        )
-    }
-
-    func testSuccessStopsRetries() async {
-        let recorder = AttemptRecorder()
-
-        let result = await UpdateChecker.withBoundedRetry(retryDelays: [60, 60]) {
-            _ = recorder.record()
-            return self.info
-        }
-
-        XCTAssertNotNil(result)
-        XCTAssertEqual(recorder.attempts, 1)
-    }
-
-    func testCancellationStopsPendingRetry() {
-        let recorder = AttemptRecorder()
-        let firstAttempt = expectation(description: "first attempt ran")
-        let finished = expectation(description: "retry driver returned")
-
-        let task = Task {
-            let result = await UpdateChecker.withBoundedRetry(retryDelays: [60, 60]) {
-                if recorder.record() == 1 {
-                    firstAttempt.fulfill()
-                }
-                return nil
-            }
-            XCTAssertNil(result)
-            finished.fulfill()
-        }
-
-        wait(for: [firstAttempt], timeout: 2.0)
-        task.cancel()
-        wait(for: [finished], timeout: 2.0)
-
-        XCTAssertEqual(
-            recorder.attempts,
-            1,
-            "a cancelled agent shutdown must not run another attempt"
-        )
-    }
-
-    func testInitialRetryScheduleIsBounded() {
-        XCTAssertFalse(UpdateChecker.initialRetryDelays.isEmpty)
-        XCTAssertEqual(
-            UpdateChecker.initialRetryDelays,
-            UpdateChecker.initialRetryDelays.sorted(),
-            "backoff must not shrink between attempts"
-        )
-    }
-
-    func testScheduledChecksRepeatWithoutLicenseOrResolverActivity() async {
-        let recorder = AttemptRecorder()
-        let repeated = expectation(description: "update check repeated")
-        let task = Task {
-            await UpdateChecker.runScheduledChecks(
-                interval: 0.01,
-                networkReadyGate: NetworkReadyWorkGate {},
-                check: {
-                    if recorder.record() == 2 { repeated.fulfill() }
-                }
-            )
-        }
-
-        await fulfillment(of: [repeated], timeout: 2)
-        task.cancel()
-        await task.value
-        XCTAssertGreaterThanOrEqual(recorder.attempts, 2)
-    }
-
-    func testScheduledCheckCancellationDoesNotStartWorkAfterNetworkGateOpens() async {
-        let gate = UpdateNetworkGate()
-        let recorder = AttemptRecorder()
-        let task = Task {
-            await UpdateChecker.runScheduledChecks(
-                networkReadyGate: NetworkReadyWorkGate { await gate.wait() },
-                check: { _ = recorder.record() }
-            )
-        }
-
-        await gate.waitUntilBlocked()
-        XCTAssertEqual(recorder.attempts, 0)
-        task.cancel()
-        await gate.release()
-        await task.value
-        XCTAssertEqual(recorder.attempts, 0)
-    }
-
-    func testScheduledChecksWaitForPreviousCheckToFinish() async {
-        let gate = UpdateNetworkGate()
-        let recorder = AttemptRecorder()
-        let task = Task {
-            await UpdateChecker.runScheduledChecks(
-                interval: 0,
-                networkReadyGate: NetworkReadyWorkGate {},
-                check: {
-                    _ = recorder.record()
-                    await gate.wait()
-                }
-            )
-        }
-
-        await gate.waitUntilBlocked()
-        XCTAssertEqual(recorder.attempts, 1)
-        task.cancel()
-        await gate.release()
-        await task.value
-        XCTAssertEqual(recorder.attempts, 1)
-    }
-
-    func testAgentFeedMatchesCanonicalBuildFeed() throws {
-        let helperMakefile = try XCTUnwrap(
-            repositoryFile(named: "helper.mk"),
-            "helper.mk not found above the test source path"
-        )
-        let contents = try String(contentsOf: helperMakefile, encoding: .utf8)
-        let buildFeed = try XCTUnwrap(
-            contents
-                .split(separator: "\n")
-                .first(where: { $0.hasPrefix("SPARKLE_FEED_URL") })?
-                .split(separator: "=", maxSplits: 1).last?
-                .trimmingCharacters(in: .whitespaces),
-            "SPARKLE_FEED_URL missing from helper.mk"
-        )
-
-        XCTAssertEqual(
-            UpdateChecker.appcastFeedURL,
-            buildFeed,
-            "the agent must poll the same appcast feed Sparkle is built against"
-        )
-    }
-
-    func testUpdateCheckerFollowsHTTPRedirectToAppcastAndNotifies() async throws {
         let appcastXML = """
             <?xml version="1.0" encoding="utf-8"?>
             <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -213,61 +47,64 @@ final class UpdateCheckSchedulingPolicyTests: XCTestCase {
         }
         defer { server.stop() }
 
-        let checker = UpdateChecker(
-            feedURL: "\(server.baseURL.absoluteString)/redirect-appcast.xml",
-            currentVersionProvider: { "2.8.0" }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macdns-update-check-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
+        let notifier = RecordingAgentReadinessNotifier()
+        let env = AgentTestEnvironment.isolated(
+            stateRoot: tempDir,
+            resolverPort: port,
+            updateCheckerEnabled: true,
+            appcastFeedURL: "\(server.baseURL.absoluteString)/redirect-appcast.xml",
+            currentBundleVersion: "2.8.0",
+            readinessNotifier: notifier
+        )
+        let agent = MacDNSAgent(environment: env)
+
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(
+            server.recordedRequests().isEmpty,
+            "scheduled update check must not fire before NetworkReadyGate releases"
         )
 
-        let notified = expectation(description: "onUpdateAvailable fired after following redirect")
-        checker.onUpdateAvailable = {
-            notified.fulfill()
+        XCTAssertTrue(agent.markNetworkReadyForTesting(reason: "test-update-check"))
+
+        let deadline = Date().addingTimeInterval(5.0)
+        var cachedInfo: UpdateInfo?
+        while Date() < deadline {
+            cachedInfo = await readUpdateInfo(agent)
+            if cachedInfo != nil && notifier.postedNames.contains(DarwinNotifications.updateAvailable as String) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
 
-        let checkedInfo = await checker.checkForUpdates()
-        await fulfillment(of: [notified], timeout: 5)
-
-        let info = try XCTUnwrap(checkedInfo)
+        let info = try XCTUnwrap(cachedInfo, "cached update info must populate after network-ready")
         XCTAssertEqual(info.currentVersion, "2.8.0")
         XCTAssertEqual(info.latestVersion, "2.9.0")
         XCTAssertTrue(info.isUpdateAvailable)
+        XCTAssertTrue(
+            notifier.postedNames.contains(DarwinNotifications.updateAvailable as String),
+            "updateAvailable notification must fire once a newer appcast version is discovered"
+        )
         XCTAssertEqual(
             server.recordedRequests().map(\.path),
             ["/redirect-appcast.xml", "/final-appcast.xml"]
         )
     }
 
-    private func repositoryFile(named name: String, from filePath: String = #filePath) -> URL? {
-        var directory = URL(fileURLWithPath: filePath).deletingLastPathComponent()
-        while directory.path != "/" {
-            let candidate = directory.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-            directory = directory.deletingLastPathComponent()
-        }
-        return nil
-    }
-}
-
-private actor UpdateNetworkGate {
-    private var waiter: CheckedContinuation<Void, Never>?
-    private var observers: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
+    private func readUpdateInfo(_ agent: MacDNSAgent) async -> UpdateInfo? {
         await withCheckedContinuation { continuation in
-            waiter = continuation
-            observers.forEach { $0.resume() }
-            observers.removeAll()
+            agent.getUpdateInfo { data in
+                guard let data, let info = try? JSONDecoder().decode(UpdateInfo.self, from: data) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: info)
+            }
         }
-    }
-
-    func waitUntilBlocked() async {
-        if waiter != nil { return }
-        await withCheckedContinuation { observers.append($0) }
-    }
-
-    func release() {
-        waiter?.resume()
-        waiter = nil
     }
 }

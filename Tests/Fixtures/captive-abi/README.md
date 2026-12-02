@@ -1,6 +1,6 @@
 # Captive portal ABI fixtures
 
-These fixtures pin the C-ABI for the captive portal, connectivity, decision, and forwarding-transition policies in Wave 2 (Slice 2.0). They are the contract between today's Swift implementation, the Rust port, and the Swift facade that will call the port.
+These golden fixtures pin the policy behavior of `macdns-captive` (captive portal connectivity, polling, decision, forwarding-transition, and HTTP probe classification). In production, `macdns-agent` invokes `macdns-captive` directly in-process, while the App reaches `compatibility_mode_from_flags` through `dns_captive_eval_json`.
 
 | File | Ops | Rust owner |
 | --- | --- | --- |

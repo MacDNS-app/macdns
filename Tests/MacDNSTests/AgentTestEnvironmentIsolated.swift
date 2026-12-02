@@ -257,41 +257,6 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     }
 }
 
-/// Controllable network-ready gate for hermetic agent tests. Starts closed so
-/// isolated environments never trigger live outbound blocklist or update
-/// downloads before a test installs loopback fixtures and opens the gate.
-actor IsolatedNetworkReadyGate {
-    private var isOpen: Bool
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(initiallyOpen: Bool = false) {
-        self.isOpen = initiallyOpen
-    }
-
-    func wait() async {
-        if isOpen { return }
-        await withCheckedContinuation { cont in
-            waiters.append(cont)
-        }
-    }
-
-    func open() {
-        guard !isOpen else { return }
-        isOpen = true
-        let pending = waiters
-        waiters.removeAll()
-        for cont in pending {
-            cont.resume()
-        }
-    }
-
-    nonisolated var workGate: NetworkReadyWorkGate {
-        NetworkReadyWorkGate {
-            await self.wait()
-        }
-    }
-}
-
 extension AgentTestEnvironment {
     static func isolated(
         stateRoot: URL,
@@ -299,21 +264,17 @@ extension AgentTestEnvironment {
         licenseAdmission: AgentLicenseControlling = StubAgentLicenseController(allowed: true),
         captivePortalDetector: AgentCaptivePortalDetecting = StubAgentCaptivePortalDetector(),
         proxyControlClient: AgentProxyControlHandling = StubAgentProxyControlClient(),
-        networkReadyGate: NetworkReadyWorkGate? = nil,
+        updateCheckerEnabled: Bool = false,
+        appcastFeedURL: String? = nil,
+        currentBundleVersion: String? = nil,
         onNetworkReady: (@Sendable (String) async -> Void)? = { _ in },
         networkProfileProvider: @escaping () -> NetworkProfileSnapshot = { .disconnected },
         readinessNotifier: AgentReadinessNotifying = RecordingAgentReadinessNotifier(),
         ephemeralRoutesProvider: @escaping () -> EphemeralSearchDomainRoutes = { .empty },
         networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor(),
         configCore: CoreDylib = .shared,
-        captiveProtectionRestoreRetryInterval: TimeInterval? = nil,
-        blocklistNetworkReadyGate: NetworkReadyWorkGate? = nil
+        captiveProtectionRestoreRetryInterval: TimeInterval? = nil
     ) -> AgentTestEnvironment {
-        // Closed unless the test passes its own gate, so an isolated agent
-        // never starts a live download before the test opens one.
-        let resolvedNetworkReadyGate =
-            networkReadyGate ?? IsolatedNetworkReadyGate(initiallyOpen: false).workGate
-
         let stateFile = stateRoot.appendingPathComponent(
             PathResolver.stateFile.lastPathComponent
         )
@@ -333,22 +294,6 @@ extension AgentTestEnvironment {
         let allowlistDB = blocklistsDir.appendingPathComponent(
             PathResolver.allowlistDB.lastPathComponent
         )
-        let store = StateFileBlocklistSettingsStore(
-            stateFile: stateFile,
-            projectionFile: blocklistSettings,
-            blocklistsDir: blocklistsDir.path
-        )
-        let blocklistManager = BlocklistManager(
-            resolver: ResolverModule.shared,
-            store: store,
-            blocklistsDir: blocklistsDir.path,
-            networkReadyGate: blocklistNetworkReadyGate ?? resolvedNetworkReadyGate
-        )
-        let allowlistManager = AllowlistManager(
-            resolver: ResolverModule.shared,
-            stateFile: stateFile,
-            allowlistDB: allowlistDB
-        )
 
         return AgentTestEnvironment(
             isLive: false,
@@ -363,18 +308,16 @@ extension AgentTestEnvironment {
             licenseAdmission: licenseAdmission,
             captivePortalDetector: captivePortalDetector,
             proxyControlClient: proxyControlClient,
-            updateCheckerEnabled: false,
+            updateCheckerEnabled: updateCheckerEnabled,
             maintenanceEnabled: false,
             armNetworkReadyTimeoutFallback: false,
-            networkReadyGate: resolvedNetworkReadyGate,
+            appcastFeedURL: appcastFeedURL,
+            currentBundleVersion: currentBundleVersion,
             onNetworkReady: onNetworkReady,
             networkProfileProvider: networkProfileProvider,
             readinessNotifier: readinessNotifier,
             ephemeralRoutesProvider: ephemeralRoutesProvider,
             networkAndWakeMonitor: networkAndWakeMonitor,
-            blocklistStore: store,
-            blocklistManager: blocklistManager,
-            allowlistManager: allowlistManager,
             configCore: configCore,
             captiveProtectionRestoreRetryInterval: captiveProtectionRestoreRetryInterval
         )

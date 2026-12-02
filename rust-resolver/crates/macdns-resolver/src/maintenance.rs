@@ -189,7 +189,7 @@ pub(crate) fn stop_timer() {
 
 /// Production: no observer, no barrier, the real resolver state and the real
 /// snapshot.
-#[cfg(not(any(test, feature = "test-hooks")))]
+#[cfg(not(test))]
 mod hooks {
     use super::TickOutcome;
     use std::os::raw::c_int;
@@ -227,7 +227,7 @@ mod hooks {
 /// `test-hooks`: drives the real runner with an observer, an injected backend
 /// code, a resolver-state override and a barrier that parks the worker before
 /// it reads the resolver state. Backs `dns_test_maintenance_*`.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) mod hooks {
     use super::TickOutcome;
     use std::os::raw::{c_int, c_void};

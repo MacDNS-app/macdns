@@ -2926,7 +2926,7 @@ class AppViewModel: ObservableObject {
             return
         }
         let outcome = await makeFirstRunTrialStep(requestTrial: {
-            XPCClient.shared.validateLicense { _ in }
+            Task { _ = await XPCClient.shared.validateLicenseAsync() }
             return nil
         }).run()
         firstRunTrialStepFinished = true
@@ -4339,30 +4339,29 @@ class AppViewModel: ObservableObject {
 
         isLoadingLicense = true
 
-        let timeoutWorkItem = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isLoadingLicense else { return }
-            self.logger.warning("License refresh timeout - resetting state")
+        Task { @MainActor [weak self] in
+            let result = await XPCClient.shared.validateLicenseAsync()
+            guard let self = self else { return }
+
+            let info: LicenseInfo?
+            switch result {
+            case .success(let validated):
+                info = validated
+            case .failure(let error):
+                self.logger.warning("License refresh failed: \(error.localizedDescription, privacy: .public)")
+                info = nil
+            }
+
+            self.licenseInfo = LicenseInfoLoadFailurePolicy.resolveRefresh(
+                refreshed: info,
+                lastAuthoritativeInfo: self.licenseInfo,
+                canUseFileFallback: self.agentInstaller.canUseStateFileFallback()
+            ) {
+                self.loadLicenseFromFile()
+            }
+            self.agentResponding = info != nil
             self.isLoadingLicense = false
             self.updateStatusMessage()
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: timeoutWorkItem)
-
-        XPCClient.shared.validateLicense { [weak self] info in
-            timeoutWorkItem.cancel()
-
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.licenseInfo = LicenseInfoLoadFailurePolicy.resolveRefresh(
-                    refreshed: info,
-                    lastAuthoritativeInfo: self.licenseInfo,
-                    canUseFileFallback: self.agentInstaller.canUseStateFileFallback()
-                ) {
-                    self.loadLicenseFromFile()
-                }
-                self.agentResponding = info != nil
-                self.isLoadingLicense = false
-                self.updateStatusMessage()
-            }
         }
     }
 

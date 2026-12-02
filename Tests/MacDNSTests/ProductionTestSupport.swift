@@ -119,21 +119,6 @@ extension ConfigSchemaPolicy {
     }
 }
 
-extension BlocklistSettingsStore {
-    /// Writes exactly what `transform` returns, `last_updated` included, with
-    /// no resolver session. Returns the settings it replaced, or nil when
-    /// nothing was written.
-    func mutate(
-        _ transform: (BlocklistSettings) -> BlocklistSettings?
-    ) -> BlocklistSettings? {
-        guard case .replaced(let previous) = mutate(expectedSession: nil, lastUpdatedPolicy: .replace, transform)
-        else {
-            return nil
-        }
-        return previous
-    }
-}
-
 extension CoreDylib {
     /// Resolves `name` from the loaded dylib, loading it first. Tests reach
     /// the `dns_test_*` hooks and check exports through it.

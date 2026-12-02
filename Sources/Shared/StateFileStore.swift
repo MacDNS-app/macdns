@@ -10,26 +10,6 @@ public enum StateFileLoadResult {
     case ioFailure(String)
 }
 
-/// Why a `state.json` write did not happen. `refused` is the core's outcome
-/// for a request it understood (`status` as the README of
-/// `Tests/Fixtures/config-abi/` names it), `core` means the core gave no
-/// answer, so nothing on disk changed.
-public enum StateFileWriteError: Error, Equatable, LocalizedError {
-    case refused(status: String, reason: String?)
-    case core(ConfigOpError)
-
-    public var errorDescription: String? {
-        switch self {
-        case .refused(let status, let reason?):
-            return "state.json not written (\(status)): \(reason)"
-        case .refused(let status, nil):
-            return "state.json not written (\(status))"
-        case .core(let error):
-            return "state.json not written: \(error.localizedDescription)"
-        }
-    }
-}
-
 /// Facade over the `state.json` ops of `dns_config_store_json`
 /// (`macdns_config::store_write`, `store_recovery`). The core reads the
 /// original bytes, writes every value it does not replace exactly as it
@@ -144,151 +124,6 @@ public enum StateFileStore {
         }
     }
 
-    // MARK: Blocklist
-
-    /// What `blocklist_read` found in `state.json`.
-    public enum BlocklistRead {
-        /// The fragment, holding only the members of its grammar.
-        case valid([String: Any])
-        case missing
-        case malformed
-        /// A file or fragment this build must not use: `status` names why
-        /// (`blocklist_too_large`, `incompatible_schema`, `invalid_state`,
-        /// `file_too_large`, `io_failure`).
-        case unusable(status: String, reason: String?)
-    }
-
-    private static let unusableBlocklistReads: Set<String> = [
-        "blocklist_too_large", "incompatible_schema", "invalid_state", "file_too_large", "io_failure",
-    ]
-
-    /// `blocklist_read`: the `blocklist` fragment of `state.json`. Takes the
-    /// lock unless `assumeLocked`.
-    public static func readBlocklist(
-        stateFile: URL,
-        assumeLocked: Bool = false,
-        dylib: CoreDylib = .shared
-    ) -> Result<BlocklistRead, ConfigOpError> {
-        let op = "blocklist_read"
-        let meta: [String: Any] = ["op": op, "state_path": stateFile.path, "assume_locked": assumeLocked]
-        return ConfigOp.store(meta, dylib: dylib).flatMap { data in
-            let malformed = Result<BlocklistRead, ConfigOpError>.failure(.malformedExchange(op: op))
-            switch data["status"] as? String {
-            case "valid":
-                guard data.count == 2,
-                    case .success(let fragment?) = ConfigOp.document(data, "blocklist_settings_b64", op: op)
-                else { return malformed }
-                return .success(.valid(fragment))
-            case "missing" where data.count == 1:
-                return .success(.missing)
-            case "malformed" where data.count == 1:
-                return .success(.malformed)
-            case let status? where unusableBlocklistReads.contains(status):
-                return .success(.unusable(status: status, reason: data["reason"] as? String))
-            default:
-                return malformed
-            }
-        }
-    }
-
-    /// Which `last_updated` a `blocklist_mutate` writes.
-    public enum BlocklistLastUpdatedPolicy: String {
-        /// The one `state.json` holds, or none: a normal edit never moves the
-        /// refresh stamp, which only Rust writes.
-        case preservePersisted = "preserve_persisted"
-        /// The one of the fragment sent, or none: a rollback.
-        case replace
-    }
-
-    private static let blocklistMutateStatuses: Set<String> = [
-        "written", "unchanged", "session_retired", "blocklist_too_large", "incompatible_schema", "invalid_state",
-        "revision_exhausted", "file_too_large", "io_failure",
-    ]
-
-    /// `blocklist_mutate`: `fragment` becomes the persisted `blocklist` and
-    /// the revision moves on by one. With `expectedSession`, Rust writes only
-    /// while that resolver session is admitted (`0` while stopped, `G` while
-    /// serving `G`) and answers `session_retired` otherwise. Never creates a
-    /// directory. `revision` is present exactly for `written` and `unchanged`.
-    public static func mutateBlocklist(
-        stateFile: URL,
-        fragment: Data,
-        lastUpdatedPolicy: BlocklistLastUpdatedPolicy,
-        expectedSession: UInt64?,
-        timestamp: TimeInterval,
-        dylib: CoreDylib = .shared
-    ) -> Result<RevisionWrite, ConfigOpError> {
-        let op = "blocklist_mutate"
-        var meta: [String: Any] = [
-            "op": op,
-            "state_path": stateFile.path,
-            "timestamp": timestamp,
-            "last_updated_policy": lastUpdatedPolicy.rawValue,
-        ]
-        if let expectedSession {
-            meta["expected_session"] = NSNumber(value: expectedSession)
-        }
-        return ConfigOp.store(meta, doc1: fragment, dylib: dylib).flatMap { data in
-            guard let status = data["status"] as? String, blocklistMutateStatuses.contains(status) else {
-                return .failure(.malformedExchange(op: op))
-            }
-            guard status == "written" || status == "unchanged" else {
-                return .success(RevisionWrite(status: status, revision: nil))
-            }
-            guard case .success(let revision) = ConfigOp.integer(data, "extracted_revision", op: op) else {
-                return .failure(.malformedExchange(op: op))
-            }
-            return .success(RevisionWrite(status: status, revision: ConfigRevision(revision)))
-        }
-    }
-
-    /// The outcome of `blocklist_bootstrap`.
-    public struct BlocklistBootstrap: Equatable {
-        public let status: String
-        /// `fragment`, `legacy_projection` or `defaults`: where the fragment
-        /// `state.json` holds came from. Nil when the file was not judged.
-        public let source: String?
-        public let legacyRemoved: Bool
-        public let reason: String?
-    }
-
-    private static let blocklistBootstrapStatuses: Set<String> = [
-        "written", "unchanged", "refused_incompatible", "invalid_state", "blocklist_too_large", "revision_exhausted",
-        "file_too_large", "io_failure",
-    ]
-
-    /// `blocklist_bootstrap`, once per Agent launch: settles the `blocklist`
-    /// fragment of `state.json`, adopting the pre-1D `blocklist_settings.json`
-    /// at `legacyFile` only when the fragment is malformed, and removes that
-    /// file once `state.json` holds a usable fragment.
-    public static func bootstrapBlocklist(
-        stateFile: URL,
-        legacyFile: URL,
-        timestamp: TimeInterval,
-        dylib: CoreDylib = .shared
-    ) -> Result<BlocklistBootstrap, ConfigOpError> {
-        let op = "blocklist_bootstrap"
-        let meta: [String: Any] = [
-            "op": op,
-            "state_path": stateFile.path,
-            "legacy_projection_path": legacyFile.path,
-            "timestamp": timestamp,
-        ]
-        return ConfigOp.store(meta, dylib: dylib).flatMap { data in
-            guard let status = data["status"] as? String, blocklistBootstrapStatuses.contains(status),
-                case .success(let source) = ConfigOp.nullableString(data, "source", op: op),
-                case .success(let legacyRemoved) = ConfigOp.boolean(data, "legacy_removed", op: op)
-            else {
-                return .failure(.malformedExchange(op: op))
-            }
-            return .success(
-                BlocklistBootstrap(
-                    status: status, source: source, legacyRemoved: legacyRemoved,
-                    reason: data["reason"] as? String
-                ))
-        }
-    }
-
     // MARK: Agent save transaction
 
     /// The answer of `prepare_full_config_save`.
@@ -366,39 +201,7 @@ public enum StateFileStore {
         }
     }
 
-    /// Which document of a prepared save to write.
-    public enum TransactionDocument: String {
-        case accepted = "commit_full_config_write"
-        case rollback = "rollback_full_config_write"
-    }
-
-    /// Writes one document of a prepared save, stamped with `timestamp`.
-    public static func write(
-        _ document: TransactionDocument,
-        transactionID: String,
-        timestamp: TimeInterval,
-        dylib: CoreDylib = .shared
-    ) throws {
-        let op = document.rawValue
-        let data = try answer(["op": op, "tx_id": transactionID, "timestamp": timestamp], dylib: dylib)
-        switch data["status"] as? String {
-        case "written":
-            return
-        case let status? where ["unknown_transaction", "file_too_large", "io_failure"].contains(status):
-            throw StateFileWriteError.refused(status: status, reason: data["reason"] as? String)
-        default:
-            throw StateFileWriteError.core(.malformedExchange(op: op))
-        }
-    }
-
     public static func discardTransaction(_ transactionID: String, dylib: CoreDylib = .shared) {
         _ = ConfigOp.store(["op": "discard_full_config_tx", "tx_id": transactionID], dylib: dylib)
-    }
-
-    private static func answer(_ meta: [String: Any], dylib: CoreDylib) throws -> [String: Any] {
-        switch ConfigOp.store(meta, dylib: dylib) {
-        case .success(let data): return data
-        case .failure(let error): throw StateFileWriteError.core(error)
-        }
     }
 }

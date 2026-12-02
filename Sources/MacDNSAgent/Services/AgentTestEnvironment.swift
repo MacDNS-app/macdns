@@ -69,31 +69,12 @@ enum CaptivePortalRecheckTrigger: String, Equatable {
     case serviceStart = "service-start"
     case wake
     case networkConfiguration = "network-configuration"
-
-    var ffiCode: Int32 {
-        switch self {
-        case .serviceStart: return 0
-        case .wake: return 1
-        case .networkConfiguration: return 2
-        }
-    }
 }
 
 enum CaptiveConnectivityOutcome: Equatable, CustomStringConvertible {
     case healthy
     case captive
     case compatibilityRequired(portalCleared: Bool)
-
-    var status: CaptivePortalStatus {
-        switch self {
-        case .healthy:
-            return .normal
-        case .captive:
-            return .captive
-        case .compatibilityRequired:
-            return .dnsIntercepted
-        }
-    }
 
     var wireValue: String {
         switch self {
@@ -260,15 +241,13 @@ struct AgentTestEnvironment {
     let updateCheckerEnabled: Bool
     let maintenanceEnabled: Bool
     let armNetworkReadyTimeoutFallback: Bool
-    let networkReadyGate: NetworkReadyWorkGate
+    let appcastFeedURL: String?
+    let currentBundleVersion: String?
     let onNetworkReady: (@Sendable (String) async -> Void)?
     let networkProfileProvider: () -> NetworkProfileSnapshot
     let readinessNotifier: AgentReadinessNotifying?
     let ephemeralRoutesProvider: () -> EphemeralSearchDomainRoutes
     let networkAndWakeMonitor: AgentNetworkAndWakeMonitoring
-    let blocklistStore: StateFileBlocklistSettingsStore
-    let blocklistManager: BlocklistManager
-    let allowlistManager: AllowlistManager
     /// The configuration core behind admission and the runtime policy
     /// snapshot. Production uses `CoreDylib.shared`.
     let configCore: CoreDylib
@@ -315,15 +294,13 @@ struct AgentTestEnvironment {
             updateCheckerEnabled: true,
             maintenanceEnabled: true,
             armNetworkReadyTimeoutFallback: true,
-            networkReadyGate: .shared,
+            appcastFeedURL: nil,
+            currentBundleVersion: nil,
             onNetworkReady: nil,
             networkProfileProvider: { NetworkMonitor.currentProfileSnapshot() },
             readinessNotifier: nil,
             ephemeralRoutesProvider: { NetworkMonitor.currentSearchDomainRoutes() },
             networkAndWakeMonitor: LiveAgentNetworkAndWakeMonitor(),
-            blocklistStore: StateFileBlocklistSettingsStore.shared,
-            blocklistManager: BlocklistManager.shared,
-            allowlistManager: AllowlistManager.shared,
             configCore: .shared,
             captiveProtectionRestoreRetryInterval: nil
         )

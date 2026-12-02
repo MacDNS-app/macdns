@@ -52,17 +52,6 @@ public enum CaptiveOp {
         return .success(text)
     }
 
-    /// `data[key]` as a string, `nil` for JSON null, or a schema failure.
-    public static func nullableString(
-        _ data: [String: Any], _ key: String, op: String
-    ) -> Result<String?, ConfigOpError> {
-        switch data[key] {
-        case is NSNull: return .success(nil)
-        case let text as String: return .success(text)
-        default: return .failure(.malformedExchange(op: op))
-        }
-    }
-
     /// `data[key]` as a JSON `true` or `false`, or a schema failure.
     public static func boolean(_ data: [String: Any], _ key: String, op: String) -> Result<Bool, ConfigOpError> {
         guard let number = data[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
@@ -71,52 +60,11 @@ public enum CaptiveOp {
         return .success(number.boolValue)
     }
 
-    /// `data[key]` as a JSON `true` or `false`, `nil` for JSON null, or a schema failure.
-    public static func nullableBoolean(
-        _ data: [String: Any], _ key: String, op: String
-    ) -> Result<Bool?, ConfigOpError> {
-        if data[key] is NSNull { return .success(nil) }
-        return boolean(data, key, op: op).map { $0 }
-    }
-
-    /// `data[key]` as a JSON integer, or a schema failure.
-    public static func integer(_ data: [String: Any], _ key: String, op: String) -> Result<Int, ConfigOpError> {
-        guard let number = data[key] as? NSNumber, isInteger(number) else {
-            return .failure(.malformedExchange(op: op))
-        }
-        return .success(number.intValue)
-    }
-
-    /// `data[key]` as a non-negative 64-bit JSON integer (including `UInt64.max`),
-    /// or a schema failure.
-    public static func uint64(_ data: [String: Any], _ key: String, op: String) -> Result<UInt64, ConfigOpError> {
-        guard let number = data[key] as? NSNumber,
-            isInteger(number),
-            number.compare(NSNumber(value: 0)) != .orderedAscending
-        else {
-            return .failure(.malformedExchange(op: op))
-        }
-        return .success(number.uint64Value)
-    }
-
-    /// `data[key]` as a non-negative 64-bit JSON integer, `nil` for JSON null,
-    /// or a schema failure.
-    public static func nullableUInt64(
-        _ data: [String: Any], _ key: String, op: String
-    ) -> Result<UInt64?, ConfigOpError> {
-        if data[key] is NSNull { return .success(nil) }
-        return uint64(data, key, op: op).map { $0 }
-    }
-
     /// `data[key]` as a JSON number, or a schema failure.
     public static func double(_ data: [String: Any], _ key: String, op: String) -> Result<Double, ConfigOpError> {
         guard let number = data[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
             return .failure(.malformedExchange(op: op))
         }
         return .success(number.doubleValue)
-    }
-
-    private static func isInteger(_ number: NSNumber) -> Bool {
-        CFGetTypeID(number) != CFBooleanGetTypeID() && !CFNumberIsFloatType(number)
     }
 }

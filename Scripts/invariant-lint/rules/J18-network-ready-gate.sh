@@ -1,39 +1,24 @@
 #!/bin/sh
-# J18: agent-originated external network work is gated by NetworkReadySignal.
+# J18: agent-originated external network work is gated by NetworkReadyGate.
 #
 # Content Filter activation kills connections opened before the NetworkExtension
 # stack settles, and they then stall for the full request timeout. The fix is a
-# single boot-time gate, and this rule checks that every agent-originated start
-# still goes through it.
-#
-# Enforced mechanically as five properties:
-#   1. the gate seam exists and is the only thing that awaits the signal. An
-#      open-coded wait is a second, untestable gate.
-#   2. every gate region guards work the invariant's own enumeration names, and
-#      that work demonstrably reaches an external-network primitive
-#   3. every other call site of an inventoried entry is gated too
-#   4. gated work that starts a URLSession but matches nothing the invariant
-#      enumerates is reported as unrecognised, never passed
-#   5. every release path the signal exposes still has a caller, or gated work
-#      would hang for the lifetime of the agent
-#
-# The inventory is NOT a list in this script. It is discovered by walking out
-# from the gate regions, and the vocabulary that decides what counts as gated
-# work is parsed out of the invariant bullet in AGENTS.md, the document the
-# team already maintains when this architecture changes. Rename a seam and the
-# rule follows it; delete the enumeration and the rule says so instead of
-# quietly checking nothing.
-#
-# EDITING THAT BULLET EDITS THIS LINT. Its parenthetical, "(initial update
-# check, blocklist scheduler/force refresh)", is this rule's vocabulary, not
-# prose. A call inside a gate region counts as gated work when its name shares
-# at least two words with that parenthetical, and that threshold is the whole
-# reason `startBlocklistScheduler` and `forceBlocklistUpdateResult` are
-# recognised while `reloadBlocklist`, `flushCache` and `error`, in the same
-# regions, are not. Narrow the wording and real work stops being
-# recognised; widen it and bystanders get dragged in. After changing the bullet,
-# run `J18_INVENTORY=1 Scripts/invariant-lint/run.sh J18` and confirm the
-# discovered inventory still names every start you expect it to.
+# single boot-time gate (`macdns_agent::network_ready::NetworkReadyGate`), and
+# this rule checks that every agent-originated start still goes through it:
+#   1. AGENTS.md still documents and enumerates the gated work
+#   2. Rust `macdns-agent/src/`: every `start_blocklist_scheduler(` and
+#      `force_blocklist_update(` runs inside `network_ready_gate.run(` (or a
+#      positive `network_ready_gate.is_ready()` guard for scheduler),
+#      `engine.rs` spawns `UpdateChecker::run_scheduled_checks(` with the gate
+#      and arms the timeout fallback, `update_checker.rs` awaits `gate.wait()`,
+#      and `captive_orch.rs` releases `network_ready_gate.mark_ready(`.
+#   3. Swift `Sources/MacDNSAgent/`: no `URLSession` outside
+#      `MacOSURLSessionTransport.swift`, no `"network_ready_initially_open"`
+#      other than literal `false`, and no `"engine_network_ready_mark"` in live
+#      mode (only inside a `guard !environment.isLive` test helper).
+#   4. Rust FFI `agent_ffi.rs`: `AgentHandleConfig.network_ready_initially_open`
+#      defaults to false (closed) and `AgentEngine::new` constructs the gate
+#      closed unless explicitly opted in.
 set -u
 
 LINT_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,11 +30,14 @@ AGENT_DIR="$REPO_ROOT/Sources/MacDNSAgent"
 AGENT_MAIN="$AGENT_DIR/MacDNSAgent.swift"
 AGENT_RUST_DIR="$REPO_ROOT/rust-resolver/crates/macdns-agent/src"
 LIFECYCLE="$AGENT_RUST_DIR/lifecycle.rs"
+BLOCKLIST_OPS="$AGENT_RUST_DIR/blocklist_ops.rs"
+ENGINE="$AGENT_RUST_DIR/engine.rs"
+CAPTIVE_ORCH="$AGENT_RUST_DIR/captive_orch.rs"
+UPDATE_CHECKER="$AGENT_RUST_DIR/update_checker.rs"
 AGENT_FFI="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
-INV="$LINT_TMP.inventory"
 RUST_INV="$LINT_TMP.rust.inventory"
 BRIDGE_INV="$LINT_TMP.bridge.inventory"
-trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$INV" "$RUST_INV" "$BRIDGE_INV"' EXIT HUP INT TERM
+trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$RUST_INV" "$BRIDGE_INV"' EXIT HUP INT TERM
 
 if [ ! -d "$AGENT_DIR" ]; then
     report "$AGENT_DIR" 0 "the agent target is missing; the invariant's subject moved"
@@ -57,6 +45,10 @@ if [ ! -d "$AGENT_DIR" ]; then
 fi
 require_file "$AGENT_MAIN" || rule_end
 require_file "$LIFECYCLE" || rule_end
+require_file "$BLOCKLIST_OPS" || rule_end
+require_file "$ENGINE" || rule_end
+require_file "$CAPTIVE_ORCH" || rule_end
+require_file "$UPDATE_CHECKER" || rule_end
 require_file "$AGENT_FFI" || rule_end
 
 AGENT_SWIFT=$(swift_files "$AGENT_DIR")
@@ -68,9 +60,7 @@ if [ -z "$AGENT_SWIFT" ]; then
     rule_end
 fi
 
-# The enumeration of gated work lives in the invariant bullet, not here. A
-# bullet that stops enumerating anything is a finding: the rule would otherwise
-# still run and still report `ok` while recognising no work at all.
+# Verify the invariant bullet still enumerates which agent-originated network work is gated.
 TOKENS=$(awk -v anchor="$RULE_ANCHOR" -f "$LINT_DIR/lib/J18-doc-inventory.awk" "$AGENTS_MD" 2>"$LINT_ERR") ||
     rule_error "documented-inventory scanner failed"
 : >"$LINT_ERR"
@@ -80,37 +70,25 @@ if [ -z "$TOKENS" ]; then
     rule_end
 fi
 
-lint_awk -v tokens="$TOKENS" -v scope="$AGENT_DIR" -v inventory_out="$INV" \
-    -f "$AWKLIB" -f "$LINT_DIR/lib/J18-network-gate.awk" $AGENT_SWIFT
-report_stream "network-ready gate"
-
-# Rust agent gate: every `start_blocklist_scheduler(` in macdns-agent/src/ must
-# sit inside `network_ready_gate.run(` / `gate.run(` (or a positive
-# `network_ready_gate.is_ready()` guard), and `lifecycle.rs` must retain at
-# least one `network_ready_gate.run(` gated scheduler start.
-lint_awk -v lifecycle="$LIFECYCLE" -v inventory_out="$RUST_INV" \
+# Rust agent gate across lifecycle, blocklist_ops, engine, captive_orch, and update_checker.
+lint_awk -v lifecycle="$LIFECYCLE" -v blocklist_ops="$BLOCKLIST_OPS" \
+    -v engine="$ENGINE" -v captive_orch="$CAPTIVE_ORCH" -v update_checker="$UPDATE_CHECKER" \
+    -v inventory_out="$RUST_INV" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J18-rust-gate.awk" $AGENT_RUST
 report_stream "Rust network-ready gate"
 
-# Swift-to-Rust bridge: MacDNSAgent.swift must bridge `networkReadyGate.run`
-# into `engine_network_ready_mark`, nothing may fire it outside the gate, and
-# no Swift agent source may set `network_ready_initially_open` to anything
-# other than literal `false`.
+# Swift agent boundary: no ungated URLSession, no non-false network_ready_initially_open,
+# and no live-mode engine_network_ready_mark.
 lint_awk -v subject="$AGENT_MAIN" -v inventory_out="$BRIDGE_INV" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J18-swift-bridge.awk" $AGENT_SWIFT
-report_stream "network-ready gate bridge"
+report_stream "Swift agent network-ready boundary"
 
-# Rust FFI handle config & AgentEngine gate construction: `agent_ffi.rs` must
-# default `network_ready_initially_open` to false (closed) and construct
-# `AgentEngine`'s gate closed unless explicitly opted in.
+# Rust FFI handle config & AgentEngine gate construction.
 lint_awk -v subject="$AGENT_FFI" \
     -f "$AWKLIB" -f "$LINT_DIR/lib/J18-agent-ffi.awk" "$AGENT_FFI"
 report_stream "Rust FFI network-ready gate default"
 
-# The discovered table, on request. Written to a file rather than stderr because
-# lint_awk reserves a scanner's stderr for crash diagnostics.
 if [ -n "${J18_INVENTORY:-}" ]; then
-    [ -s "$INV" ] && cat "$INV"
     [ -s "$RUST_INV" ] && cat "$RUST_INV"
     [ -s "$BRIDGE_INV" ] && cat "$BRIDGE_INV"
 fi

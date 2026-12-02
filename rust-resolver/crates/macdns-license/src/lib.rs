@@ -20,8 +20,3 @@ pub mod retry;
 pub mod store;
 pub mod verdict;
 pub mod verifier;
-
-/// Returns the crate version string for workspace wiring verification.
-pub const fn crate_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}

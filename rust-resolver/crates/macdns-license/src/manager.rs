@@ -1487,8 +1487,7 @@ impl LicenseManager {
             }
             MachineActivationResult::NetworkError(_)
             | MachineActivationResult::UnrecognizedRejection(_) => ValidationResult::NetworkError,
-            MachineActivationResult::MachineLimit { evidence, .. }
-            | MachineActivationResult::Error { evidence, .. } => {
+            MachineActivationResult::MachineLimit { evidence, .. } => {
                 ValidationResult::Invalid(evidence)
             }
         }
@@ -1686,8 +1685,7 @@ impl LicenseManager {
                 }
                 LicenseActivationResult::NetworkError(message)
             }
-            MachineActivationResult::Error { message, .. }
-            | MachineActivationResult::UnrecognizedRejection(message) => {
+            MachineActivationResult::UnrecognizedRejection(message) => {
                 if !self.complete_admission_without_transition().await {
                     return LicenseActivationResult::Error(
                         "Failed to complete durable license operation".to_string(),
@@ -2789,7 +2787,6 @@ impl LicenseManager {
                 } => KeyValidationResult::MachineActivationRequired {
                     license_id,
                     expires_at,
-                    evidence: response.evidence,
                 },
                 KeyValidationVerdict::Expired => KeyValidationResult::Expired {
                     evidence: response.evidence,
@@ -3332,8 +3329,6 @@ enum KeyValidationResult {
     MachineActivationRequired {
         license_id: String,
         expires_at: Option<f64>,
-        #[allow(dead_code)]
-        evidence: AuthoritativeEvidence,
     },
     Invalid {
         evidence: AuthoritativeEvidence,
@@ -3362,11 +3357,6 @@ enum MachineActivationResult {
     },
     UnrecognizedRejection(String),
     NetworkError(String),
-    #[allow(dead_code)]
-    Error {
-        message: String,
-        evidence: AuthoritativeEvidence,
-    },
 }
 
 enum ExistingMachineLookupResult {
@@ -3393,13 +3383,11 @@ enum TrialLookupResult {
         evidence: AuthoritativeEvidence,
     },
     Active {
-        #[allow(dead_code)]
         license_id: String,
         expires_at: Option<f64>,
         evidence: AuthoritativeEvidence,
     },
     Ended {
-        #[allow(dead_code)]
         license_id: String,
         evidence: AuthoritativeEvidence,
     },

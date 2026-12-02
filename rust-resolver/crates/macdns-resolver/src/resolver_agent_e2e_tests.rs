@@ -91,7 +91,6 @@ pub(crate) mod helpers {
         crate::set_shutdown_deadline_ms(0);
         history::set_flush_delay_ms(0);
         captive_ffi::set_test_probe_url(None);
-        captive_ffi::set_test_intervals_ms(0, 0, 0);
         blocklist::set_blocked_sampled_callback(None);
     }
 
@@ -332,14 +331,6 @@ extendedKeyUsage=serverAuth
                 status: 200,
                 headers: vec![("Content-Type".into(), content_type.into())],
                 body: body.into(),
-            }
-        }
-
-        pub(crate) fn redirect(location: &str) -> Self {
-            Self {
-                status: 302,
-                headers: vec![("Location".into(), location.into())],
-                body: Vec::new(),
             }
         }
     }

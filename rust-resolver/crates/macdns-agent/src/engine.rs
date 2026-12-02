@@ -6,7 +6,9 @@
 //! update checking, and history/cache commands.
 
 use crate::allowlist_ops::AllowlistOrchestrator;
-use crate::blocklist_ops::{BlocklistOrchestrator, StateFileBlocklistSettingsStore};
+use crate::blocklist_ops::{
+    BlocklistOrchestrator, BlocklistSettingsStore, StateFileBlocklistSettingsStore,
+};
 use crate::captive_orch::{
     CaptiveOrchState, DEFAULT_CAPTIVE_PROTECTION_RESTORE_RETRY_SECS,
     DEFAULT_MAX_CAPTIVE_RESOLVER_PREPARATION_FAILURES,
@@ -20,9 +22,11 @@ use crate::traits::{
     SessionBlocklistUpdateResult, UpdateHttpTransport,
 };
 use crate::update_checker::{
-    CancelToken, ReqwestUpdateHttpTransport, UpdateChecker, APPCAST_FEED_URL,
+    CancelToken, ReqwestUpdateHttpTransport, UpdateChecker, UpdateInfo, APPCAST_FEED_URL,
+    CHECK_INTERVAL_SECS,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
 
@@ -155,6 +159,7 @@ pub struct AgentEngine {
     pub(crate) allowlist: AllowlistOrchestrator,
     pub(crate) update_checker: Option<Arc<UpdateChecker>>,
     pub(crate) scheduled_update_cancel: CancelToken,
+    pub(crate) scheduled_updates_started: AtomicBool,
     pub(crate) runtime_handle: Option<tokio::runtime::Handle>,
     pub(crate) lifecycle_mu: Mutex<LifecycleState>,
     pub(crate) lifecycle_cv: Condvar,
@@ -235,6 +240,7 @@ impl AgentEngine {
             allowlist,
             update_checker,
             scheduled_update_cancel: CancelToken::new(),
+            scheduled_updates_started: AtomicBool::new(false),
             runtime_handle,
             lifecycle_mu: Mutex::new(LifecycleState::default()),
             lifecycle_cv: Condvar::new(),
@@ -243,6 +249,18 @@ impl AgentEngine {
             license_manager: RwLock::new(None),
             license_runtime: RwLock::new(None),
         }
+    }
+
+    /// Builder helper to replace the default [`BlocklistSettingsStore`] with a
+    /// resolver-coupled store (e.g. holding the scheduler commit guard).
+    pub fn with_blocklist_store(mut self, store: Arc<dyn BlocklistSettingsStore>) -> Self {
+        self.blocklist = BlocklistOrchestrator::new(
+            Arc::new(BlocklistResolverAdapter(Arc::clone(&self.resolver))),
+            store,
+            self.config.blocklists_dir.clone(),
+            self.network_ready_gate.clone(),
+        );
+        self
     }
 
     /// Builder helper to attach a [`CaptiveDetectorBackend`] before wrapping
@@ -299,6 +317,34 @@ impl AgentEngine {
             }
         }
 
+        if let Some(checker) = self.update_checker.clone() {
+            if let Some(handle) = self.async_handle() {
+                if !self.scheduled_updates_started.swap(true, Ordering::AcqRel) {
+                    let gate = self.network_ready_gate.clone();
+                    let cancel = self.scheduled_update_cancel.clone();
+                    let retry_cancel = cancel.clone();
+                    log::info!("Scheduled update checks deferred until network-ready");
+                    handle.spawn(async move {
+                        UpdateChecker::run_scheduled_checks(
+                            Duration::from_secs_f64(CHECK_INTERVAL_SECS),
+                            gate,
+                            Some(cancel),
+                            move || {
+                                let checker = Arc::clone(&checker);
+                                let retry_cancel = retry_cancel.clone();
+                                async move {
+                                    let _ = checker
+                                        .check_for_updates_with_bounded_retry(Some(&retry_cancel))
+                                        .await;
+                                }
+                            },
+                        )
+                        .await;
+                    });
+                }
+            }
+        }
+
         if self.config.maintenance_enabled {
             self.resolver.start_maintenance_timer();
         }
@@ -334,6 +380,13 @@ impl AgentEngine {
 
     pub fn update_checker(&self) -> Option<&Arc<UpdateChecker>> {
         self.update_checker.as_ref()
+    }
+
+    /// Returns the most recently cached update check result, if any.
+    pub fn get_cached_update_info(&self) -> Option<UpdateInfo> {
+        self.update_checker
+            .as_ref()
+            .and_then(|checker| checker.get_cached_update_info())
     }
 
     pub fn scheduled_update_cancel(&self) -> &CancelToken {
@@ -378,6 +431,7 @@ impl AgentEngine {
 
 impl Drop for AgentEngine {
     fn drop(&mut self) {
+        self.cancel_scheduled_updates();
         self.captive_orch.shutdown_worker();
         self.shutdown_license_manager();
     }

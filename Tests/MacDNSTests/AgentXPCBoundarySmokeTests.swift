@@ -156,58 +156,7 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
         XCTAssertEqual(ResolverModule.shared.boundPort(), 0)
     }
 
-    // MARK: - Live BlocklistManager & XPC ordering boundary
-
-    func testBlocklistEditWhoseEntryReadsStraddleAStopIsRejected() throws {
-        guard case .success = CoreDylib.shared.ensureLoaded() else {
-            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
-        }
-        let tempDir = try makeHermeticTempDir()
-        let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
-        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        let env = AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: port)
-        let agent = MacDNSAgent(environment: env)
-        let backend = StopBetweenBlocklistAdmissionReadsBackend()
-        defer {
-            forceStopTeardown(agent: agent, dohServer: dohServer, blocklistServer: blocklistServer)
-        }
-
-        var baseline = BlocklistSettings(
-            enabled: true,
-            categories: [],
-            dbBasePath: env.blocklistsDir.path
-        )
-        baseline.setLevel(.normal, for: .adsTracking)
-        XCTAssertNotNil(env.blocklistStore.mutate { _ in baseline })
-
-        startAgent(agent)
-        XCTAssertGreaterThan(ResolverModule.shared.currentSessionGeneration(), 0)
-
-        let manager = BlocklistManager(
-            resolver: backend,
-            store: env.blocklistStore,
-            blocklistsDir: env.blocklistsDir.path
-        )
-        var edited = baseline
-        edited.setLevel(.ultimate, for: .adsTracking)
-
-        let updateDone = expectation(description: "updateSettings straddling a stop")
-        var updateResult = true
-        manager.updateSettings(edited, reloadAfterUpdate: true) { ok in
-            updateResult = ok
-            updateDone.fulfill()
-        }
-        wait(for: [updateDone], timeout: 10)
-        XCTAssertTrue(backend.stopTriggered, "the stop must land between the entry reads")
-        XCTAssertTrue(ResolverModule.shared.waitUntilStopped(timeoutMs: 5_000))
-        XCTAssertFalse(updateResult, "an edit whose entry reads straddle a stop must be rejected")
-
-        var persisted = env.blocklistStore.settings()
-        var wanted = baseline
-        persisted.lastUpdated = nil
-        wanted.lastUpdated = nil
-        XCTAssertEqual(persisted, wanted, "state.json blocklist selection must remain at baseline")
-    }
+    // MARK: - Blocklist XPC ordering & NetworkReadyGate boundary
 
     func testBlocklistQueuedEnableBehindClosedGateDoesNotOverwriteNewerDisable() throws {
         guard case .success = CoreDylib.shared.ensureLoaded() else {
@@ -223,16 +172,9 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
             )
         }
         let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        // Keep the startup scheduler's network-ready gate permanently closed so
-        // only `BlocklistManager` (and therefore `forceBlocklistUpdate`) can
-        // issue HTTP requests when `blocklistGate` opens.
-        let schedulerGate = IsolatedNetworkReadyGate(initiallyOpen: false)
-        let blocklistGate = IsolatedNetworkReadyGate(initiallyOpen: false)
         let env = AgentTestEnvironment.isolated(
             stateRoot: tempDir,
-            resolverPort: port,
-            networkReadyGate: schedulerGate.workGate,
-            blocklistNetworkReadyGate: blocklistGate.workGate
+            resolverPort: port
         )
         defer {
             _ = ResolverModule.shared.stop(force: true)
@@ -297,12 +239,7 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
         XCTAssertEqual(disableReply.get(), true)
         XCTAssertFalse(try readBlocklistSettings(agent).enabled)
 
-        let opened = DispatchSemaphore(value: 0)
-        Task {
-            await blocklistGate.open()
-            opened.signal()
-        }
-        _ = opened.wait(timeout: .now() + 5)
+        XCTAssertTrue(agent.markNetworkReadyForTesting(reason: "test-open"))
 
         XCTAssertEqual(enableDone.wait(timeout: .now() + Self.replyBudget), .success)
         XCTAssertEqual(enableReply.get(), false)
@@ -322,16 +259,9 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
             .reply(status: 500, headers: ["Content-Type": "text/plain"], body: Data("boom".utf8))
         }
         let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        // Keep the startup scheduler's network-ready gate permanently closed so
-        // only `BlocklistManager` (and therefore `forceBlocklistUpdate`) can
-        // issue HTTP requests when `blocklistGate` opens.
-        let schedulerGate = IsolatedNetworkReadyGate(initiallyOpen: false)
-        let blocklistGate = IsolatedNetworkReadyGate(initiallyOpen: false)
         let env = AgentTestEnvironment.isolated(
             stateRoot: tempDir,
-            resolverPort: port,
-            networkReadyGate: schedulerGate.workGate,
-            blocklistNetworkReadyGate: blocklistGate.workGate
+            resolverPort: port
         )
         defer {
             _ = ResolverModule.shared.stop(force: true)
@@ -385,12 +315,7 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
             "first enable must issue zero HTTP requests while the network-ready gate is closed"
         )
 
-        let opened = DispatchSemaphore(value: 0)
-        Task {
-            await blocklistGate.open()
-            opened.signal()
-        }
-        _ = opened.wait(timeout: .now() + 5)
+        XCTAssertTrue(agent.markNetworkReadyForTesting(reason: "test-open"))
 
         XCTAssertEqual(enableDone.wait(timeout: .now() + Self.replyBudget), .success)
         XCTAssertEqual(enableReply.get(), false, "a failing first-enable download must reply false")
@@ -436,16 +361,9 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
             )
         }
         let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        // Keep the startup scheduler's network-ready gate permanently closed so
-        // only `BlocklistManager` (and therefore `forceBlocklistUpdate`) can
-        // issue HTTP requests when `blocklistGate` opens.
-        let schedulerGate = IsolatedNetworkReadyGate(initiallyOpen: false)
-        let blocklistGate = IsolatedNetworkReadyGate(initiallyOpen: false)
         let env = AgentTestEnvironment.isolated(
             stateRoot: tempDir,
-            resolverPort: port,
-            networkReadyGate: schedulerGate.workGate,
-            blocklistNetworkReadyGate: blocklistGate.workGate
+            resolverPort: port
         )
         defer {
             _ = ResolverModule.shared.stop(force: true)
@@ -495,12 +413,7 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
             "forceBlocklistUpdate must issue zero HTTP requests before the gate releases"
         )
 
-        let opened = DispatchSemaphore(value: 0)
-        Task {
-            await blocklistGate.open()
-            opened.signal()
-        }
-        _ = opened.wait(timeout: .now() + 5)
+        XCTAssertTrue(agent.markNetworkReadyForTesting(reason: "test-open"))
 
         XCTAssertEqual(refreshDone.wait(timeout: .now() + Self.replyBudget), .success)
         XCTAssertEqual(refreshReply.get(), true, "forceBlocklistUpdate must succeed once the gate releases")
@@ -713,56 +626,5 @@ private final class SuspendingLicenseAdmission: AgentLicenseControlling, @unchec
 
     func validateLicense() async -> LicenseInfo {
         LicenseInfo(status: .valid, statusDescription: "Valid", isServiceAllowed: true)
-    }
-}
-
-private final class StopBetweenBlocklistAdmissionReadsBackend: BlocklistResolverBackend, @unchecked Sendable {
-    private let base = ResolverModule.shared
-    private let lock = NSLock()
-    private var triggered = false
-
-    var stopTriggered: Bool { lock.withLock { triggered } }
-
-    func lifecycleState() -> ResolverLifecycleState {
-        let state = base.lifecycleState()
-        let first = lock.withLock {
-            defer { triggered = true }
-            return !triggered
-        }
-        if first {
-            XCTAssertTrue(TestResolverHooks.setHistoryFlushDelayMs(1_000))
-            XCTAssertFalse(base.stop(force: true, deadline: .now() + .milliseconds(150)))
-            XCTAssertTrue(TestResolverHooks.setHistoryFlushDelayMs(0))
-            XCTAssertEqual(base.lifecycleState(), .draining)
-        }
-        return state
-    }
-
-    func currentSessionGeneration() -> UInt64 { base.currentSessionGeneration() }
-    func isRunning() -> Bool { base.isRunning() }
-
-    func configureBlocklist(
-        stateFile: String,
-        blocklistsDir: String?,
-        expectedSession: UInt64
-    ) -> ResolverModule.SessionBlocklistApplyResult {
-        base.configureBlocklist(stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession: expectedSession)
-    }
-
-    func reloadBlocklist(
-        stateFile: String?,
-        blocklistsDir: String?,
-        expectedSession: UInt64
-    ) -> ResolverModule.SessionBlocklistApplyResult {
-        base.reloadBlocklist(stateFile: stateFile, blocklistsDir: blocklistsDir, expectedSession: expectedSession)
-    }
-
-    func forceBlocklistUpdateResult(expectedSession: UInt64) -> ResolverModule.SessionBlocklistUpdateResult {
-        base.forceBlocklistUpdateResult(expectedSession: expectedSession)
-    }
-
-    func coreAdmissionSession(_ session: UInt64) -> UInt64? {
-        XCTAssertTrue(base.waitUntilStopped(timeoutMs: 5_000))
-        return base.coreAdmissionSession(session)
     }
 }

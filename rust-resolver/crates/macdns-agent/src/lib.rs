@@ -20,18 +20,3 @@ pub mod policies;
 pub mod runtime_state;
 pub mod traits;
 pub mod update_checker;
-
-/// Returns the crate version string for workspace wiring verification.
-pub const fn crate_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crate_version_is_the_manifest_version() {
-        assert_eq!(crate_version(), "0.1.0");
-    }
-}
