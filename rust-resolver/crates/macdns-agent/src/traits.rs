@@ -3,6 +3,7 @@
 
 //! Core traits and wire-compatible data models for the Wave 3 agent core.
 
+use crate::network_state::{self, NetworkValues};
 pub use macdns_captive::connectivity::CaptivePortalStatus;
 pub use macdns_captive::detector::CaptiveRecheckTrigger;
 use macdns_config::policy_metadata;
@@ -142,36 +143,6 @@ impl Default for ResolverOptions {
     }
 }
 
-/// Monotonic resolver counters read from the Rust engine.
-///
-/// Field declaration order matches alphabetical camelCase wire keys so default
-/// `serde_json::to_string` output matches Swift's `JSONEncoder` with `.sortedKeys`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ResolverStatsSnapshot {
-    #[serde(rename = "belowNXDomainHits")]
-    pub below_nxdomain_hits: u64,
-    #[serde(rename = "blocked")]
-    pub blocked: u64,
-    #[serde(rename = "cacheHits")]
-    pub cache_hits: u64,
-    #[serde(rename = "cacheMisses")]
-    pub cache_misses: u64,
-    #[serde(rename = "prefetchRefills")]
-    pub prefetch_refills: u64,
-    #[serde(rename = "queriesTotal")]
-    pub queries_total: u64,
-    #[serde(rename = "rebindingFiltered")]
-    pub rebinding_filtered: u64,
-    #[serde(rename = "servfail")]
-    pub servfail: u64,
-    #[serde(rename = "staleServed")]
-    pub stale_served: u64,
-    #[serde(rename = "tcpOverloadDrops")]
-    pub tcp_overload_drops: u64,
-    #[serde(rename = "udpOverloadDrops")]
-    pub udp_overload_drops: u64,
-}
-
 /// Wire snapshot of agent runtime state returned by `getRuntimeState`.
 ///
 /// Field declaration order matches alphabetical camelCase wire keys so
@@ -209,12 +180,6 @@ pub struct AgentRuntimeStateSnapshot {
         skip_serializing_if = "Option::is_none"
     )]
     pub proxy_provider_version: Option<String>,
-    #[serde(
-        rename = "resolverStats",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub resolver_stats: Option<ResolverStatsSnapshot>,
     #[serde(rename = "servicesRunning")]
     pub services_running: bool,
     #[serde(rename = "transitionInProgress")]
@@ -227,11 +192,6 @@ impl AgentRuntimeStateSnapshot {
     pub fn to_wire_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
-
-    /// Deserializes a snapshot from wire JSON.
-    pub fn from_wire_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
-    }
 }
 
 /// Interception state reported by the DNS Proxy provider over proxy-control XPC.
@@ -240,7 +200,6 @@ pub struct ProxyControlStateReport {
     pub interception_state: Option<String>,
     pub interception_reason: Option<String>,
     pub provider_version: Option<String>,
-    pub unreachable: Option<bool>,
 }
 
 /// Snapshot of the primary network service the resolver publishes for DNS64.
@@ -357,130 +316,6 @@ impl FullConfigSaveResponse {
     pub fn to_wire_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
-
-    /// Deserializes a response from wire JSON.
-    pub fn from_wire_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
-    }
-}
-
-/// Wire status of a `readFullConfig` response, matching `Shared.FullConfigReadResponse.Status`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FullConfigReadStatus {
-    Loaded,
-    Invalid,
-    IoFailure,
-    IncompatibleSchema,
-}
-
-mod opt_base64_bytes {
-    use macdns_config::base64;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(value: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match value {
-            Some(bytes) => serializer.serialize_str(&base64::encode(bytes)),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let opt = Option::<String>::deserialize(deserializer)?;
-        match opt {
-            Some(encoded) => base64::decode(&encoded)
-                .map(Some)
-                .ok_or_else(|| serde::de::Error::custom("invalid base64 in configJSON")),
-            None => Ok(None),
-        }
-    }
-}
-
-/// Wire response for `readFullConfig`, matching `Shared.FullConfigReadResponse`.
-///
-/// `configJSON` is serialized as a base64 JSON string to match Swift's default
-/// `JSONEncoder` encoding of `Data?`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FullConfigReadResponse {
-    #[serde(
-        rename = "canonicalDocumentBase64",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub canonical_document_base64: Option<String>,
-    #[serde(
-        rename = "configJSON",
-        default,
-        with = "opt_base64_bytes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub config_json: Option<Vec<u8>>,
-    #[serde(
-        rename = "extractedRevision",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub extracted_revision: Option<i64>,
-    #[serde(rename = "status")]
-    pub status: FullConfigReadStatus,
-}
-
-impl FullConfigReadResponse {
-    pub fn loaded(
-        config_json: Vec<u8>,
-        extracted_revision: i64,
-        canonical_document_base64: String,
-    ) -> Self {
-        Self {
-            canonical_document_base64: Some(canonical_document_base64),
-            config_json: Some(config_json),
-            extracted_revision: Some(extracted_revision),
-            status: FullConfigReadStatus::Loaded,
-        }
-    }
-
-    pub fn invalid() -> Self {
-        Self {
-            canonical_document_base64: None,
-            config_json: None,
-            extracted_revision: None,
-            status: FullConfigReadStatus::Invalid,
-        }
-    }
-
-    pub fn io_failure() -> Self {
-        Self {
-            canonical_document_base64: None,
-            config_json: None,
-            extracted_revision: None,
-            status: FullConfigReadStatus::IoFailure,
-        }
-    }
-
-    pub fn incompatible_schema() -> Self {
-        Self {
-            canonical_document_base64: None,
-            config_json: None,
-            extracted_revision: None,
-            status: FullConfigReadStatus::IncompatibleSchema,
-        }
-    }
-
-    /// Serializes this response to compact wire JSON compatible with Swift's `FullConfigReadResponse`.
-    pub fn to_wire_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-
-    /// Deserializes a response from wire JSON.
-    pub fn from_wire_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
-    }
 }
 
 /// Unauthenticated Darwin wake-up notification kinds posted by the agent.
@@ -494,12 +329,13 @@ pub enum DarwinNotificationKind {
     CaptivePortalResolved,
     LicenseStatusChanged,
     UpdateAvailable,
+    ProxyControlOutageChanged,
 }
 
 impl DarwinNotificationKind {
     /// Every kind the agent posts. The host callback contract fixture lists
     /// the wire name of each, and the platform shell must map every one.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ProxyEnable,
         Self::ProxyDisable,
         Self::BypassEnable,
@@ -508,6 +344,7 @@ impl DarwinNotificationKind {
         Self::CaptivePortalResolved,
         Self::LicenseStatusChanged,
         Self::UpdateAvailable,
+        Self::ProxyControlOutageChanged,
     ];
 }
 
@@ -640,7 +477,6 @@ pub trait AgentResolverBackend:
     fn query_history(&self, query_json: &str) -> Result<String, String>;
     fn clear_history(&self) -> bool;
     fn flush_cache(&self) -> bool;
-    fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot>;
     fn start_maintenance_timer(&self);
     fn stop_maintenance_timer(&self);
 
@@ -704,23 +540,37 @@ pub trait AgentPlatformHost: Send + Sync {
     fn stop_network_monitor(&self);
     fn start_wake_monitor(&self, lifecycle_generation: u64);
     fn stop_wake_monitor(&self);
-    fn is_network_connected(&self) -> bool;
     fn proxy_control_ensure_session(&self);
     fn proxy_control_disconnect(&self);
     fn proxy_control_state_report(&self, timeout_ms: u64) -> ProxyControlStateReport;
     fn post_darwin_notification(&self, kind: DarwinNotificationKind);
 
+    /// The raw `SCDynamicStore` dictionaries under `keys`. Every network fact
+    /// below is derived from them in [`crate::network_state`].
+    fn copy_network_values(&self, _keys: &[String]) -> NetworkValues {
+        NetworkValues::default()
+    }
+    /// Index of the named interface, `0` when it does not exist.
+    fn interface_index(&self, _name: &str) -> u32 {
+        0
+    }
+
+    fn is_network_connected(&self) -> bool {
+        network_state::read_reachability(&|keys| self.copy_network_values(keys)).is_connected()
+    }
     fn current_network_profile(&self) -> NetworkProfileSnapshot {
-        NetworkProfileSnapshot::default()
+        network_state::read_network_profile(&|keys| self.copy_network_values(keys), &|name| {
+            self.interface_index(name)
+        })
     }
     fn current_network_identity(&self) -> Option<String> {
-        None
+        network_state::read_network_identity(&|keys| self.copy_network_values(keys))
     }
     fn dhcp_dns_servers(&self) -> Vec<String> {
-        Vec::new()
+        network_state::read_dhcp_dns_servers(&|keys| self.copy_network_values(keys))
     }
     fn current_ephemeral_routes(&self) -> Vec<EphemeralRoute> {
-        Vec::new()
+        network_state::read_search_domain_routes(&|keys| self.copy_network_values(keys))
     }
     fn emit_notice(&self, message: &str) {
         log::info!("{message}");

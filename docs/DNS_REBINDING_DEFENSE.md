@@ -129,7 +129,7 @@ through the listener and asserts a `192.168.1.10` override reaches the client ve
 
 ## Diagnosing a filtered answer
 
-Three signals exist today, in decreasing order of usefulness to a user:
+Two signals exist today, in decreasing order of usefulness to a user:
 
 1. **Agent log** (always emitted):
    `rebinding: stripped N private address records for <domain> <qtype>`
@@ -138,10 +138,6 @@ Three signals exist today, in decreasing order of usefulness to a user:
    synthesized NODATA. **Caveat:** RFC 6891 §6.1.1 forbids sending an OPT to a client that did not
    send one, so `finalize_wire` drops the OPT — and the EDE with it — for non-EDNS clients. Those
    clients see a bare NODATA with no explanation.
-3. **`rebinding_filtered` counter** in `stats.rs`. It increments per stripped address, including
-   HTTPS/SVCB hints. The agent engine reads it in-process (`ResolverBackendImpl::stats_snapshot` in
-   `agent_ffi.rs`) and includes it as `resolverStats.rebindingFiltered` in the `getRuntimeState`
-   snapshot (`AgentRuntimeStateSnapshot`). The App has no display for it yet.
 
 Without a UI surface, a user hitting case 1 or 2 above experiences "this domain just doesn't resolve
 in MacDNS" and has no path from the symptom to the fix. Closing that gap is the open part of this
@@ -202,8 +198,9 @@ voice:
 
 Wiring that copy still requires:
 
-1. Connect the diagnostics display to the existing `resolverStats.rebindingFiltered` runtime field.
-   The per-query badge also needs the domain, address and filtering reason shown in the proposed copy.
+1. A count of filtered addresses that the diagnostics display can read. The resolver keeps none
+   today. The per-query badge also needs the domain, address and filtering reason shown in the
+   proposed copy.
 2. A forward-zone regression test asserting that a private answer from a configured forward zone is
    returned unfiltered. It cannot live in `lib.rs`: forward targets are dialed on port 53
    (`NameServerConfig::udp_and_tcp(ip)` in `zones.rs`), which an unprivileged test cannot bind. It

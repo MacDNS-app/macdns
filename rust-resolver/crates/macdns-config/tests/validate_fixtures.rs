@@ -1,15 +1,12 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! Gate 2B for the name and address ops: every vector of
+//! Gate 2B for the name ops: every vector of
 //! `Tests/Fixtures/config-abi/validate-<op>.json` must produce its `approved`
 //! column, or its `baseline` column when it has none. The fields compared are
 //! the `data` object the op returns. The ABI envelope around it is pinned by
 //! the protocol fixtures.
 
-use macdns_config::address::{
-    is_usable_forward_target, parse_ip_address, server_addresses, unusable_kind,
-};
 use macdns_config::domain_name::{canonicalize, validate_rdata_target, NameRole};
 use serde_json::{json, Value};
 
@@ -62,32 +59,6 @@ fn string<'a>(meta: &'a Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("meta.{key} must be a string in {meta}"))
 }
 
-/// Standard base64 with padding, the encoding the fixtures use for DHCP
-/// option 6 payloads.
-fn base64(text: &str) -> Vec<u8> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    assert!(
-        text.len().is_multiple_of(4),
-        "base64 {text:?} is not padded"
-    );
-    let mut bits = 0u32;
-    let mut count = 0;
-    let mut out = Vec::new();
-    for byte in text.trim_end_matches('=').bytes() {
-        let value = ALPHABET
-            .iter()
-            .position(|&c| c == byte)
-            .unwrap_or_else(|| panic!("base64 {text:?}"));
-        bits = (bits << 6) | value as u32;
-        count += 6;
-        if count >= 8 {
-            count -= 8;
-            out.push((bits >> count) as u8);
-        }
-    }
-    out
-}
-
 #[test]
 fn domain_canonicalize() {
     check("domain_canonicalize", |meta| {
@@ -101,35 +72,6 @@ fn domain_canonicalize() {
             Ok(canonical) => json!({"canonical": canonical, "error": null}),
             Err(error) => json!({"canonical": null, "error": error.app_reason()}),
         }
-    });
-}
-
-#[test]
-fn address_inspect() {
-    check("address_inspect", |meta| {
-        let value = string(meta, "value");
-        json!({
-            "is_ip_address": parse_ip_address(value).is_some(),
-            "unusable_kind": parse_ip_address(value).and_then(unusable_kind).map(|kind| kind.as_str()),
-            "usable_forward_target": is_usable_forward_target(value),
-        })
-    });
-}
-
-#[test]
-fn address_merge_servers() {
-    check("address_merge_servers", |meta| {
-        let global: Option<Vec<String>> = match &meta["global_servers"] {
-            Value::Null => None,
-            servers => {
-                Some(serde_json::from_value(servers.clone()).expect("global_servers is [string]"))
-            }
-        };
-        let option6 = match &meta["option6_b64"] {
-            Value::Null => None,
-            text => Some(base64(text.as_str().expect("option6_b64 is a string"))),
-        };
-        json!({"servers": server_addresses(global.as_deref(), option6.as_deref())})
     });
 }
 

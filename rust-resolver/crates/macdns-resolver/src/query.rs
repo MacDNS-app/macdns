@@ -12,7 +12,6 @@ use crate::policy::RuntimePolicySnapshot;
 use crate::probe;
 use crate::runtime::SessionResolver;
 use crate::state::{get_state, ModuleState};
-use crate::stats::{counters, inc};
 use dashmap::DashMap;
 use hickory_proto::ProtoError;
 use hickory_resolver::lookup::Lookup;
@@ -687,7 +686,6 @@ fn resolve_blocklist_or_none(
         BlockDecision::Nodata => build_local_nodata(tx_id, name, qtype, req, name),
         BlockDecision::Allow => return None,
     };
-    inc(&counters().blocked);
     let mut origin = ReplyOrigin::local(Route::Blocked, "blocklist");
     origin.block = block_match.map(|m| (m.matched_rule, m.tag));
     Some((finalize_wire(message, transport, client_edns), origin))
@@ -1061,7 +1059,6 @@ async fn handle_wire_inner(
         // RFC 8020 `harden-below-nxdomain` is public-cache policy. It runs
         // only when no private or built-in route claimed the query.
         PrePublicRoute::CachedAncestorNxdomain(mut msg) => {
-            inc(&counters().below_nxdomain_hits);
             msg.metadata.id = tx_id;
             echo_request_flags(&mut msg, &req);
             return (
@@ -1136,7 +1133,6 @@ async fn resolve_public_path(
         state.cache.get(&key).await
     };
     if let Some(entry) = cached {
-        inc(&counters().cache_hits);
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(entry.inserted_at).as_secs() as u32;
         // Prefetch near expiry. The periodic worker handles most refills;
@@ -1184,10 +1180,6 @@ async fn resolve_public_path(
             ReplyOrigin::upstream(Route::Cache, entry.provider),
         );
     }
-
-    // Cache miss on the public path. Zone and forward resolves above bypass
-    // the hedge and do not count here.
-    inc(&counters().cache_misses);
 
     // RFC 8767 §6: when a stale answer is on hand and the hedge does not
     // answer within `serve-expired-client-timeout`, return the stale entry
@@ -1899,10 +1891,6 @@ async fn process_hedge_outcome(
             if crate::config::BLOCK_REBINDING {
                 let filter = crate::rebinding::filter_rebindable_records(&mut first_msg);
                 if filter.changed() {
-                    crate::stats::add(
-                        &counters().rebinding_filtered,
-                        filter.stripped_addresses as u64,
-                    );
                     log::info!(
                         "rebinding: stripped {} private address records for {} {:?}",
                         filter.stripped_addresses,
@@ -2733,10 +2721,6 @@ fn apply_background_rebinding_filter(
     if !filter.changed() {
         return true;
     }
-    crate::stats::add(
-        &counters().rebinding_filtered,
-        filter.stripped_addresses as u64,
-    );
     if filter.all_useful_answers_stripped() {
         return false;
     }
@@ -2796,7 +2780,6 @@ async fn prefetch_refill(
     if !generation.is_current(&state) {
         return PrefetchOutcome::Aborted;
     }
-    inc(&counters().prefetch_refills);
     let cache_epoch = state.cache.capture_epoch();
     let result = tokio::select! {
         _ = cancel.cancelled() => {
@@ -2997,7 +2980,6 @@ async fn serve_stale(
     if response_is_negative(&stale.message) {
         return None;
     }
-    inc(&counters().stale_served);
     log::warn!(
         "{}",
         serve_stale_log_message(domain, qtype, reason, &stale.provider, refresh_source)
@@ -3057,7 +3039,6 @@ fn report_servfail(
     reason: &'static str,
     detail: Option<&str>,
 ) {
-    inc(&counters().servfail);
     let qtype_str = format!("{:?}", qtype);
     match detail {
         Some(detail) => log::warn!("SERVFAIL {} {} ({}): {}", domain, qtype_str, reason, detail),
@@ -11071,10 +11052,10 @@ mod tests {
         }
 
         /// The BLOCKED log is sampled at 50 lines per second, but only the log:
-        /// a flood well past two budgets is still counted in full by the stats
-        /// and the lookup history.
+        /// a flood well past two budgets is still recorded in full by the
+        /// lookup history.
         #[test]
-        fn blocked_flood_is_counted_in_full_while_the_log_is_sampled() {
+        fn blocked_flood_is_recorded_in_full_while_the_log_is_sampled() {
             use crate::lmdb::{BlockAction, BlocklistEntry, DomainName, MultiCategoryDb};
             let rt = runtime();
             let (_state, _) = install(route_test_state());
@@ -11094,7 +11075,6 @@ mod tests {
             )]));
             crate::blocklist::set_blocked_sampled_callback(Some(ignore_blocked_line));
             let capture = capture::start();
-            let blocked_before = crate::stats::snapshot().blocked;
             let flood = 120;
 
             rt.block_on(async {
@@ -11106,15 +11086,9 @@ mod tests {
                     .await;
                 }
             });
-            let blocked_after = crate::stats::snapshot().blocked;
             crate::blocklist::set_blocked_sampled_callback(None);
             crate::blocklist::install_snapshot_for_tests(MultiCategoryDb::new());
 
-            assert!(
-                blocked_after - blocked_before >= flood,
-                "stats must count every blocked lookup: {}",
-                blocked_after - blocked_before
-            );
             for i in 0..flood {
                 let event = only_event(&capture, &format!("n{i}.flood.history-tests.com."));
                 assert_eq!(event.route, Route::Blocked);

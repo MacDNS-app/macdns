@@ -4,7 +4,9 @@
 import Foundation
 import Shared
 
-class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWakeMonitorDelegate {
+class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWakeMonitorDelegate,
+    ProxyControlLinkAuthority
+{
     static let shared = MacDNSAgent()
 
     let environment: AgentTestEnvironment
@@ -95,6 +97,9 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
 
         environment.networkAndWakeMonitor.networkDelegate = self
         environment.networkAndWakeMonitor.wakeDelegate = self
+        if environment.proxyControlClient == nil {
+            ProxyControlClient.shared.authority = self
+        }
     }
 
     deinit {
@@ -198,6 +203,10 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
         return AgentBindings.commandObject(handle: handle, cmd: cmd, doc: doc)
     }
 
+    private var proxyControl: AgentProxyControlHandling {
+        environment.proxyControlClient ?? ProxyControlClient.shared
+    }
+
     /// Answers one host callback request from the Rust engine. The ops and
     /// their reply shapes are the contract in
     /// `Tests/Fixtures/agent-abi/agent-host-callback.json`.
@@ -237,58 +246,34 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
         case "stop_wake_monitor":
             environment.networkAndWakeMonitor.stopWakeMonitor()
             return Data("{}".utf8)
-        case "is_network_connected":
-            return encode(["connected": environment.networkAndWakeMonitor.isConnected])
-        case "current_network_identity":
-            let identity = environment.networkAndWakeMonitor.currentNetworkIdentity()
-            return encode(["identity": identity ?? NSNull()])
-        case "dhcp_dns_servers":
-            return encode(["servers": environment.networkAndWakeMonitor.dhcpDNSServers()])
-        case "current_ephemeral_routes":
-            let routes: [[String: Any]] = environment.ephemeralRoutesProvider().routes.map {
-                ["domain": $0.domain, "servers": [$0.forwardIP]]
+        case "copy_network_values":
+            guard let keys = req["keys"] as? [String] else {
+                AgentLogger.shared.error("Answering copy_network_values without keys with an empty store")
+                return encode(["values": [String: Any]()])
             }
-            return encode(["routes": routes])
-        case "current_network_profile":
-            let snapshot = environment.networkProfileProvider()
-            return encode([
-                "primary_interface": snapshot.interface,
-                "interface_index": snapshot.interfaceIndex,
-                "dns_servers": snapshot.resolvers,
-                "has_ipv4": snapshot.hasIPv4,
-                "has_ipv6": snapshot.hasIPv6,
-            ])
+            let values = NetworkValuesReader.wireValues(
+                environment.networkAndWakeMonitor.copyNetworkValues(forKeys: keys)
+            )
+            guard JSONSerialization.isValidJSONObject(values) else {
+                AgentLogger.shared.error("Answering copy_network_values with an empty store: values are not JSON")
+                return encode(["values": [String: Any]()])
+            }
+            return encode(["values": values])
         case "proxy_control_ensure_session":
-            if let proxyControl = environment.proxyControlClient {
-                proxyControl.ensureSessionInstalled()
-            } else {
-                ProxyControlClient.shared.ensureSessionInstalled()
-            }
+            proxyControl.ensureSessionInstalled()
             return Data("{}".utf8)
         case "proxy_control_disconnect":
-            if let proxyControl = environment.proxyControlClient {
-                proxyControl.disconnect()
-            } else {
-                ProxyControlClient.shared.disconnect()
-            }
+            proxyControl.disconnect()
             return Data("{}".utf8)
         case "proxy_control_state_report":
             let timeoutMs = (req["timeout_ms"] as? NSNumber)?.uint64Value ?? 500
             let timeout = Double(timeoutMs) / 1000.0
-            let report: ProxyControlStateReport?
-            let persistentOutageActive: Bool
-            if let proxyControl = environment.proxyControlClient {
-                report = proxyControl.currentProviderStateReport(timeout: timeout)
-                persistentOutageActive = proxyControl.persistentOutageActive
-            } else {
-                report = ProxyControlClient.shared.currentProviderStateReport(timeout: timeout)
-                persistentOutageActive = ProxyControlClient.shared.persistentOutageActive
-            }
-            var reply: [String: Any] = ["unreachable": persistentOutageActive]
-            reply["interception_state"] = report?.state ?? NSNull()
-            reply["interception_reason"] = report?.reason ?? NSNull()
-            reply["provider_version"] = report?.providerVersion ?? NSNull()
-            return encode(reply)
+            let report = proxyControl.currentProviderStateReport(timeout: timeout)
+            return encode([
+                "interception_state": report?.state ?? NSNull(),
+                "interception_reason": report?.reason ?? NSNull(),
+                "provider_version": report?.providerVersion ?? NSNull(),
+            ])
         case "post_darwin_notification":
             let kind = req["kind"] as? String ?? ""
             switch kind {
@@ -308,6 +293,8 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
                 notifyLicenseStatusChanged()
             case "update_available":
                 notifyUpdateAvailable()
+            case "proxy_control_outage_changed":
+                postDarwinNotification(DarwinNotifications.proxyControlOutageChanged)
             default:
                 AgentLogger.shared.error("Dropping Darwin notification of unknown kind \"\(kind)\" from the engine")
             }
@@ -572,13 +559,13 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
                 )
                 return
             }
-            guard
-                let result = self.engineCommandObject(
-                    cmd: ["op": "engine_save_full_config"],
-                    doc: payload
-                ),
-                let wireJSON = result["wire_json"] as? String
-            else {
+            reply(self.engineSaveFullConfig(payload))
+        }
+    }
+
+    func saveFullConfigData(_ configJSON: Data, withReply reply: @escaping (Data?) -> Void) {
+        configSaveQueue.async { [weak self] in
+            guard let self else {
                 reply(
                     try? FullConfigSaveResponse(
                         status: .rejected,
@@ -587,8 +574,26 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
                 )
                 return
             }
-            reply(Data(wireJSON.utf8))
+            reply(self.engineSaveFullConfig(configJSON))
         }
+    }
+
+    /// The engine's encoded `FullConfigSaveResponse` for `payload`. The engine
+    /// owns admission, so an invalid document comes back as its rejection.
+    private func engineSaveFullConfig(_ payload: Data) -> Data? {
+        guard
+            let result = engineCommandObject(
+                cmd: ["op": "engine_save_full_config"],
+                doc: payload
+            ),
+            let wireJSON = result["wire_json"] as? String
+        else {
+            return try? FullConfigSaveResponse(
+                status: .rejected,
+                rejectionReason: .persistenceFailure
+            ).encoded()
+        }
+        return Data(wireJSON.utf8)
     }
 
     /// Why the XPC boundary refuses `config` before it reaches the engine, or
@@ -630,26 +635,57 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
 
     // MARK: - NetworkMonitorDelegate
 
-    func networkStatusChanged(
-        isConnected: Bool,
-        callbackLifecycleGeneration: UInt64
-    ) {
+    func networkKeysChanged(changedKeys: [String], callbackLifecycleGeneration: UInt64) {
         _ = engineCommandObject(cmd: [
-            "op": "engine_network_status_changed",
-            "is_connected": isConnected,
+            "op": "engine_network_keys_changed",
+            "changed_keys": changedKeys,
             "callback_lifecycle_generation": callbackLifecycleGeneration,
         ])
     }
 
-    func networkConfigurationChanged(
-        isConnected: Bool,
-        callbackLifecycleGeneration: UInt64
-    ) {
-        _ = engineCommandObject(cmd: [
-            "op": "engine_network_config_changed",
-            "is_connected": isConnected,
-            "callback_lifecycle_generation": callbackLifecycleGeneration,
+    // MARK: - ProxyControlLinkAuthority
+
+    func proxyControlBegin(retryGeneration: UInt64?) -> UInt64? {
+        let reply = engineCommandObject(cmd: [
+            "op": "engine_proxy_control_begin",
+            "retry_generation": retryGeneration.map { NSNumber(value: $0) } ?? NSNull(),
         ])
+        return (reply?["generation"] as? NSNumber)?.uint64Value
+    }
+
+    func proxyControlIsCurrent(_ generation: UInt64) -> Bool {
+        engineCommandObject(cmd: [
+            "op": "engine_proxy_control_is_current",
+            "generation": generation,
+        ])?["current"] as? Bool ?? false
+    }
+
+    func proxyControlSessionInstalled() {
+        _ = engineCommandObject(cmd: ["op": "engine_proxy_control_session_installed"])
+    }
+
+    func proxyControlDropped(generation: UInt64, hadConnection: Bool) -> ProxyControlDropDecision {
+        let reply = engineCommandObject(cmd: [
+            "op": "engine_proxy_control_dropped",
+            "generation": generation,
+            "had_connection": hadConnection,
+        ])
+        switch reply?["action"] as? String {
+        case "ignore":
+            return .ignore
+        case "stop":
+            return .stop
+        case "retry":
+            if let retryGeneration = (reply?["retry_generation"] as? NSNumber)?.uint64Value,
+                let delayMs = (reply?["retry_delay_ms"] as? NSNumber)?.uint64Value
+            {
+                return .retry(generation: retryGeneration, delay: Double(delayMs) / 1000)
+            }
+        default:
+            break
+        }
+        AgentLogger.shared.error("Proxy control link stays down: the engine gave no usable drop decision")
+        return .stop
     }
 
     // MARK: - SystemWakeMonitorDelegate

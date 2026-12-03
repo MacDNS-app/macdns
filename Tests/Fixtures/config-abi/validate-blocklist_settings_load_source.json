@@ -1,0 +1,76 @@
+{
+  "comment": [
+    "Swift caller: BlocklistSettingsLoadResolution.resolve(agentSettings:fileSettings:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "blocklist_settings_load_source",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "agent settings apply without reading the file",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": true,
+        "file_has_settings": null
+      },
+      "baseline": {
+        "resolution": "apply_agent"
+      }
+    },
+    {
+      "name": "agent settings win over the file",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": true,
+        "file_has_settings": true
+      },
+      "baseline": {
+        "resolution": "apply_agent"
+      }
+    },
+    {
+      "name": "agent settings apply when the file has none",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": true,
+        "file_has_settings": false
+      },
+      "baseline": {
+        "resolution": "apply_agent"
+      }
+    },
+    {
+      "name": "no agent settings: read the file",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": false,
+        "file_has_settings": null
+      },
+      "baseline": {
+        "resolution": "read_file"
+      }
+    },
+    {
+      "name": "file settings apply when the agent has none",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": false,
+        "file_has_settings": true
+      },
+      "baseline": {
+        "resolution": "apply_file"
+      }
+    },
+    {
+      "name": "both sources failed: settings stay unavailable",
+      "meta": {
+        "op": "blocklist_settings_load_source",
+        "agent_has_settings": false,
+        "file_has_settings": false
+      },
+      "baseline": {
+        "resolution": "keep_unavailable"
+      }
+    }
+  ]
+}

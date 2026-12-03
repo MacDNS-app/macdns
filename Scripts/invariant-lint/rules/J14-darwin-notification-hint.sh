@@ -30,7 +30,7 @@ ESCAPE='[.]async|Task[ ]*[{]'
 CALL='CFNotificationCenterAddObserver[ ]*[(]'
 
 for file in \
-    "$REPO_ROOT/Sources/MacDNS/ViewModels/AppViewModel.swift" \
+    "$REPO_ROOT/Sources/MacDNS/ViewModels/AppViewModel+Observation.swift" \
     "$REPO_ROOT/Sources/DNSProxyExtension/DNSProxyProvider.swift"; do
     require_file "$file" || continue
     callback_scan "$file" "Darwin notification callback" \
@@ -43,7 +43,7 @@ done
 SWIFT=$(swift_files "$REPO_ROOT/Sources")
 assert_plain_paths "$SWIFT"
 lint_awk -v re="$CALL" \
-    -v skip='/AppViewModel[.]swift$|/DNSProxyProvider[.]swift$' \
+    -v skip='/AppViewModel[+]Observation[.]swift$|/DNSProxyProvider[.]swift$' \
     -f "$AWKLIB" -f "$GREP_CODE_AWK" $SWIFT
 report_stream "Darwin observer registered in a file this rule does not lint"
 

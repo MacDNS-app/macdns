@@ -25,7 +25,7 @@
 //! inside `tokio::task::spawn_blocking` because heed issues synchronous
 //! file I/O.
 
-use super::sources::{hagezi_urls, BlocklistUrl};
+use super::sources::{list_url, BlocklistUrl};
 use super::Generation;
 use crate::lmdb::containment::{
     list_entries, modified_at_nofollow, open_regular_file_at, open_trusted_blocklists_root,
@@ -42,27 +42,13 @@ use crate::lmdb::{
 };
 use futures::stream::{FuturesUnordered, StreamExt};
 use log::{debug, error, info, warn};
+use macdns_config::blocklist_catalog::Category;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Full (category × level) product the scheduler refreshes. It lists every
-/// level the UI can show, including unselected ones, so a user switching to a
-/// new level does not wait for the next refresh tick.
-const CATEGORIES: &[(&str, &[&str])] = &[
-    (
-        "ads_tracking",
-        &["light", "normal", "pro", "proplus", "ultimate"],
-    ),
-    ("malware_security", &["light", "normal", "pro", "ultimate"]),
-    ("adult", &["light"]),
-    ("gambling", &["light", "normal", "pro"]),
-    ("social", &["light"]),
-    ("misc", &["light", "normal", "pro"]),
-];
 
 /// Upper bound on concurrent in-flight downloads. Tuned to preserve refresh
 /// wall-clock time without swamping hagezi's CDN.
@@ -98,13 +84,23 @@ impl DownloadTask {
     }
 }
 
-/// Base filename of a URL: `https://.../pro.txt` gives `pro`, and
-/// `https://.../tif.medium.txt` gives `tif.medium`.
-fn extract_filename(url: &str) -> String {
-    url.split('/')
-        .next_back()
-        .unwrap_or("unknown")
-        .replace(".txt", "")
+/// Every list file of the catalog, once each in catalog order, with its URLs
+/// and the stable path of its database, `{identifier}_{file}.db`. It covers
+/// every level the App offers, selected or not, so a user switching to a new
+/// level does not wait for the next refresh tick.
+fn planned_downloads(output_dir: &Path) -> Vec<(String, BlocklistUrl, PathBuf)> {
+    let mut seen_files: HashSet<&str> = HashSet::new();
+    let mut planned = Vec::new();
+    for category in Category::ALL {
+        for file in category.levels().iter().flat_map(|entry| entry.files) {
+            if !seen_files.insert(file) {
+                continue;
+            }
+            let db_path = output_dir.join(format!("{}_{}.db", category.identifier(), file));
+            planned.push(((*file).to_owned(), list_url(file), db_path));
+        }
+    }
+    planned
 }
 
 /// Opens `output_dir` as the trusted blocklists root, creating it when
@@ -118,7 +114,7 @@ fn open_output_root(output_dir: &Path) -> Result<VerifiedDirChain> {
     open_trusted_blocklists_root(output_dir, true)
 }
 
-/// Refresh every category × level in the static `CATEGORIES` table. Writes
+/// Refresh every list file of the catalog (`planned_downloads`). Writes
 /// each LMDB atomically. Returns one `UpdateReport` per URL attempted.
 ///
 /// `generation` is the scheduler generation that started this refresh. Work
@@ -140,30 +136,15 @@ pub(super) async fn refresh_all(output_dir: &Path, generation: &Generation) -> V
     // Removes .tmp/.old leftovers a previous crash may have left behind.
     cleanup_leftovers(&dir);
 
-    let mut tasks: Vec<DownloadTask> = Vec::new();
-    let mut seen_urls: HashSet<String> = HashSet::new();
-    for (category, levels) in CATEGORIES {
-        for level in *levels {
-            let urls = hagezi_urls(category, level);
-            if urls.is_empty() {
-                warn!("No URLs for {}/{}", category, level);
-                continue;
-            }
-            for url_info in urls {
-                if !seen_urls.insert(url_info.primary.clone()) {
-                    continue;
-                }
-                let filename = extract_filename(&url_info.primary);
-                let db_path = output_dir.join(format!("{}_{}.db", category, filename));
-                tasks.push(DownloadTask {
-                    filename,
-                    url_info,
-                    db_path,
-                    dir: dir.clone(),
-                });
-            }
-        }
-    }
+    let tasks: Vec<DownloadTask> = planned_downloads(output_dir)
+        .into_iter()
+        .map(|(filename, url_info, db_path)| DownloadTask {
+            filename,
+            url_info,
+            db_path,
+            dir: dir.clone(),
+        })
+        .collect();
 
     info!(
         "blocklist scheduler: {} unique files to download/verify",
@@ -1147,6 +1128,51 @@ mod tests {
             commit_metadata(&generation, &downloader, &base, &metadata),
             CommitOutcome::Committed
         ));
+    }
+
+    /// Every list file of every level, selected or not, once each, in
+    /// catalog order, with the stable path of its database.
+    #[test]
+    fn refresh_plans_each_list_file_of_the_catalog_once() {
+        let base = Path::new("/base");
+        let planned: Vec<(String, String, String, PathBuf)> = planned_downloads(base)
+            .into_iter()
+            .map(|(filename, url, db_path)| (filename, url.primary, url.backup, db_path))
+            .collect();
+        let expected: Vec<(&str, &str)> = vec![
+            ("ads_tracking", "light"),
+            ("ads_tracking", "multi"),
+            ("ads_tracking", "pro"),
+            ("ads_tracking", "pro.plus"),
+            ("ads_tracking", "ultimate"),
+            ("malware_security", "fake"),
+            ("malware_security", "tif.mini"),
+            ("malware_security", "tif.medium"),
+            ("malware_security", "tif-1"),
+            ("malware_security", "tif-2"),
+            ("adult", "nsfw"),
+            ("gambling", "gambling.mini"),
+            ("gambling", "gambling.medium"),
+            ("gambling", "gambling"),
+            ("social", "social"),
+            ("misc", "popupads"),
+            ("misc", "urlshortener"),
+            ("misc", "doh"),
+        ];
+        let expected: Vec<(String, String, String, PathBuf)> = expected
+            .into_iter()
+            .map(|(identifier, file)| {
+                (
+                    file.to_owned(),
+                    format!(
+                        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/rpz/{file}.txt"
+                    ),
+                    format!("https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/rpz/{file}.txt"),
+                    base.join(format!("{identifier}_{file}.db")),
+                )
+            })
+            .collect();
+        assert_eq!(planned, expected);
     }
 
     fn test_downloader() -> Arc<HttpDownloader> {

@@ -47,14 +47,13 @@ pub mod query;
 pub mod rebinding;
 pub mod runtime;
 pub mod state;
-pub mod stats;
 #[cfg(test)]
 pub(crate) mod test_dns_server;
 pub mod zones;
 
 pub use agent_ffi::{
-    dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_free_json,
-    dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
+    dns_agent_command_json, dns_agent_create, dns_agent_destroy, dns_agent_eval_json,
+    dns_agent_free_json, dns_agent_set_host_callback, dns_agent_set_http_transport_callback,
 };
 pub use captive_ffi::{dns_captive_eval_json, dns_captive_free_json};
 pub use license_ffi::{dns_license_eval_json, dns_license_free_json};
@@ -1572,14 +1571,6 @@ pub(crate) fn is_ready_in_process() -> bool {
         LifecycleState::Serving { .. }
     );
     serving && runtime::is_running() && get_state().is_some()
-}
-
-#[no_mangle]
-pub extern "C" fn dns_is_ready() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| i32::from(is_ready_in_process()))).unwrap_or_else(|_| {
-        log::error!("dns_is_ready: panic");
-        0
-    })
 }
 
 pub(crate) fn dns_set_proxy_bypass_requested_in_process(requested: bool) {
@@ -4030,7 +4021,7 @@ mod ffi_tests {
         // Clear state a previous lifecycle test may have left, so the
         // assertion holds in any test order.
         crate::state::clear_state();
-        assert_eq!(dns_is_ready(), 0);
+        assert!(!is_ready_in_process());
     }
 
     #[test]
@@ -4140,7 +4131,7 @@ mod ffi_tests {
         let rc = dns_init_guarded(pick_test_port());
         assert_eq!(rc, 1, "dns_init returned 0 — check stderr");
         let _shutdown = InitGuard;
-        assert_eq!(dns_is_ready(), 1);
+        assert!(is_ready_in_process());
     }
 
     /// Init, install session policy, shut down, reinit. Session-owned state
@@ -4171,7 +4162,7 @@ mod ffi_tests {
             .is_some());
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_is_ready(), 0);
+        assert!(!is_ready_in_process());
         assert!(get_state().is_none());
 
         assert_eq!(dns_init_guarded(pick_test_port()), 1);
@@ -4212,7 +4203,7 @@ mod ffi_tests {
         assert_eq!(dns_init_guarded(pick_test_port()), 1);
         assert_eq!(dns_shutdown(1), 1);
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_is_ready(), 0);
+        assert!(!is_ready_in_process());
     }
 
     /// The agent's fail-safe stop path calls `AgentResolverBackend::stop` directly,
@@ -5062,18 +5053,6 @@ mod ffi_tests {
         assert!(!new.dnssec);
         assert!(needs_provider_rebuild(&prev, &new));
         assert!(needs_cache_flush(&prev, &new));
-    }
-
-    #[test]
-    fn stats_snapshot_reports_counter_movement_without_init() {
-        // The counters are process statics, so the snapshot answers with the
-        // resolver stopped. That is what lets `getRuntimeState` report totals
-        // after a service stop.
-        let before = crate::stats::snapshot();
-        crate::stats::add(&crate::stats::counters().blocked, 3);
-        let after = crate::stats::snapshot();
-
-        assert_eq!(after.blocked - before.blocked, 3);
     }
 
     #[test]

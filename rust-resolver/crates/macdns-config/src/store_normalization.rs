@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! The `dns_config_store_json` ops over [`crate::normalization`]:
-//! `normalize_full_config`, `validate_history_settings`
-//! and `validate_allowlist`. They read only their documents, never a file.
-//! Shapes: `Tests/Fixtures/config-abi/README.md`.
+//! Fixture-only store ops over [`crate::normalization`]:
+//! `normalize_full_config`, `validate_history_settings` and
+//! `validate_allowlist`. The Agent runs these rules inside
+//! `prepare_full_config_save`, so the module is compiled only for tests and
+//! `dns_config_store_json` answers them `unknown_op`. Shapes:
+//! `Tests/Fixtures/config-abi/README.md`.
 
 use crate::abi::Part;
 use crate::json_codec::{self, JsonObject, RawJsonValue};
@@ -130,6 +132,8 @@ fn too_large() -> Value {
     )
 }
 
+mod history_settings_tests;
+
 #[cfg(test)]
 mod tests {
     use crate::abi::{self, AbiPart};
@@ -161,6 +165,43 @@ mod tests {
         match value.as_object().and_then(|object| object.get(key)) {
             Some(RawJsonValue::Number(number)) => number.as_str().to_owned(),
             other => panic!("{key}: {other:?}"),
+        }
+    }
+
+    fn answer(meta: &[u8], doc1: &[u8], doc2: Option<&[u8]>) -> Value {
+        let text = abi::store_json(
+            AbiPart::Bytes(meta),
+            AbiPart::Bytes(doc1),
+            doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
+        )
+        .expect("no internal fault");
+        serde_json::from_str(&text).expect("envelope is JSON")
+    }
+
+    #[test]
+    fn normalize_takes_a_persisted_document_or_none() {
+        let meta = br#"{"op":"normalize_full_config"}"#;
+        let without = answer(meta, b"{}", None);
+        assert_eq!(without["data"]["status"], json!("normalized"));
+        let with = answer(meta, b"{}", Some(br#"{"isEnabled":true}"#));
+        assert_eq!(with["data"]["status"], json!("normalized"));
+        assert_ne!(
+            with["data"]["document_b64"],
+            without["data"]["document_b64"]
+        );
+        let not_an_object = answer(meta, b"{}", Some(b"[]"));
+        assert_eq!(not_an_object["ok"], json!(false));
+        assert_eq!(not_an_object["error"]["code"], json!("invalid_argument"));
+        assert_eq!(not_an_object["error"]["part"], json!("doc2"));
+    }
+
+    #[test]
+    fn ops_without_a_second_document_refuse_one() {
+        for op in ["validate_history_settings", "validate_allowlist"] {
+            let meta = json!({ "op": op }).to_string();
+            let refused = answer(meta.as_bytes(), b"{}", Some(b"{}"));
+            assert_eq!(refused["error"]["code"], json!("invalid_argument"), "{op}");
+            assert_eq!(refused["error"]["part"], json!("doc2"), "{op}");
         }
     }
 

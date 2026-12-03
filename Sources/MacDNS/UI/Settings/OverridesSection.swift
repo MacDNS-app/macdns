@@ -16,7 +16,7 @@ struct OverridesSection: View {
     @State private var listError: String?
     @FocusState private var domainFieldFocused: Bool
 
-    private let qtypes = ["A", "AAAA", "CNAME", "MX", "TXT", "PTR", "NS"]
+    private let qtypes = PolicyMetadata.current.localRecordTypes
     private let typeColumnWidth: CGFloat = 84
 
     var body: some View {

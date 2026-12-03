@@ -1,6 +1,6 @@
 # Captive portal ABI fixtures
 
-These golden fixtures pin the policy behavior of `macdns-captive` (captive portal connectivity, polling, decision, forwarding-transition, and HTTP probe classification). In production, `macdns-agent` invokes `macdns-captive` directly in-process, while the App reaches `compatibility_mode_from_flags` through `dns_captive_eval_json`.
+These golden fixtures pin the policy behavior of `macdns-captive` (captive portal connectivity, polling, decision, forwarding-transition, and HTTP probe classification). In production, `macdns-agent` invokes `macdns-captive` directly in-process, while the App reaches `compatibility_mode_from_flags` through `dns_captive_eval_json`, the only op the export serves. Every other op below is fixture-only: it is compiled only into the crate's tests (`src/abi/test_ops.rs`) and the export answers `unknown_op`.
 
 | File | Ops | Rust owner |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ These golden fixtures pin the policy behavior of `macdns-captive` (captive porta
 | `captive-forwarding-transition.json` | `compatibility_transition_action`, `forwarding_next_intent`, `forwarding_next_approval_restoration_intent`, `forwarding_is_current_intent`, `forwarding_may_publish`, `forwarding_generation_after_fail_safe`, `forwarding_fail_safe_authorization` | `macdns_captive::forwarding` |
 | `captive-http-probe-parse.json` | `http_probe_classify` | `macdns_captive::http_parse` |
 
-The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`tests/captive_fixtures.rs`).
+The Rust crate `macdns-captive` runs all five fixture files in `cargo test` (`src/abi/fixture_tests.rs`).
 
 ## Envelope
 

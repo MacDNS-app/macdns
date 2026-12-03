@@ -161,7 +161,13 @@ pub fn validate_json(
     doc1: AbiPart<'_>,
     doc2: AbiPart<'_>,
 ) -> Result<String, InternalFault> {
-    dispatch(ops::VALIDATE_OPS, DocDepth::Abi, meta, doc1, doc2)
+    dispatch(
+        &[ops::VALIDATE_OPS, ops::FIXTURE_VALIDATE_OPS],
+        DocDepth::Abi,
+        meta,
+        doc1,
+        doc2,
+    )
 }
 
 /// Answers one `dns_config_store_json` call.
@@ -170,17 +176,24 @@ pub fn store_json(
     doc1: AbiPart<'_>,
     doc2: AbiPart<'_>,
 ) -> Result<String, InternalFault> {
-    dispatch(ops::STORE_OPS, DocDepth::FoundationRead, meta, doc1, doc2)
+    dispatch(
+        &[ops::STORE_OPS, ops::FIXTURE_STORE_OPS],
+        DocDepth::FoundationRead,
+        meta,
+        doc1,
+        doc2,
+    )
 }
 
+/// Runs the op named in `meta`, looked up in each of `registries` in turn.
 pub(crate) fn dispatch(
-    registry: &[OpSpec],
+    registries: &[&[OpSpec]],
     doc_depth: DocDepth,
     meta: AbiPart<'_>,
     doc1: AbiPart<'_>,
     doc2: AbiPart<'_>,
 ) -> Result<String, InternalFault> {
-    match run(registry, doc_depth, meta, doc1, doc2) {
+    match run(registries, doc_depth, meta, doc1, doc2) {
         Ok((spec, data)) => {
             let envelope = json!({ "ok": true, "data": data });
             if value_depth(&envelope) > MAX_ENVELOPE_DEPTH {
@@ -193,7 +206,7 @@ pub(crate) fn dispatch(
 }
 
 fn run<'r>(
-    registry: &'r [OpSpec],
+    registries: &[&'r [OpSpec]],
     doc_depth: DocDepth,
     meta: AbiPart<'_>,
     doc1: AbiPart<'_>,
@@ -220,13 +233,16 @@ fn run<'r>(
             )
         })?;
     // The name is not echoed: it is caller input of up to 1 MiB.
-    let spec = ops::find(registry, op_name).ok_or_else(|| {
-        ProtocolError::new(
-            ProtocolErrorCode::UnknownOp,
-            Part::Meta,
-            "meta.op names no operation",
-        )
-    })?;
+    let spec = registries
+        .iter()
+        .find_map(|registry| ops::find(registry, op_name))
+        .ok_or_else(|| {
+            ProtocolError::new(
+                ProtocolErrorCode::UnknownOp,
+                Part::Meta,
+                "meta.op names no operation",
+            )
+        })?;
 
     let doc1_value = document_for(spec.doc1, Part::Doc1, doc1, doc_depth)?;
     let doc2_value = document_for(spec.doc2, Part::Doc2, doc2, doc_depth)?;
@@ -373,8 +389,6 @@ mod tests {
     /// Every name `dns_config_validate_json` may register (Wave 1 plan, 2.3).
     const PLANNED_VALIDATE_OPS: &[&str] = &[
         "domain_canonicalize",
-        "address_inspect",
-        "address_merge_servers",
         "ui_validate_domain",
         "ui_validate_ip",
         "ui_validate_override_value",
@@ -390,6 +404,14 @@ mod tests {
         "policy_validate_semantic_entries",
         "policy_build_runtime_snapshot",
         "ui_validate_cname_exclusivity",
+        // App decisions over facts the App observed (Swift-shell plan, L1).
+        "persisted_state_load_decision",
+        "state_file_fallback_outcome",
+        "blocklist_settings_load_source",
+        "local_record_block",
+        "local_record_unblock",
+        "local_record_add",
+        "local_record_initial_type",
     ];
 
     /// Every name `dns_config_store_json` may register (Wave 1 plan, 2.3).
@@ -400,7 +422,6 @@ mod tests {
         "compare_key_subset",
         "schema_compatibility",
         "revision_extract",
-        "revision_canonical_payload",
         "normalize_full_config",
         "validate_history_settings",
         "validate_allowlist",
@@ -413,6 +434,11 @@ mod tests {
         "blocklist_bootstrap",
         "blocklist_mutate",
         "blocklist_read",
+        // The App's save decisions over `state.json` documents (Swift-shell
+        // plan, L1).
+        "full_config_rebase",
+        "full_config_write_landing",
+        "full_config_changed_keys",
     ];
 
     fn echo(request: &OpRequest<'_>) -> Result<Value, OpError> {
@@ -494,7 +520,8 @@ mod tests {
     ];
 
     fn call(meta: AbiPart<'_>, doc1: AbiPart<'_>, doc2: AbiPart<'_>) -> Value {
-        let text = dispatch(TEST_OPS, DocDepth::Abi, meta, doc1, doc2).expect("no internal fault");
+        let text =
+            dispatch(&[TEST_OPS], DocDepth::Abi, meta, doc1, doc2).expect("no internal fault");
         serde_json::from_str(&text).expect("envelope is JSON")
     }
 
@@ -854,7 +881,7 @@ mod tests {
         assert_ok(&envelope);
         assert_eq!(
             dispatch(
-                TEST_OPS,
+                &[TEST_OPS],
                 DocDepth::Abi,
                 AbiPart::Bytes(br#"{"op":"too_deep"}"#),
                 AbiPart::Absent,
@@ -961,9 +988,10 @@ mod tests {
 
     #[test]
     fn validate_and_store_registries_are_disjoint() {
-        for spec in ops::STORE_OPS {
+        for spec in ops::STORE_OPS.iter().chain(ops::FIXTURE_STORE_OPS) {
             assert!(
-                ops::find(ops::VALIDATE_OPS, spec.name).is_none(),
+                ops::find(ops::VALIDATE_OPS, spec.name).is_none()
+                    && ops::find(ops::FIXTURE_VALIDATE_OPS, spec.name).is_none(),
                 "{} is registered in both ABIs",
                 spec.name
             );
@@ -973,7 +1001,7 @@ mod tests {
     #[test]
     fn registered_store_ops_are_planned_and_unique() {
         let mut seen = std::collections::HashSet::new();
-        for spec in ops::STORE_OPS {
+        for spec in ops::STORE_OPS.iter().chain(ops::FIXTURE_STORE_OPS) {
             assert!(
                 PLANNED_STORE_OPS.contains(&spec.name),
                 "{} is not a planned store op",
@@ -986,7 +1014,9 @@ mod tests {
     #[test]
     fn planned_store_ops_without_a_registration_answer_unknown_op() {
         for name in PLANNED_STORE_OPS.iter().chain(PLANNED_VALIDATE_OPS) {
-            if ops::find(ops::STORE_OPS, name).is_some() {
+            if ops::find(ops::STORE_OPS, name).is_some()
+                || ops::find(ops::FIXTURE_STORE_OPS, name).is_some()
+            {
                 continue;
             }
             let meta = json!({ "op": name }).to_string();
@@ -1004,7 +1034,7 @@ mod tests {
     #[test]
     fn registered_validate_ops_are_planned_and_unique() {
         let mut seen = std::collections::HashSet::new();
-        for spec in ops::VALIDATE_OPS {
+        for spec in ops::VALIDATE_OPS.iter().chain(ops::FIXTURE_VALIDATE_OPS) {
             assert!(
                 PLANNED_VALIDATE_OPS.contains(&spec.name),
                 "{} is not a planned validate op",
@@ -1017,7 +1047,9 @@ mod tests {
     #[test]
     fn planned_ops_without_a_registration_answer_unknown_op() {
         for name in PLANNED_VALIDATE_OPS {
-            if ops::find(ops::VALIDATE_OPS, name).is_some() {
+            if ops::find(ops::VALIDATE_OPS, name).is_some()
+                || ops::find(ops::FIXTURE_VALIDATE_OPS, name).is_some()
+            {
                 continue;
             }
             let meta = json!({ "op": name }).to_string();

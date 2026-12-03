@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! The name and address ops through `abi::validate_json`: every fixture vector
+//! `domain_canonicalize` through `abi::validate_json`: every fixture vector
 //! answers its `approved` column, or `baseline` when it has none, inside a
 //! success envelope, and every malformed `meta` is `invalid_argument`.
 
@@ -13,11 +13,7 @@ const FIXTURES: &str = concat!(
     "/../../../Tests/Fixtures/config-abi"
 );
 
-const OPS: [&str; 3] = [
-    "domain_canonicalize",
-    "address_inspect",
-    "address_merge_servers",
-];
+const OPS: [&str; 1] = ["domain_canonicalize"];
 
 fn call(meta: &Value, doc1: AbiPart<'_>, doc2: AbiPart<'_>) -> Value {
     let meta = meta.to_string();
@@ -70,11 +66,7 @@ fn fixture_vectors_answer_approved_else_baseline() {
 
 #[test]
 fn every_op_rejects_a_document() {
-    let metas = [
-        json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner"}),
-        json!({"op": "address_inspect", "value": "1.1.1.1"}),
-        json!({"op": "address_merge_servers", "global_servers": null, "option6_b64": null}),
-    ];
+    let metas = [json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner"})];
     for meta in &metas {
         assert_eq!(
             call(meta, AbiPart::Absent, AbiPart::Absent)["ok"],
@@ -95,66 +87,19 @@ fn missing_extra_and_mistyped_fields_are_invalid_arguments() {
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "owner"}),
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "OVERRIDE_OWNER"}),
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner", "x": 1}),
-        json!({"op": "address_inspect"}),
-        json!({"op": "address_inspect", "value": true}),
-        json!({"op": "address_inspect", "value": "1.1.1.1", "family": "ipv4"}),
-        json!({"op": "address_merge_servers", "global_servers": null}),
-        json!({"op": "address_merge_servers", "option6_b64": null}),
-        json!({"op": "address_merge_servers", "global_servers": "1.1.1.1", "option6_b64": null}),
-        json!({"op": "address_merge_servers", "global_servers": ["1.1.1.1", 1], "option6_b64": null}),
-        json!({"op": "address_merge_servers", "global_servers": [null], "option6_b64": null}),
-        json!({"op": "address_merge_servers", "global_servers": null, "option6_b64": 1}),
-        json!({"op": "address_merge_servers", "global_servers": null, "option6_b64": null, "dhcp": 1}),
     ] {
         assert_invalid(&call_meta(meta), "meta");
     }
 }
 
 #[test]
-fn option6_must_be_canonical_standard_base64() {
-    for text in [
-        "CAgICA",
-        "CAgICA=",
-        "CAgI CA==",
-        "CAgICB==",
-        "-_-_",
-        "CAgICA==\n",
-        "@@@@",
-    ] {
-        assert_invalid(
-            &call_meta(json!({
-                "op": "address_merge_servers",
-                "global_servers": null,
-                "option6_b64": text,
-            })),
-            "meta",
-        );
-    }
-}
-
-#[test]
-fn an_escaped_nul_reaches_the_op_and_is_not_an_address() {
-    assert_eq!(
-        data(call_meta(
-            json!({"op": "address_inspect", "value": "1.1.1.1\u{0}"})
-        )),
-        json!({"is_ip_address": false, "unusable_kind": null, "usable_forward_target": false})
-    );
-    assert_eq!(
-        data(call_meta(json!({
-            "op": "address_merge_servers",
-            "global_servers": ["1.1.1.1\u{0}", "1.1.1.1"],
-            "option6_b64": null,
-        }))),
-        json!({"servers": ["1.1.1.1"]})
-    );
-}
-
-#[test]
 fn the_first_of_duplicate_meta_keys_is_read() {
-    let meta = br#"{"op":"address_inspect","value":"0.0.0.0","value":"1.1.1.1"}"#;
+    let meta =
+        br#"{"op":"domain_canonicalize","name":"a..test","name":"a.test","role":"override_owner"}"#;
     let text = validate_json(AbiPart::Bytes(meta), AbiPart::Absent, AbiPart::Absent)
         .expect("no internal fault");
     let envelope: Value = serde_json::from_str(&text).expect("envelope is JSON");
-    assert_eq!(data(envelope)["unusable_kind"], json!("unspecified"));
+    let answer = data(envelope);
+    assert_eq!(answer["canonical"], Value::Null, "{answer}");
+    assert!(answer["error"].is_string(), "{answer}");
 }

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Shared
+
 enum PersistedStateAvailability: Equatable {
     case loading
     case loaded
@@ -56,6 +58,16 @@ enum PersistedStateAvailability: Equatable {
     var showsProgressIndicator: Bool {
         self == .loading || self == .unavailable
     }
+
+    var protectionStatusAvailability: ProtectionStatusInput.Availability {
+        switch self {
+        case .loading: return .loading
+        case .loaded: return .loaded
+        case .unavailable: return .unavailable
+        case .invalidConfiguration: return .invalidConfiguration
+        case .agentSetupRequired: return .agentSetupRequired
+        }
+    }
 }
 
 enum ConfigurationMutationBoundary {
@@ -109,24 +121,39 @@ enum PersistedStateFileLoadOutcome {
     case ioFailure
 }
 
-/// Recognizes a fresh install once the Agent is known not to be runnable.
-///
-/// On a pristine Mac the MacDNS support directory does not exist, so the state
-/// file lock cannot be opened and the read reports an I/O failure rather than a
-/// missing file. Only that positively established absence counts. Any other
-/// I/O failure stays unavailable and is never replaced by defaults.
-enum AgentSetupRequirementPolicy {
-    static func requiresAgentSetup(
+/// What the App does with its own read of `state.json` once no Agent can run.
+enum StateFileFallbackOutcome: Equatable {
+    case applyFile
+    /// A fresh install: only Enable may proceed.
+    case agentSetupRequired
+    case invalidConfiguration
+    /// Never replaced by defaults.
+    case unavailable
+}
+
+/// The core decides (`state_file_fallback_outcome`). On a pristine Mac the
+/// support directory does not exist, so the read reports an I/O failure rather
+/// than a missing file, and only that established absence is a fresh install.
+/// When the core cannot answer the state stays unavailable.
+enum StateFileFallbackPolicy {
+    static func outcome(
         stateFile: PersistedStateFileLoadOutcome,
         supportDirectoryExists: Bool
-    ) -> Bool {
+    ) -> StateFileFallbackOutcome {
+        let op = "state_file_fallback_outcome"
+        let file: String
         switch stateFile {
-        case .missing:
-            return true
-        case .ioFailure:
-            return !supportDirectoryExists
-        case .valid, .invalidConfiguration:
-            return false
+        case .valid: file = "valid"
+        case .missing: file = "missing"
+        case .invalidConfiguration: file = "invalid_configuration"
+        case .ioFailure: file = "io_failure"
+        }
+        let meta: [String: Any] = ["op": op, "state_file": file, "support_directory_exists": supportDirectoryExists]
+        switch try? ConfigOp.run(meta).flatMap({ ConfigOp.nullableString($0, "outcome", op: op) }).get() {
+        case "apply_file": return .applyFile
+        case "agent_setup_required": return .agentSetupRequired
+        case "invalid_configuration": return .invalidConfiguration
+        default: return .unavailable
         }
     }
 }
@@ -158,30 +185,54 @@ struct PersistedStatePostRecoveryReconciliation {
 
 enum PersistedStateLoadDecision: Equatable {
     case retry(PersistedStateUnavailableReason)
-    case useStateFileFallback
+    /// `unavailableReason` is kept when the file leaves the state unavailable.
+    case useStateFileFallback(unavailableReason: PersistedStateUnavailableReason)
     case invalidConfiguration
 }
 
+/// The core decides what a failed Agent load means
+/// (`persisted_state_load_decision`). When it cannot answer, the load is
+/// retried: nothing replaces the state on a guess.
 enum PersistedStateLoadPolicy {
     static func decision(
         for error: XPCError,
         canUseStateFileFallback: Bool
     ) -> PersistedStateLoadDecision {
+        let op = "persisted_state_load_decision"
+        let meta: [String: Any] = [
+            "op": op, "error": wire(error), "can_use_state_file_fallback": canUseStateFileFallback,
+        ]
+        guard case .success(let data) = ConfigOp.run(meta),
+            case .success(let decision?) = ConfigOp.nullableString(data, "decision", op: op),
+            case .success(let rawReason) = ConfigOp.nullableString(data, "unavailable_reason", op: op)
+        else { return .retry(.stateReadFailure) }
+        let reason = rawReason.flatMap(unavailableReason)
+        switch (decision, reason) {
+        case ("retry", let reason?): return .retry(reason)
+        case ("use_state_file_fallback", let reason?): return .useStateFileFallback(unavailableReason: reason)
+        case ("invalid_configuration", nil): return .invalidConfiguration
+        default: return .retry(.stateReadFailure)
+        }
+    }
+
+    private static func wire(_ error: XPCError) -> String {
         switch error {
-        case .timeout:
-            return .retry(.timeout)
-        case .agentNotResponding:
-            return canUseStateFileFallback
-                ? .useStateFileFallback
-                : .retry(.agentNotResponding)
-        case .connectionInterrupted:
-            return canUseStateFileFallback
-                ? .useStateFileFallback
-                : .retry(.connectionInterrupted)
-        case .agentStateUnreadable:
-            return .retry(.stateReadFailure)
-        case .decodingFailed, .agentError:
-            return .invalidConfiguration
+        case .timeout: return "timeout"
+        case .agentNotResponding: return "agent_not_responding"
+        case .connectionInterrupted: return "connection_interrupted"
+        case .agentStateUnreadable: return "agent_state_unreadable"
+        case .decodingFailed: return "decoding_failed"
+        case .agentError: return "agent_error"
+        }
+    }
+
+    private static func unavailableReason(_ raw: String) -> PersistedStateUnavailableReason? {
+        switch raw {
+        case "timeout": return .timeout
+        case "agent_not_responding": return .agentNotResponding
+        case "connection_interrupted": return .connectionInterrupted
+        case "state_read_failure": return .stateReadFailure
+        default: return nil
         }
     }
 

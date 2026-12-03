@@ -876,11 +876,11 @@ pub fn to_json_text(value: &RawJsonValue, max_bytes: usize) -> Option<String> {
     write_json(value, max_bytes, Layout::Compact)
 }
 
-/// The canonical form two documents are compared in (`revision_canonical_payload`,
-/// `canonical_document_b64`): [`to_json_text`] with every object's keys in
-/// byte order. Equal values give equal text, so `{"a":7.1,"b":1e16}` and
+/// The canonical form tests compare documents in: [`to_json_text`] with
+/// every object's keys in byte order. Equal values give equal text, so `{"a":7.1,"b":1e16}` and
 /// `{"b":10000000000000000,"a":7.10000000000000000}` match while
 /// `2.0000000000000001` and `2` do not.
+#[cfg(test)]
 pub fn to_canonical_json_text(value: &RawJsonValue, max_bytes: usize) -> Option<String> {
     write_json(value, max_bytes, Layout::Canonical)
 }
@@ -945,6 +945,7 @@ pub fn to_lexeme_json_text(value: &RawJsonValue, max_bytes: usize, sorted: bool)
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Compact,
+    #[cfg(test)]
     Canonical,
     Pretty,
     Lexeme,

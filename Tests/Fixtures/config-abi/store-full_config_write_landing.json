@@ -1,0 +1,223 @@
+{
+  "comment": [
+    "Swift caller: FullConfigSaveCoordinator.landing(_:on:in:), from the ambiguous-failure path and confirmStalledWrite(_:pending:). doc1 is the snapshot the unanswered write sent, doc2 the authoritative configuration; either may be absent.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "full_config_write_landing",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "the write consumed its revision",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":8,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "landed"
+      }
+    },
+    {
+      "name": "the write landed before an agent-owned revision",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":9,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "landed"
+      },
+      "note": "The Agent consumes revisions for state of its own, never part of what the App writes."
+    },
+    {
+      "name": "another writer changed the value",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":8,\"value\":\"other\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "an agent-owned revision without the write",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":8,\"value\":\"base\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "nothing consumed the revision",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":7,\"value\":\"base\"}"
+      },
+      "baseline": {
+        "verdict": "not_landed"
+      }
+    },
+    {
+      "name": "the values hold but the revision was not consumed",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":7,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "not_landed"
+      }
+    },
+    {
+      "name": "a revision behind the one the write was sent on",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":6,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "an old Agent's same-revision answer proves nothing",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 0,
+        "authoritative_provenance": "legacy_agent"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":0,\"value\":\"base\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "an old Agent's answer holding the write proves nothing",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 0,
+        "authoritative_provenance": "legacy_agent"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":1,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "no snapshot document after a revision moved",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":8,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "no snapshot document at the same revision",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":7,\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "not_landed"
+      }
+    },
+    {
+      "name": "no authoritative document",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 7,
+        "authoritative_provenance": "in_memory"
+      },
+      "doc1": {
+        "text": "{\"value\":\"A\"}"
+      },
+      "baseline": {
+        "verdict": "overtaken"
+      }
+    },
+    {
+      "name": "exact decimals compare by value",
+      "meta": {
+        "op": "full_config_write_landing",
+        "expected_revision": 3,
+        "authoritative_provenance": "rust_exact"
+      },
+      "doc1": {
+        "text": "{\"x\":7.1}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":4,\"x\":7.10000000000000000}"
+      },
+      "baseline": {
+        "verdict": "landed"
+      }
+    }
+  ]
+}

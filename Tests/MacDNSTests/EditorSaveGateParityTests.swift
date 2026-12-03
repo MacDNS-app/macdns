@@ -265,7 +265,7 @@ final class EditorSaveGateParityTests: XCTestCase {
                 Self.saveRejection(
                     zones: [], overrides: address + [DNSOverride(domain: proposed, value: "192.0.2.2", qtype: "A")]))
             XCTAssertNotNil(
-                LocalRecordShortcut.addError(host: proposed, qtype: "A", value: "192.0.2.2", in: address),
+                LocalRecordShortcut.addCheck(host: proposed, qtype: "A", value: "192.0.2.2", in: address).error,
                 "\(existing) + \(proposed)")
             XCTAssertNil(LocalRecordShortcut.adding(host: proposed, qtype: "A", value: "192.0.2.2", to: address))
 

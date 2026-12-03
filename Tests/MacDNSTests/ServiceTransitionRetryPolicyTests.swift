@@ -79,12 +79,4 @@ final class ServiceTransitionRetryPolicyTests: XCTestCase {
             .exhausted
         )
     }
-
-    func testExhaustedTransitionIsPresentedAsUnknown() {
-        let presentation = RuntimeStatePresentationPolicy.transitioning
-
-        XCTAssertEqual(presentation.providerState, .unknown)
-        XCTAssertFalse(presentation.forwarding)
-        XCTAssertEqual(presentation.resolverMode, "Starting or stopping")
-    }
 }

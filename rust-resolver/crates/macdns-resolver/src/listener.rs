@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 use crate::query::handle_wire;
-use crate::stats::{counters, inc};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,12 +48,10 @@ pub async fn run_udp(socket: UdpSocket, cancel: CancellationToken) {
             res = socket.recv_from(&mut buf) => {
                 match res {
                     Ok((len, addr)) => {
-                        inc(&counters().queries_total);
                         let query = buf[..len].to_vec();
                         let sock = socket.clone();
                         let c = cancel.clone();
                         let Ok(permit) = permits.clone().try_acquire_owned() else {
-                            inc(&counters().udp_overload_drops);
                             let now = Instant::now();
                             if now >= next_drop_log {
                                 log::warn!(
@@ -179,7 +176,6 @@ pub async fn run_tcp(listener: TcpListener, cancel: CancellationToken) {
                 };
                 let c = cancel.clone();
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
-                    inc(&counters().tcp_overload_drops);
                     let now = Instant::now();
                     if now >= next_drop_log {
                         log::warn!(
@@ -244,7 +240,6 @@ pub async fn run_tcp(listener: TcpListener, cancel: CancellationToken) {
                                 }
                             }
                         }
-                        inc(&counters().queries_total);
                         let resp = handle_wire(&query, c.clone(), crate::query::Transport::Tcp).await;
                         if !resp.is_empty() {
                             let Some(rlen) = tcp_response_len_prefix(resp.len()) else {

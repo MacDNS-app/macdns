@@ -6,11 +6,11 @@ import os
 
 /// Runs one `dns_captive_eval_json` op and returns its `data` object. Shapes of
 /// `meta` and `data` per op: `Tests/Fixtures/captive-abi/README.md`.
-public enum CaptiveOp {
+enum CaptiveOp {
     private static let logger = Logger(subsystem: "app.macdns", category: "CaptiveOp")
 
     /// Every failure is logged here, once, with the op name.
-    public static func run(
+    static func run(
         _ meta: [String: Any],
         dylib: CoreDylib = .shared
     ) -> Result<[String: Any], ConfigOpError> {
@@ -47,7 +47,7 @@ public enum CaptiveOp {
     }
 
     /// `data[key]` as a string, or a schema failure.
-    public static func string(_ data: [String: Any], _ key: String, op: String) -> Result<String, ConfigOpError> {
+    static func string(_ data: [String: Any], _ key: String, op: String) -> Result<String, ConfigOpError> {
         guard let text = data[key] as? String else { return .failure(.malformedExchange(op: op)) }
         return .success(text)
     }

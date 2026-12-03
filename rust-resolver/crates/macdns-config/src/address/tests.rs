@@ -165,6 +165,7 @@ fn unusable_kinds_use_the_exact_words() {
     assert_eq!(kind("224.0.0.0"), Some("multicast"));
     assert_eq!(kind("224.0.0.251"), Some("multicast"));
     assert_eq!(kind("239.255.255.250"), Some("multicast"));
+    assert_eq!(kind("239.255.255.255"), Some("multicast"));
     assert_eq!(kind("::"), Some("unspecified"));
     assert_eq!(kind("0:0:0:0:0:0:0:0"), Some("unspecified"));
     assert_eq!(kind("ff02::fb"), Some("multicast"));
@@ -183,7 +184,11 @@ fn usable_and_malformed_addresses_have_no_kind() {
         "223.255.255.255",
         "240.0.0.1",
         "255.255.255.254",
+        "0.0.0.1",
         "::ffff:0.0.0.0",
+        "::ffff:224.0.0.1",
+        "2001:DB8::53",
+        "1:2:3:4:5:6:7:8",
         "fe80::1",
     ] {
         assert_eq!(kind(usable), None, "{usable}");

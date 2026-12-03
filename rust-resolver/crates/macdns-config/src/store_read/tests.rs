@@ -33,10 +33,38 @@ impl Drop for TempDir {
     }
 }
 
-/// Runs `op` on a `state.json` holding `bytes` and returns `data`.
+/// Runs `op` on a `state.json` holding `bytes` and returns `data`. `XPC` is
+/// the Agent's reply ([`build_full_config_read_wire_json`]), returned in the
+/// `data` shape of the App's own read: the reason it was not served, or
+/// `extracted_revision` and both documents.
 fn read(op: &str, bytes: &[u8]) -> (Value, TempDir) {
     let dir = TempDir::new();
     std::fs::write(dir.state(), bytes).expect("write state.json");
+    if op == XPC {
+        let (not_served, wire) = build_full_config_read_wire_json(&dir.state());
+        let wire: Value = serde_json::from_str(&wire).expect("wire JSON");
+        let data = match not_served {
+            Some((status, reason)) => {
+                let wire_status = match status {
+                    "invalid" => "invalid",
+                    "incompatible_schema" => "incompatibleSchema",
+                    _ => "ioFailure",
+                };
+                assert_eq!(wire, json!({ "status": wire_status }), "{status}: {reason}");
+                json!({ "status": status, "reason": reason })
+            }
+            None => {
+                assert_eq!(wire["status"], json!("loaded"), "{wire}");
+                json!({
+                    "status": "loaded",
+                    "extracted_revision": wire["extractedRevision"],
+                    "ui_document_b64": wire["configJSON"],
+                    "canonical_document_b64": wire["canonicalDocumentBase64"],
+                })
+            }
+        };
+        return (data, dir);
+    }
     let mut meta = json!({ "op": op, "state_path": dir.state().to_str().unwrap() });
     if op == "load_and_validate_state_file" {
         meta["assume_locked"] = json!(false);
@@ -58,7 +86,7 @@ fn decoded(data: &Value, field: &str) -> String {
     String::from_utf8(bytes).expect("UTF-8")
 }
 
-const XPC: &str = "build_full_config_read_response";
+const XPC: &str = "readFullConfig";
 const FALLBACK: &str = "load_and_validate_state_file";
 
 /// `{"configRevision":1,"deep":[...]}` with `arrays` nested arrays, the

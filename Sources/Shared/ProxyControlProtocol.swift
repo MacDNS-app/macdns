@@ -39,16 +39,6 @@ public struct ProxyControlStateReport: Codable, Equatable, Sendable {
     public let providerVersion: String?
 }
 
-public enum ProxyInterceptionReason: String, Codable, Equatable, Sendable, CaseIterable {
-    case starting
-    case agentUnavailable
-    case sessionUnavailable
-    case resolverNotReady
-    case probeFailed
-    case dnsDestinationsUnavailable
-    case stopping
-}
-
 @objc public protocol MacDNSProxyControlProtocol {
     /// Returns a JSON-encoded `ProxyControlBootstrap`, or nil on failure.
     func beginControlSession(withReply reply: @escaping (Data?) -> Void)

@@ -80,12 +80,14 @@ struct QueriesAddLocalRecordForm: View {
         _qtype = State(initialValue: LocalRecordShortcut.initialType(forLookupType: lookupType))
     }
 
-    private var error: String? {
-        LocalRecordShortcut.addError(host: host, qtype: qtype, value: value, in: viewModel.dnsOverrides)
+    private var check: (error: String?, canAdd: Bool) {
+        LocalRecordShortcut.addCheck(host: host, qtype: qtype, value: value, in: viewModel.dnsOverrides)
     }
 
+    private var error: String? { check.error }
+
     private var canAdd: Bool {
-        !value.isEmpty && error == nil && viewModel.persistedStateAvailability.allowsConfigurationMutation
+        check.canAdd && viewModel.persistedStateAvailability.allowsConfigurationMutation
     }
 
     var body: some View {

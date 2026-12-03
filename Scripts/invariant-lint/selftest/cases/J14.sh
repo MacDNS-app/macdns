@@ -1,6 +1,6 @@
 # J14 — Darwin notifications are unauthenticated wake-up hints only.
 
-VIEWMODEL=Sources/MacDNS/ViewModels/AppViewModel.swift
+VIEWMODEL=Sources/MacDNS/ViewModels/AppViewModel+Observation.swift
 PROVIDER=Sources/DNSProxyExtension/DNSProxyProvider.swift
 
 begin "J14 fails when the invariant leaves AGENTS.md"

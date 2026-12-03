@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Shared
 import SwiftUI
 
 struct SettingsSidebar: View {
@@ -10,11 +11,8 @@ struct SettingsSidebar: View {
 
     private let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
 
-    private var tone: SettingsStatusTone {
-        SettingsStatusTone.tone(
-            availability: viewModel.persistedStateAvailability,
-            status: viewModel.protectionDisplayState.statusPolicy.status
-        )
+    private var tone: ProtectionStatus.Tone {
+        viewModel.protectionStatus.tone
     }
 
     private var showsStatusItem: Bool {

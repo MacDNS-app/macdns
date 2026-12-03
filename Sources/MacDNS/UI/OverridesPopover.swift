@@ -15,7 +15,7 @@ struct OverridesPopover: View {
     @State private var qtype = "A"
     @State private var validationError: String?
 
-    private let qtypes = ["A", "AAAA", "CNAME", "MX", "TXT", "PTR", "NS"]
+    private let qtypes = PolicyMetadata.current.localRecordTypes
 
     private var textColor: Color {
         colorScheme == .dark ? .white : .black

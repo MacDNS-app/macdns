@@ -1539,7 +1539,12 @@ async fn expiry_provenance_matrix_comes_from_post_seat_validation() {
                 assert!(h.manager.ensure_valid_license().await, "{label}");
             } else {
                 let res = h.manager.activate_license("paid-key").await;
-                assert!(res.is_success(), "{label}: got {res:?}");
+                let expected = if seat_exists {
+                    LicenseActivationResult::AlreadyActivated
+                } else {
+                    LicenseActivationResult::Success("License activated successfully".to_string())
+                };
+                assert_eq!(res, expected, "{label}");
             }
 
             assert_eq!(activated.load(Ordering::SeqCst), 1, "{label}");

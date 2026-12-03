@@ -232,8 +232,10 @@ private struct QueriesHostFacts: View {
     }
 
     private var blockedBy: String {
-        guard let category = BlocklistCategory.fromIdentifier(detail.blockCategory) else { return detail.blockRule }
-        return "\(detail.blockRule) · \(category.rawValue)"
+        guard let category = PolicyMetadata.current.blocklistCatalog.category(tag: detail.blockCategory) else {
+            return detail.blockRule
+        }
+        return "\(detail.blockRule) · \(category.name)"
     }
 
     private func dateText(_ seconds: Int) -> String {

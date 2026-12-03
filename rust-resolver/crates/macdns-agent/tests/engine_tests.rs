@@ -13,14 +13,15 @@ use macdns_agent::lifecycle::{
     StateBootstrapDecision,
 };
 use macdns_agent::network_ready::NetworkReadyGate;
+use macdns_agent::network_state::{NetworkValues, GLOBAL_IPV4_KEY};
 use macdns_agent::runtime_state::PROXY_CONTROL_STATE_TIMEOUT_MS;
 use macdns_agent::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
     AllowlistResolverBackend, BlocklistResolverBackend, BoxFuture, CaptiveDetectorBackend,
-    CaptivePortalStatus, CaptiveRecheckTrigger, DarwinNotificationKind, FullConfigReadResponse,
-    FullConfigReadStatus, FullConfigSaveRejectionReason, FullConfigSaveResponse, LicenseAdmission,
-    ProxyControlStateReport, ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot,
-    SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
+    CaptivePortalStatus, CaptiveRecheckTrigger, DarwinNotificationKind,
+    FullConfigSaveRejectionReason, FullConfigSaveResponse, LicenseAdmission,
+    ProxyControlStateReport, ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
+    SessionBlocklistUpdateResult,
 };
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -33,11 +34,18 @@ use tempfile::TempDir;
 mod support;
 use support::{NoUpdateTransport, TestLicense};
 
-struct FixedClock(f64);
+/// Wall clock that moves only when a test advances it.
+struct TestClock(Mutex<f64>);
 
-impl AgentClock for FixedClock {
+impl TestClock {
+    fn advance(&self, secs: f64) {
+        *self.0.lock().unwrap() += secs;
+    }
+}
+
+impl AgentClock for TestClock {
     fn now_unix_secs(&self) -> f64 {
-        self.0
+        *self.0.lock().unwrap()
     }
 }
 
@@ -78,7 +86,6 @@ struct MockResolver {
     configure_history_results: Mutex<VecDeque<bool>>,
     clear_history_ok: AtomicBool,
     flush_cache_ok: AtomicBool,
-    stats: Mutex<Option<ResolverStatsSnapshot>>,
 }
 
 impl MockResolver {
@@ -115,7 +122,6 @@ impl MockResolver {
             configure_history_results: Mutex::new(VecDeque::new()),
             clear_history_ok: AtomicBool::new(true),
             flush_cache_ok: AtomicBool::new(true),
-            stats: Mutex::new(None),
         }
     }
 
@@ -364,10 +370,6 @@ impl AgentResolverBackend for MockResolver {
         self.flush_cache_ok.load(Ordering::SeqCst)
     }
 
-    fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-        *self.stats.lock().unwrap()
-    }
-
     fn start_maintenance_timer(&self) {
         self.record("resolver.start_maintenance_timer");
         self.maintenance_started.store(true, Ordering::SeqCst);
@@ -390,6 +392,10 @@ struct MockHost {
     proxy_report_timeouts: Mutex<Vec<u64>>,
     notifications: Mutex<Vec<DarwinNotificationKind>>,
     directories_to_create: Mutex<Vec<PathBuf>>,
+    on_proxy_disconnect: Mutex<Option<VoidHook>>,
+    network_values: Mutex<Vec<(String, Value)>>,
+    copied_keys: Mutex<Vec<Vec<String>>>,
+    notices: Mutex<Vec<String>>,
 }
 
 impl MockHost {
@@ -408,7 +414,19 @@ impl MockHost {
                 dir.path().to_path_buf(),
                 dir.path().join("blocklists"),
             ]),
+            on_proxy_disconnect: Mutex::new(None),
+            network_values: Mutex::new(Vec::new()),
+            copied_keys: Mutex::new(Vec::new()),
+            notices: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Sets what the configd store holds, as `(key, dictionary)` pairs.
+    fn set_network_values(&self, values: &[(&str, Value)]) {
+        *self.network_values.lock().unwrap() = values
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect();
     }
 
     fn record(&self, event: impl Into<String>) {
@@ -463,6 +481,10 @@ impl AgentPlatformHost for MockHost {
 
     fn proxy_control_disconnect(&self) {
         self.record("host.proxy_control_disconnect");
+        let hook = self.on_proxy_disconnect.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 
     fn proxy_control_state_report(&self, timeout_ms: u64) -> ProxyControlStateReport {
@@ -473,6 +495,21 @@ impl AgentPlatformHost for MockHost {
     fn post_darwin_notification(&self, kind: DarwinNotificationKind) {
         self.record(format!("host.post({kind:?})"));
         self.notifications.lock().unwrap().push(kind);
+    }
+
+    fn copy_network_values(&self, keys: &[String]) -> NetworkValues {
+        self.copied_keys.lock().unwrap().push(keys.to_vec());
+        let mut out = NetworkValues::default();
+        for (key, value) in self.network_values.lock().unwrap().iter() {
+            if keys.contains(key) {
+                out.insert(key.clone(), value.as_object().unwrap().clone());
+            }
+        }
+        out
+    }
+
+    fn emit_notice(&self, message: &str) {
+        self.notices.lock().unwrap().push(message.to_owned());
     }
 }
 
@@ -524,36 +561,42 @@ struct TestHarness {
     resolver: Arc<MockResolver>,
     host: Arc<MockHost>,
     license: Arc<TestLicense>,
+    clock: Arc<TestClock>,
     engine: Arc<AgentEngine>,
 }
 
 impl TestHarness {
     fn new(gate: NetworkReadyGate, maintenance_enabled: bool) -> Self {
+        Self::with_config(gate, |config| {
+            config.maintenance_enabled = maintenance_enabled
+        })
+    }
+
+    fn with_config(gate: NetworkReadyGate, adjust: impl FnOnce(&mut AgentEngineConfig)) -> Self {
         let dir = TempDir::new().unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
         let resolver = Arc::new(MockResolver::new(Arc::clone(&events)));
         let host = Arc::new(MockHost::new(Arc::clone(&events), &dir));
         let detector = Arc::new(MockDetector::new(Arc::clone(&events)));
+        let clock = Arc::new(TestClock(Mutex::new(1_700_000_000.0)));
 
         let mut config = AgentEngineConfig::new(
             dir.path().join("state.json"),
             dir.path().join("blocklist_settings.json"),
             dir.path().join("blocklists").to_string_lossy().into_owned(),
         );
-        config.maintenance_enabled = maintenance_enabled;
+        adjust(&mut config);
 
-        let engine = Arc::new(
-            AgentEngine::new(
-                config,
-                Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
-                Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
-                Arc::new(FixedClock(1_700_000_000.0)),
-                gate,
-                Arc::new(NoUpdateTransport),
-                None,
-            )
-            .with_captive_detector(detector),
-        );
+        let engine = Arc::new(AgentEngine::new(
+            config,
+            Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+            Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+            Arc::clone(&clock) as Arc<dyn AgentClock>,
+            gate,
+            Arc::new(NoUpdateTransport),
+            None,
+        ));
+        engine.set_captive_detector(detector);
         let license = Arc::new(TestLicense::recording(Arc::clone(&events)));
         engine.set_license_admission(Arc::clone(&license) as Arc<dyn LicenseAdmission>);
         engine.start_captive_worker();
@@ -564,6 +607,7 @@ impl TestHarness {
             resolver,
             host,
             license,
+            clock,
             engine,
         }
     }
@@ -691,7 +735,7 @@ fn unreadable_state_reads_as_an_io_failure_and_refuses_saves_as_a_persistence_fa
     let bytes_before = std::fs::read(&state_file).unwrap();
     set_mode(&state_file, 0o000);
 
-    let read = h.engine.read_full_config();
+    let read = h.engine.read_full_config_wire_json();
     let saved = h
         .engine
         .save_full_config(br#"{"configRevision":4,"isEnabled":false}"#);
@@ -699,7 +743,7 @@ fn unreadable_state_reads_as_an_io_failure_and_refuses_saves_as_a_persistence_fa
 
     // The App retries an I/O failure. `invalid` would show a configuration
     // error for a file that may be valid.
-    assert_eq!(read.status, FullConfigReadStatus::IoFailure);
+    assert_eq!(read, r#"{"status":"ioFailure"}"#);
     assert_eq!(
         saved,
         FullConfigSaveResponse::rejected(FullConfigSaveRejectionReason::PersistenceFailure, None)
@@ -1312,37 +1356,32 @@ fn read_full_config_statuses_and_wire_json_roundtrip() {
     let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
 
     // Missing file serves defaults.
-    let resp = h.engine.read_full_config();
-    assert_eq!(resp.status, FullConfigReadStatus::Loaded);
-    assert_eq!(resp.extracted_revision, Some(0));
-    assert!(resp.config_json.is_some());
-    assert!(resp.canonical_document_base64.is_some());
-
-    let wire = resp.to_wire_json().unwrap();
-    let parsed_wire: Value = serde_json::from_str(&wire).unwrap();
-    assert_eq!(parsed_wire["status"], json!("loaded"));
-    assert_eq!(parsed_wire["extractedRevision"], json!(0));
-    assert!(
-        parsed_wire["configJSON"].is_string(),
-        "configJSON must encode as base64 string matching Swift JSONEncoder Data"
-    );
-    let decoded = FullConfigReadResponse::from_wire_json(&wire).unwrap();
-    assert_eq!(decoded, resp);
+    let wire: Value = serde_json::from_str(&h.engine.read_full_config_wire_json()).unwrap();
+    assert_eq!(wire["status"], json!("loaded"));
+    assert_eq!(wire["extractedRevision"], json!(0));
+    let config = macdns_config::base64::decode(
+        wire["configJSON"]
+            .as_str()
+            .expect("configJSON is base64 text, as Swift's JSONEncoder writes Data"),
+    )
+    .expect("configJSON is canonical base64");
+    let config: Value = serde_json::from_slice(&config).unwrap();
+    assert_eq!(config["configRevision"], json!(0));
+    assert!(wire["canonicalDocumentBase64"].is_string());
 
     // Incompatible schema v2.
     h.write_state(r#"{"schemaVersion":2}"#);
-    let resp = h.engine.read_full_config();
-    assert_eq!(resp.status, FullConfigReadStatus::IncompatibleSchema);
     assert_eq!(
-        resp.to_wire_json().unwrap(),
+        h.engine.read_full_config_wire_json(),
         r#"{"status":"incompatibleSchema"}"#
     );
 
     // Corrupt JSON -> invalid.
     h.write_state("{corrupt");
-    let resp = h.engine.read_full_config();
-    assert_eq!(resp.status, FullConfigReadStatus::Invalid);
-    assert_eq!(resp.to_wire_json().unwrap(), r#"{"status":"invalid"}"#);
+    assert_eq!(
+        h.engine.read_full_config_wire_json(),
+        r#"{"status":"invalid"}"#
+    );
 }
 
 /// Serializes `save_full_config` tests so parallel test threads do not exceed
@@ -1820,15 +1859,7 @@ fn get_runtime_state_matches_wire_json_and_uses_500ms_timeout() {
         interception_state: Some("intercepting".to_owned()),
         interception_reason: None,
         provider_version: Some("2.9.0".to_owned()),
-        unreachable: Some(false),
     };
-    *h.resolver.stats.lock().unwrap() = Some(ResolverStatsSnapshot {
-        queries_total: 42,
-        cache_hits: 30,
-        cache_misses: 12,
-        blocked: 5,
-        ..ResolverStatsSnapshot::default()
-    });
 
     let snapshot = h.engine.get_runtime_state();
     assert_eq!(
@@ -1849,14 +1880,18 @@ fn get_runtime_state_matches_wire_json_and_uses_500ms_timeout() {
     assert_eq!(snapshot.proxy_control_unreachable, Some(false));
 
     let wire = snapshot.to_wire_json().unwrap();
-    let decoded = macdns_agent::traits::AgentRuntimeStateSnapshot::from_wire_json(&wire).unwrap();
+    let decoded =
+        serde_json::from_str::<macdns_agent::traits::AgentRuntimeStateSnapshot>(&wire).unwrap();
     assert_eq!(decoded, snapshot);
     let parsed: Value = serde_json::from_str(&wire).unwrap();
     assert_eq!(parsed["servicesRunning"], json!(true));
     assert_eq!(parsed["forwarding"], json!(true));
     assert_eq!(parsed["proxyInterceptionState"], json!("intercepting"));
     assert!(parsed.get("proxyInterceptionReason").is_none());
-    assert_eq!(parsed["resolverStats"]["queriesTotal"], json!(42));
+    assert!(
+        parsed.get("resolverStats").is_none(),
+        "the App never shows resolver counters: {wire}"
+    );
 }
 
 #[test]
@@ -2712,4 +2747,248 @@ fn agent_save_keeps_a_fifty_digit_integer_it_does_not_replace() {
         text.contains("\"isEnabled\" : true"),
         "saved key must be written: {text}"
     );
+}
+
+// ---- Network change monitoring (Swift NetworkMonitor) -----------------------
+
+fn wifi_ipv4() -> Value {
+    json!({"PrimaryInterface": "en0", "PrimaryService": "wifi"})
+}
+
+fn count_events(h: &TestHarness, needle: &str) -> usize {
+    h.snapshot_events().iter().filter(|e| *e == needle).count()
+}
+
+fn started_harness_with_debounce(debounce: Duration) -> TestHarness {
+    let h = TestHarness::with_config(NetworkReadyGate::already_ready(), |config| {
+        config.network_change_debounce = debounce;
+    });
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(false, None, None, false));
+    h.engine.drain_captive_queue();
+    h.clear_events();
+    h
+}
+
+fn running_generation(h: &TestHarness) -> u64 {
+    h.engine.snapshot_lifecycle_state().lifecycle_generation
+}
+
+#[test]
+fn starting_services_reads_the_reachability_the_monitor_starts_from() {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.host.set_network_values(&[(GLOBAL_IPV4_KEY, wifi_ipv4())]);
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(false, None, None, false));
+
+    let copied = h.host.copied_keys.lock().unwrap().clone();
+    assert!(
+        copied.contains(&vec![
+            GLOBAL_IPV4_KEY.to_owned(),
+            "State:/Network/Global/IPv6".to_owned()
+        ]),
+        "{copied:?}"
+    );
+    // The store already says connected, so the first change is no flip.
+    let generation = running_generation(&h);
+    h.engine
+        .network_keys_changed(&[GLOBAL_IPV4_KEY.to_owned()], generation);
+    assert!(!h
+        .host
+        .notices
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n.starts_with("Network status changed")));
+}
+
+#[test]
+fn a_connectivity_flip_reaches_the_engine_at_once_and_the_config_change_after_the_debounce() {
+    let h = started_harness_with_debounce(Duration::from_millis(100));
+    let generation = running_generation(&h);
+    h.host.set_network_values(&[(GLOBAL_IPV4_KEY, wifi_ipv4())]);
+
+    h.engine
+        .network_keys_changed(&[GLOBAL_IPV4_KEY.to_owned()], generation);
+
+    assert_eq!(
+        h.host.notices.lock().unwrap().as_slice(),
+        ["Network status changed: connected=true"]
+    );
+    assert_eq!(count_events(&h, "detector.invalidate"), 1);
+    std::thread::sleep(Duration::from_millis(400));
+    h.engine.drain_captive_queue();
+    assert_eq!(
+        count_events(&h, "detector.invalidate"),
+        2,
+        "one debounced configuration change follows: {:?}",
+        h.snapshot_events()
+    );
+}
+
+#[test]
+fn a_burst_of_changes_delivers_one_config_change() {
+    let h = started_harness_with_debounce(Duration::from_millis(150));
+    let generation = running_generation(&h);
+    for _ in 0..3 {
+        h.engine
+            .network_keys_changed(&["State:/Network/Service/wifi/DNS".to_owned()], generation);
+    }
+    assert!(h.host.notices.lock().unwrap().is_empty(), "no flip");
+    std::thread::sleep(Duration::from_millis(500));
+    h.engine.drain_captive_queue();
+    assert_eq!(count_events(&h, "detector.invalidate"), 1);
+}
+
+#[test]
+fn irrelevant_or_stale_changes_read_nothing_and_deliver_nothing() {
+    let h = started_harness_with_debounce(Duration::from_millis(50));
+    let generation = running_generation(&h);
+    h.host.copied_keys.lock().unwrap().clear();
+
+    h.engine
+        .network_keys_changed(&["State:/Network/Interface".to_owned()], generation);
+    h.engine
+        .network_keys_changed(&[GLOBAL_IPV4_KEY.to_owned()], generation.wrapping_add(1));
+
+    std::thread::sleep(Duration::from_millis(200));
+    h.engine.drain_captive_queue();
+    assert!(h.host.copied_keys.lock().unwrap().is_empty());
+    assert_eq!(count_events(&h, "detector.invalidate"), 0);
+}
+
+#[test]
+fn stopping_services_cancels_a_pending_config_change() {
+    let h = started_harness_with_debounce(Duration::from_millis(150));
+    let generation = running_generation(&h);
+    h.engine
+        .network_keys_changed(&[GLOBAL_IPV4_KEY.to_owned()], generation);
+    assert!(h.engine.stop_all_services(false, false, None, false));
+    h.clear_events();
+    std::thread::sleep(Duration::from_millis(400));
+    h.engine.drain_captive_queue();
+    assert_eq!(count_events(&h, "detector.invalidate"), 0);
+}
+
+#[test]
+fn network_connected_is_false_while_the_monitor_is_stopped() {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    assert!(h.host.network_connected.load(Ordering::SeqCst));
+    assert!(!h.engine.network_connected());
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(false, None, None, false));
+    assert!(h.engine.network_connected());
+    assert!(h.engine.stop_all_services(false, false, None, false));
+    assert!(!h.engine.network_connected());
+}
+
+// ---- Proxy-control link (Swift ProxyControlClient decisions) ----------------
+
+use macdns_agent::proxy_control::{ProxyControlDropReply, RETRY_JITTER_MAX_SECS};
+
+fn retry_of(reply: ProxyControlDropReply) -> (u64, u64) {
+    match reply {
+        ProxyControlDropReply::Retry {
+            generation,
+            delay_ms,
+        } => (generation, delay_ms),
+        other => panic!("expected a retry, got {other:?}"),
+    }
+}
+
+fn running_harness() -> TestHarness {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.engine.bootstrap_required_files();
+    assert!(h.engine.start_services(true, None, None, false));
+    h.engine.drain_captive_queue();
+    h.host.notifications.lock().unwrap().clear();
+    h
+}
+
+#[test]
+fn a_dropped_link_retries_with_jittered_backoff_while_the_resolver_runs() {
+    let h = running_harness();
+    let mut generation = h.engine.proxy_control_begin(None).unwrap();
+    let max_jitter_ms = (RETRY_JITTER_MAX_SECS * 1000.0) as u64;
+    for backoff_ms in [1000, 2000, 4000] {
+        let (retry, delay_ms) = retry_of(h.engine.proxy_control_dropped(generation, true));
+        assert!(
+            (backoff_ms..=backoff_ms + max_jitter_ms).contains(&delay_ms),
+            "{delay_ms} for backoff {backoff_ms}"
+        );
+        assert!(h.engine.proxy_control_is_current(retry));
+        assert!(!h.engine.proxy_control_is_current(generation));
+        generation = h.engine.proxy_control_begin(Some(retry)).unwrap();
+    }
+    assert_eq!(
+        h.engine
+            .proxy_control_dropped(generation.wrapping_sub(1), true),
+        ProxyControlDropReply::Ignore
+    );
+}
+
+#[test]
+fn a_persistent_outage_posts_one_hint_and_reaches_the_runtime_state() {
+    let h = running_harness();
+    let mut generation = h.engine.proxy_control_begin(None).unwrap();
+    for _ in 0..6 {
+        let (retry, _) = retry_of(h.engine.proxy_control_dropped(generation, true));
+        generation = h.engine.proxy_control_begin(Some(retry)).unwrap();
+        h.clock.advance(10.0);
+    }
+    let hints = h
+        .host
+        .notifications
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|k| **k == DarwinNotificationKind::ProxyControlOutageChanged)
+        .count();
+    assert_eq!(hints, 1);
+    assert!(h.engine.proxy_control_outage_active());
+    assert_eq!(
+        h.engine.get_runtime_state().proxy_control_unreachable,
+        Some(true)
+    );
+
+    h.engine.proxy_control_session_installed();
+    assert!(!h.engine.proxy_control_outage_active());
+    assert_eq!(
+        h.engine.get_runtime_state().proxy_control_unreachable,
+        Some(false)
+    );
+    assert_eq!(
+        h.host.notifications.lock().unwrap().last(),
+        Some(&DarwinNotificationKind::BypassDisable)
+    );
+}
+
+#[test]
+fn a_drop_with_the_resolver_stopped_stops_retrying() {
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    let generation = h.engine.proxy_control_begin(None).unwrap();
+    assert_eq!(
+        h.engine.proxy_control_dropped(generation, true),
+        ProxyControlDropReply::Stop
+    );
+    assert!(!h.engine.proxy_control_is_current(generation));
+    assert!(!h.engine.proxy_control_outage_active());
+}
+
+#[test]
+fn stopping_services_retires_a_scheduled_retry_before_the_shell_disconnects() {
+    let h = running_harness();
+    let generation = h.engine.proxy_control_begin(None).unwrap();
+    let (retry, _) = retry_of(h.engine.proxy_control_dropped(generation, true));
+    let engine = Arc::downgrade(&h.engine);
+    let seen_at_disconnect = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&seen_at_disconnect);
+    *h.host.on_proxy_disconnect.lock().unwrap() = Some(Arc::new(move || {
+        let engine = engine.upgrade().unwrap();
+        *seen.lock().unwrap() = Some(engine.proxy_control_is_current(retry));
+    }));
+
+    assert!(h.engine.stop_all_services(false, false, None, false));
+    assert_eq!(*seen_at_disconnect.lock().unwrap(), Some(false));
+    assert_eq!(h.engine.proxy_control_begin(Some(retry)), None);
 }

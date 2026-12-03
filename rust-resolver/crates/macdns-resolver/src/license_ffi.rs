@@ -4,19 +4,16 @@
 //! C-ABI bridge for the `macdns_license` policy and storage evaluator.
 //!
 //! Exports the pure-JSON evaluator (`dns_license_eval_json` /
-//! `dns_license_free_json`) used by the App's file fallback and shared helpers,
-//! and hosts the persistent `macdns-license` Tokio runtime and native macOS
-//! hardware/clock providers used by `agent_ffi`. Every export catches panics
+//! `dns_license_free_json`) used by the App's license decisions and file
+//! fallback, and hosts the persistent `macdns-license` Tokio runtime and native
+//! macOS hardware/clock providers used by `agent_ffi`. Every export catches panics
 //! and returns a sentinel so unwinding never crosses the C boundary.
 
-use serde_json::{json, Value};
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-
-const MAX_HARDWARE_META_BYTES: usize = 1_048_576;
 
 /// Persistent lightweight Tokio runtime dedicated to license management.
 /// Independent of `dns_init_in_process`/`dns_shutdown` so license validation, activation,
@@ -91,80 +88,7 @@ pub(crate) fn native_host_metadata_provider(
     }
 }
 
-fn eval_license_json_bytes(input: Option<&[u8]>) -> String {
-    if let Some(bytes) = input {
-        if let Some(answer) = try_eval_hardware_read_macos(bytes) {
-            return answer;
-        }
-    }
-    macdns_license::abi::eval_json_bytes(input)
-}
-
-fn try_eval_hardware_read_macos(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > MAX_HARDWARE_META_BYTES {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_slice::<Value>(bytes).ok()? else {
-        return None;
-    };
-    if map.get("op").and_then(Value::as_str) != Some("hardware_read_macos") {
-        return None;
-    }
-    if map.len() != 1 {
-        return Some(
-            json!({
-                "ok": false,
-                "error": {
-                    "code": "invalid_argument",
-                    "message": "hardware_read_macos accepts no additional arguments"
-                }
-            })
-            .to_string(),
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    let data = {
-        use macdns_license::fingerprint::HardwareIdentitySource;
-        match crate::license_hardware_macos::MacosHardwareIdentitySource.read() {
-            Some(reading) => {
-                let fingerprint = macdns_license::fingerprint::fingerprint(&reading);
-                let serial = match &reading.serial {
-                    macdns_license::fingerprint::Serial::Present(value) => Some(value.as_str()),
-                    macdns_license::fingerprint::Serial::Absent => None,
-                };
-                json!({
-                    "readable": true,
-                    "platform_uuid": reading.platform_uuid,
-                    "serial": serial,
-                    "model_identifier": reading.model_identifier,
-                    "fingerprint": fingerprint,
-                })
-            }
-            None => json!({
-                "readable": false,
-                "platform_uuid": null,
-                "serial": null,
-                "model_identifier": null,
-                "fingerprint": null,
-            }),
-        }
-    };
-
-    #[cfg(not(target_os = "macos"))]
-    let data = json!({
-        "readable": false,
-        "platform_uuid": null,
-        "serial": null,
-        "model_identifier": null,
-        "fingerprint": null,
-    });
-
-    Some(json!({ "ok": true, "data": data }).to_string())
-}
-
-/// Evaluates one licensing policy, storage, or macOS hardware identity op
-/// (`macdns_license::abi` and `hardware_read_macos`).
+/// Evaluates one licensing op (`macdns_license::abi`).
 ///
 /// `meta_ptr` / `meta_len` carry the UTF-8 JSON `{"op": ...}` request object.
 /// Answers `{"ok": true, "data": ...}` or, for an invalid request,
@@ -192,7 +116,7 @@ pub unsafe extern "C" fn dns_license_eval_json(
             // of `meta_len` bytes for the duration of this call.
             Some(unsafe { std::slice::from_raw_parts(meta_ptr, meta_len) })
         };
-        let json = eval_license_json_bytes(input);
+        let json = macdns_license::abi::eval_json_bytes(input);
         CString::new(json)
             .map_err(|_| log::error!("dns_license_eval_json: answer contains a NUL byte"))
             .ok()
@@ -285,26 +209,6 @@ mod tests {
         );
         assert!(answer["data"]["local_work_secs"].is_number(), "{answer}");
         assert!(answer["data"]["operation_secs"].is_number(), "{answer}");
-    }
-
-    #[test]
-    fn hardware_read_macos_round_trips_through_ffi() {
-        let answer = call_bytes(br#"{"op":"hardware_read_macos"}"#);
-        assert_eq!(answer["ok"], json!(true), "{answer}");
-        if cfg!(target_os = "macos") {
-            assert_eq!(answer["data"]["readable"], json!(true), "{answer}");
-            let fp = answer["data"]["fingerprint"]
-                .as_str()
-                .expect("fingerprint string");
-            assert_eq!(fp.len(), 64);
-            assert!(fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
-        } else {
-            assert_eq!(answer["data"]["readable"], json!(false), "{answer}");
-        }
-
-        let extra = call_bytes(br#"{"op":"hardware_read_macos","extra":1}"#);
-        assert_eq!(extra["ok"], json!(false), "{extra}");
-        assert_eq!(extra["error"]["code"], json!("invalid_argument"), "{extra}");
     }
 
     #[test]

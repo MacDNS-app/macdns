@@ -182,21 +182,20 @@ mod tests {
     }
 
     #[test]
-    fn valid_connectivity_decide_round_trips_through_ffi() {
-        let meta = br#"{"op":"connectivity_decide","http":"normal","direct_doh":"not_run","network_dns":"not_run","resolver":"unavailable"}"#;
+    fn compatibility_mode_round_trips_through_ffi() {
+        let meta = br#"{"op":"compatibility_mode_from_flags","full_bypass_active":false,"forwarding":true}"#;
         let answer = call_bytes(meta);
         assert_eq!(
             answer,
-            json!({
-                "ok": true,
-                "data": {
-                    "decision": "prepare_resolver",
-                    "outcome": null,
-                    "portal_cleared": null,
-                    "status": null
-                }
-            })
+            json!({"ok": true, "data": {"mode": "scoped_forwarding"}})
         );
+    }
+
+    #[test]
+    fn fixture_only_ops_are_not_served() {
+        let meta = br#"{"op":"connectivity_decide","http":"normal","direct_doh":"not_run","network_dns":"not_run","resolver":"unavailable"}"#;
+        let answer = call_bytes(meta);
+        assert_eq!(answer["error"]["code"], json!("unknown_op"), "{answer}");
     }
 
     #[test]

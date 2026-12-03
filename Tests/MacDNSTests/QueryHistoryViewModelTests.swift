@@ -22,7 +22,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
             changed,
             QueryHistorySettings(enabled: true, retentionDays: 7, popularCount: 500, popularDays: 7)
         )
-        XCTAssertNil(try coreRejection(of: changed))
+        XCTAssertNil(rejection(of: changed))
     }
 
     func testLoweringRetentionKeepsALookBackThatStillFits() {
@@ -45,7 +45,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
                     enabled: true, retentionDays: retention, popularCount: 250, popularDays: days)
                 for newRetention in QueryHistorySettings.retentionDayChoices {
                     let changed = settings.withRetentionDays(newRetention)
-                    XCTAssertNil(try coreRejection(of: changed), "\(retention)/\(days) -> \(newRetention)")
+                    XCTAssertNil(rejection(of: changed), "\(retention)/\(days) -> \(newRetention)")
                     XCTAssertEqual(changed.retentionDays, newRetention)
                     XCTAssertEqual(changed.popularCount, 250)
                 }
@@ -113,83 +113,12 @@ final class QueryHistoryViewModelTests: XCTestCase {
 
     // MARK: - Paging
 
-    func testShowMoreHostsStepsByFiftyAndStopsAtTheRequestCap() {
-        var limits: [Int] = []
-        var shown = 10
-        while let next = QueriesPaging.nextHostLimit(shown: shown, totalHosts: 5000) {
-            XCTAssertLessThanOrEqual(next, QueryHistoryRequest.maxLimit)
-            limits.append(next)
-            shown = next
-        }
-
-        XCTAssertEqual(limits.first, 60)
-        XCTAssertEqual(limits.suffix(2), [960, 1000])
-        XCTAssertEqual(shown, QueryHistoryRequest.maxLimit)
-    }
-
-    func testShowMoreHostsEndsWhenEveryHostIsShown() {
-        XCTAssertEqual(QueriesPaging.nextHostLimit(shown: 10, totalHosts: 35), 60)
-        XCTAssertNil(QueriesPaging.nextHostLimit(shown: 35, totalHosts: 35))
-        XCTAssertNil(QueriesPaging.nextHostLimit(shown: 1000, totalHosts: 1284))
-    }
-
     func testNewerLookupsArePrependedToTheLoadedLog() {
         let loaded = entries(ids: [8, 7, 6, 5, 4])
 
         let merged = QueriesPaging.mergingNewestLog(entries(ids: [10, 9, 8, 7]), into: loaded)
 
         XCTAssertEqual(merged?.map(\.id), [10, 9, 8, 7, 6, 5, 4])
-    }
-
-    func testRefreshWithoutNewLookupsKeepsTheLoadedLog() {
-        let loaded = entries(ids: [8, 7, 6, 5, 4])
-
-        XCTAssertEqual(QueriesPaging.mergingNewestLog(entries(ids: [8, 7, 6]), into: loaded), loaded)
-    }
-
-    func testNewestPageThatDoesNotReachTheLoadedLogIsNotMerged() {
-        let loaded = entries(ids: [8, 7, 6])
-
-        XCTAssertNil(QueriesPaging.mergingNewestLog(entries(ids: [12, 11, 10]), into: loaded))
-        XCTAssertNil(QueriesPaging.mergingNewestLog([], into: loaded))
-    }
-
-    func testNewestPageFillsAnEmptyLog() {
-        XCTAssertEqual(QueriesPaging.mergingNewestLog(entries(ids: [3, 2]), into: [])?.map(\.id), [3, 2])
-    }
-
-    func testShortIntervalRefreshesStackNewerLookupsOnTopAndKeepOlderPages() throws {
-        // Two pages loaded, then three one-second ticks: two new lookups, none, one.
-        var loaded = entries(ids: Array((1...400).reversed()))
-
-        for newestId in [402, 402, 403] {
-            let newest = entries(ids: Array((newestId - QueryHistoryRequest.maxLimit + 1...newestId).reversed()))
-            loaded = try XCTUnwrap(QueriesPaging.mergingNewestLog(newest, into: loaded))
-        }
-
-        XCTAssertEqual(loaded.prefix(4).map(\.id), [403, 402, 401, 400])
-        XCTAssertEqual(loaded.count, 403)
-        XCTAssertEqual(loaded.last?.id, 1)
-    }
-
-    func testOlderLookupsAreAskedWithTheFiltersTheListCameFrom() {
-        let filter = QueriesLogFilter(result: .blocked, query: "ads")
-
-        XCTAssertEqual(
-            QueriesPaging.olderLogRequest(beforeId: 42, pageSize: 200, loadedWith: filter, current: filter),
-            QueryHistoryRequest(.log(result: .blocked, query: "ads", limit: 200, beforeId: 42)))
-    }
-
-    func testOlderLookupsWaitWhileTheListIsStillFromOtherFilters() {
-        let loadedWith = QueriesLogFilter(result: .all, query: "")
-
-        for current in [
-            QueriesLogFilter(result: .blocked, query: ""), QueriesLogFilter(result: .all, query: "ads"),
-        ] {
-            XCTAssertNil(
-                QueriesPaging.olderLogRequest(beforeId: 42, pageSize: 200, loadedWith: loadedWith, current: current))
-        }
-        XCTAssertNil(QueriesPaging.olderLogRequest(beforeId: 42, pageSize: 200, loadedWith: nil, current: loadedWith))
     }
 
     func testOlderLookupsOfAZoomedPeriodStayInThatPeriod() {
@@ -199,19 +128,6 @@ final class QueryHistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             QueriesPaging.olderLogRequest(beforeId: 42, pageSize: 200, loadedWith: filter, current: filter),
             QueryHistoryRequest(.log(result: .all, query: "", limit: 200, beforeId: 42, zoom: zoom)))
-    }
-
-    func testZoomingInOrResettingReloadsTheLogFromTheTop() {
-        let unzoomed = QueriesLogFilter(result: .all, query: "")
-        let zoomed = QueriesLogFilter(result: .all, query: "", zoom: QueryHistoryZoom(span: .day, start: 0))
-
-        for (loadedWith, current) in [(unzoomed, zoomed), (zoomed, unzoomed)] {
-            XCTAssertFalse(
-                QueriesPaging.addsNewerLog(
-                    isAutomatic: true, loadedCount: 400, pageSize: 200, loadedWith: loadedWith, current: current))
-            XCTAssertNil(
-                QueriesPaging.olderLogRequest(beforeId: 42, pageSize: 200, loadedWith: loadedWith, current: current))
-        }
     }
 
     // MARK: - Automatic refresh
@@ -234,40 +150,6 @@ final class QueryHistoryViewModelTests: XCTestCase {
         XCTAssertEqual(
             filter.request(limit: QueryHistoryRequest.maxLimit),
             QueryHistoryRequest(.log(result: .blocked, query: "ads", limit: QueryHistoryRequest.maxLimit, beforeId: nil)))
-    }
-
-    func testAutomaticRefreshAddsNewerLookupsOnTopOfOlderPagesLoadedWithTheCurrentFilters() {
-        let filter = QueriesLogFilter(result: .blocked, query: "ads")
-
-        XCTAssertTrue(
-            QueriesPaging.addsNewerLog(
-                isAutomatic: true, loadedCount: 400, pageSize: 200, loadedWith: filter, current: filter))
-    }
-
-    func testAutomaticRefreshReloadsTheFirstPageWhenTheFiltersChanged() {
-        let loadedWith = QueriesLogFilter(result: .all, query: "")
-
-        for current in [
-            QueriesLogFilter(result: .blocked, query: ""), QueriesLogFilter(result: .all, query: "ads"),
-        ] {
-            XCTAssertFalse(
-                QueriesPaging.addsNewerLog(
-                    isAutomatic: true, loadedCount: 400, pageSize: 200, loadedWith: loadedWith, current: current))
-        }
-    }
-
-    func testRefreshReloadsTheFirstPageWithoutOlderPagesOrWhenNotAutomatic() {
-        let filter = QueriesLogFilter(result: .all, query: "")
-
-        XCTAssertFalse(
-            QueriesPaging.addsNewerLog(
-                isAutomatic: true, loadedCount: 200, pageSize: 200, loadedWith: filter, current: filter))
-        XCTAssertFalse(
-            QueriesPaging.addsNewerLog(
-                isAutomatic: false, loadedCount: 400, pageSize: 200, loadedWith: filter, current: filter))
-        XCTAssertFalse(
-            QueriesPaging.addsNewerLog(
-                isAutomatic: true, loadedCount: 400, pageSize: 200, loadedWith: nil, current: filter))
     }
 
     // MARK: - Clear History
@@ -333,14 +215,14 @@ final class QueryHistoryViewModelTests: XCTestCase {
         XCTAssertEqual(state.finishedCount, 1)
     }
 
-    /// What the configuration core says of `settings` as a save sends them:
-    /// nil when it accepts them, else its rejection.
-    private func coreRejection(of settings: QueryHistorySettings) throws -> String? {
-        let op = "validate_history_settings"
-        let document = try JSONSerialization.data(withJSONObject: settings.stateDictionary)
-        return try ConfigOp.store(["op": op], doc1: document)
-            .flatMap { ConfigOp.nullableString($0, "error", op: op) }
-            .get()
+    /// Why a save of `settings` would be refused: a value outside the choices
+    /// the core publishes, or a look-back longer than the retention. Nil when
+    /// it would be accepted.
+    private func rejection(of settings: QueryHistorySettings) -> String? {
+        guard QueryHistorySettings.retentionDayChoices.contains(settings.retentionDays),
+            QueryHistorySettings.popularDayChoices.contains(settings.popularDays)
+        else { return "not a choice" }
+        return settings.popularDays <= settings.retentionDays ? nil : "look-back longer than retention"
     }
 
     private func entries(ids: [Int]) -> [QueryHistoryLog.Entry] {

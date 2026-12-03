@@ -3,51 +3,6 @@
 
 import Foundation
 
-/// Monotonic resolver counters read out of the Rust engine.
-///
-/// Counters only ever increase and reset with the agent process. They are not
-/// persisted. Consumers that want rates or long windows sample this
-/// periodically and difference downstream.
-public struct ResolverStatsSnapshot: Codable, Equatable, Sendable {
-    public let queriesTotal: UInt64
-    public let cacheHits: UInt64
-    public let cacheMisses: UInt64
-    public let blocked: UInt64
-    public let servfail: UInt64
-    public let prefetchRefills: UInt64
-    public let staleServed: UInt64
-    public let rebindingFiltered: UInt64
-    public let belowNXDomainHits: UInt64
-    public let udpOverloadDrops: UInt64
-    public let tcpOverloadDrops: UInt64
-
-    public init(
-        queriesTotal: UInt64,
-        cacheHits: UInt64,
-        cacheMisses: UInt64,
-        blocked: UInt64,
-        servfail: UInt64,
-        prefetchRefills: UInt64,
-        staleServed: UInt64,
-        rebindingFiltered: UInt64,
-        belowNXDomainHits: UInt64,
-        udpOverloadDrops: UInt64,
-        tcpOverloadDrops: UInt64
-    ) {
-        self.queriesTotal = queriesTotal
-        self.cacheHits = cacheHits
-        self.cacheMisses = cacheMisses
-        self.blocked = blocked
-        self.servfail = servfail
-        self.prefetchRefills = prefetchRefills
-        self.staleServed = staleServed
-        self.rebindingFiltered = rebindingFiltered
-        self.belowNXDomainHits = belowNXDomainHits
-        self.udpOverloadDrops = udpOverloadDrops
-        self.tcpOverloadDrops = tcpOverloadDrops
-    }
-}
-
 public struct AgentRuntimeStateSnapshot: Codable, Equatable, Sendable {
     public let servicesRunning: Bool
     public let captivePortalDetected: Bool
@@ -63,10 +18,6 @@ public struct AgentRuntimeStateSnapshot: Codable, Equatable, Sendable {
     // persistently while the resolver runs (Mach endpoint lost after a sysext
     // replacement race). Optional so old Agent payloads decode as nil.
     public let proxyControlUnreachable: Bool?
-    // Resolver counters pulled from the Rust engine on demand. Optional so old
-    // Agent payloads decode as nil, and nil when the dylib cannot answer. An
-    // absent reading must never be confused with an all-zero one.
-    public let resolverStats: ResolverStatsSnapshot?
 
     public init(
         servicesRunning: Bool,
@@ -77,8 +28,7 @@ public struct AgentRuntimeStateSnapshot: Codable, Equatable, Sendable {
         proxyInterceptionState: String? = nil,
         proxyInterceptionReason: String? = nil,
         proxyProviderVersion: String? = nil,
-        proxyControlUnreachable: Bool? = nil,
-        resolverStats: ResolverStatsSnapshot? = nil
+        proxyControlUnreachable: Bool? = nil
     ) {
         self.servicesRunning = servicesRunning
         self.captivePortalDetected = captivePortalDetected
@@ -89,6 +39,5 @@ public struct AgentRuntimeStateSnapshot: Codable, Equatable, Sendable {
         self.proxyInterceptionReason = proxyInterceptionReason
         self.proxyProviderVersion = proxyProviderVersion
         self.proxyControlUnreachable = proxyControlUnreachable
-        self.resolverStats = resolverStats
     }
 }

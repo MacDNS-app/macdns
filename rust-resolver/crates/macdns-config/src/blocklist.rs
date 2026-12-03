@@ -26,12 +26,15 @@
 //! `configRevision`, `schemaVersion` and `timestamp`, and never creates a
 //! directory.
 
+use crate::blocklist_catalog::{Category, Level};
 use crate::json_codec::{self, JsonObject, RawJsonValue, RawNumber};
 use crate::normalization::BLOCKLIST_KEY;
 use crate::op_meta;
 use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
 use crate::state_file::{self, StateRead};
-use crate::store_recovery::{lock, state_path, too_large_reason};
+#[cfg(test)]
+use crate::store_recovery::too_large_reason;
+use crate::store_recovery::{lock, state_path};
 use crate::store_revision::{self, SchemaCompatibility};
 use crate::store_write::{self, Refusal, REVISION_KEY};
 use serde_json::{json, Value};
@@ -55,6 +58,20 @@ pub struct BlocklistCategory {
     pub enabled: bool,
 }
 
+impl BlocklistCategory {
+    /// The entry that selects `level` of `category`, with the default action
+    /// and enabled. `None` when the level writes no entry.
+    pub fn selecting(category: Category, level: Level) -> Option<Self> {
+        Some(Self {
+            name: category.entry_name(level)?,
+            identifier: category.identifier().to_owned(),
+            level: category.entry(level)?.list_id.to_owned(),
+            action: "null".to_owned(),
+            enabled: true,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlocklistFragment {
     pub enabled: bool,
@@ -65,25 +82,16 @@ pub struct BlocklistFragment {
 }
 
 impl BlocklistFragment {
-    /// The profile of a fresh install, the one Swift's `BlocklistSettings()`
-    /// builds.
+    /// The profile of a fresh install: every category at its
+    /// [`Category::default_level`], in catalog order.
     pub fn default_profile() -> Self {
-        let category = |name: &str, identifier: &str, level: &str| BlocklistCategory {
-            name: name.to_owned(),
-            identifier: identifier.to_owned(),
-            level: level.to_owned(),
-            action: "null".to_owned(),
-            enabled: true,
-        };
+        let categories = Category::ALL
+            .into_iter()
+            .filter_map(|category| BlocklistCategory::selecting(category, category.default_level()))
+            .collect();
         Self {
             enabled: true,
-            categories: vec![
-                category("Ads & Tracking Normal", "ads_tracking", "multi"),
-                category("Malware & Security Pro", "malware_security", "tif.medium"),
-                category("Adult Content", "adult", "nsfw"),
-                category("Gambling Pro", "gambling", "gambling"),
-                category("Miscellaneous Light", "misc", "popupads"),
-            ],
+            categories,
             last_updated: None,
         }
     }
@@ -274,6 +282,7 @@ pub enum FragmentRead {
 }
 
 impl FragmentRead {
+    #[cfg(test)]
     fn status(&self) -> &'static str {
         match self {
             Self::Valid(_) => "valid",
@@ -529,6 +538,7 @@ pub(crate) fn set_last_updated(fragment: &mut RawJsonValue, value: Option<RawJso
 
 // ---- blocklist_read --------------------------------------------------------------
 
+#[cfg(test)]
 pub(crate) const BLOCKLIST_READ: OpSpec = OpSpec {
     name: "blocklist_read",
     doc1: DocUse::Unused,
@@ -536,6 +546,7 @@ pub(crate) const BLOCKLIST_READ: OpSpec = OpSpec {
     run: run_blocklist_read,
 };
 
+#[cfg(test)]
 fn run_blocklist_read(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["state_path", "assume_locked"])?;
     let path = state_path(request.meta)?;

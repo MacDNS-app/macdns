@@ -8,6 +8,11 @@ publish = false
 [lib]
 crate-type = ["rlib"]
 
+# Observation seams for tests. No production build enables it: the
+# dev-dependencies turn it on for this crate's tests.
+[features]
+test-hooks = []
+
 [dependencies]
 log = "0.4"
 macdns-captive = { path = "../macdns-captive" }
@@ -19,5 +24,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
+macdns-agent = { path = ".", features = ["test-hooks"] }
+macdns-license = { path = "../macdns-license", features = ["test-hooks"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }

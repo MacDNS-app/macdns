@@ -8,8 +8,9 @@
 #   2. every `CString::into_raw` hand-off belongs to a pointer-returning export
 #      that names its `dns_*_free_*` reclaimer, and only that reclaimer calls
 #      `CString::from_raw`
-#   3. every Swift call site of such an export releases the pointer in a `defer`
-#      through that same free function
+#   3. every Swift binding of such an export goes through `CoreJSONExport`
+#      (`Sources/Shared`), the one helper that calls the export and releases
+#      the pointer in a `defer` through that same free function
 #
 # The export table is discovered by parsing the crate, never hardcoded: a fixed
 # list or count would break on the next legitimate export and get disabled, which
@@ -33,6 +34,7 @@ AGENT_SRC="$REPO_ROOT/rust-resolver/crates/macdns-agent/src"
 PAIRS="$LINT_TMP.pairs"
 INV="$LINT_TMP.inventory"
 BINDINGS="$LINT_TMP.bindings"
+HELPER="$REPO_ROOT/Sources/Shared/CoreJSONExport.swift"
 trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$PAIRS" "$INV" "$BINDINGS"' EXIT HUP INT TERM
 
 if [ ! -d "$RUST_SRC" ]; then
@@ -75,38 +77,43 @@ fi
 # function-pointer property is resolved from its `sym("<symbol>")` line.
 SWIFT=$(swift_files "$REPO_ROOT/Sources")
 assert_plain_paths "$SWIFT"
+
+# 3a. The helper holds the export and its free function privately and calls the
+# export only where a `defer` releases the result. Its callers may only forward
+# arguments to the export, so they cannot call it twice or keep the pointer.
+if require_file "$HELPER"; then
+    lint_awk -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-helper.awk" "$HELPER"
+    while IFS="$TAB" read -r _line _text; do
+        [ -n "$_line" ] || continue
+        report "$HELPER" "$_line" "FFI ownership: $_text"
+    done <"$LINT_TMP"
+fi
+lint_awk -v re='(^|[^A-Za-z0-9_])callAndRelease([^A-Za-z0-9_]|$)' \
+    -v allow='[.]?callAndRelease[ ]*[{][ ]*[$]0[ ]*[(][^(){}$]*[)][ ]*[}]|func[ ]+callAndRelease[ ]*[(]' \
+    -f "$AWKLIB" -f "$GREP_CODE_AWK" $SWIFT
+report_stream "FFI ownership: callAndRelease must be called as { \$0(arguments) }"
+
+# 3b. Each export is bound through the helper with its own free function, and
+# neither is ever kept as a property a caller could invoke on its own.
 while IFS="$TAB" read -r producer freefn; do
     [ -n "$producer" ] || continue
 
     lint_awk -v producer="$producer" -v freefn="$freefn" \
         -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-bindings.awk" $SWIFT
     cp "$LINT_TMP" "$BINDINGS"
-    if ! awk -F "$TAB" '$3 == "producer" { found = 1 } END { exit !found }' "$BINDINGS"; then
-        report "$RUST_SRC" 0 "$producer returns an owned C string but no supported Swift sym() binding calls it"
+    if ! awk -F "$TAB" '$3 == "helper" { found = 1 } END { exit !found }' "$BINDINGS"; then
+        report "$RUST_SRC" 0 "$producer returns an owned C string but no CoreJSONExport binding calls it"
     fi
     while IFS="$TAB" read -r bindfile bindline kind text; do
-        [ "$kind" = error ] || continue
-        report "$bindfile" "$bindline" "$text"
+        case "$kind" in
+            producer | free)
+                report "$bindfile" "$bindline" "$text is bound as a property; bind $producer through CoreJSONExport"
+                ;;
+            error)
+                report "$bindfile" "$bindline" "$text"
+                ;;
+        esac
     done <"$BINDINGS"
-
-    bindfiles=$(awk -F "$TAB" '$3 == "producer" { print $1 }' "$BINDINGS" | sort -u)
-    for bindfile in $bindfiles; do
-        pvars=$(awk -F "$TAB" -v file="$bindfile" '$1 == file && $3 == "producer" { print $4 }' "$BINDINGS" | sort -u)
-        fvars=$(awk -F "$TAB" -v file="$bindfile" '$1 == file && $3 == "free" { print $4 }' "$BINDINGS" | sort -u | tr '\n' '|')
-        if [ -z "$fvars" ]; then
-            report "$bindfile" 0 \
-                "$producer / $freefn are not both bound as sym() properties here; the pointer cannot be released by its matching free function"
-            continue
-        fi
-        for pvar in $pvars; do
-            lint_awk -v pvar="$pvar" -v fvars="$fvars" -v producer="$producer" -v freefn="$freefn" \
-                -f "$AWKLIB" -f "$LINT_DIR/lib/J21-ffi-defer.awk" "$bindfile"
-            while IFS="$TAB" read -r _line _text; do
-                [ -n "$_line" ] || continue
-                report "$bindfile" "$_line" "FFI ownership: $_text"
-            done <"$LINT_TMP"
-        done
-    done
 done <"$PAIRS"
 
 rule_end

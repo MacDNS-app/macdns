@@ -38,6 +38,9 @@ struct FirstRunTrialStep {
     /// Requests the trial. Returns the agent's answer, or nil when the caller
     /// does not wait for it (close and quit) or the request failed.
     let requestTrial: () async -> LicenseInfo?
+    /// Judges a trial's expiry, because one that ended while protection was
+    /// off is still stored as `.trial`.
+    let now: () -> Date
 
     func run() async -> FirstRunTrialOutcome {
         guard isSupportedLocation else { return .unsupportedLocation }
@@ -58,15 +61,6 @@ struct FirstRunTrialStep {
             info = trial
         }
 
-        return .licensed(
-            blocksEnable: LicenseEnableGatePolicy.blocksEnable(info, agentInstalled: true) || Self.trialRanOut(info))
-    }
-
-    /// Periodic validation runs only while protection is on, so a trial that
-    /// ended while it was off is still stored as `.trial`. Its expiry date
-    /// settles it without calling Keygen with protection off.
-    private static func trialRanOut(_ info: LicenseInfo) -> Bool {
-        guard info.status == .trial, !info.isServiceAllowed, let expiresAt = info.expiresAt else { return false }
-        return Date() >= expiresAt
+        return .licensed(blocksEnable: LicenseDecisions.firstRunBlocksEnable(info, now: now()))
     }
 }

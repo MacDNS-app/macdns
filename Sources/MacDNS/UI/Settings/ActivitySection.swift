@@ -51,7 +51,7 @@ struct ActivitySection: View {
                     SettingsFigureTile(
                         title: "Total Blocks", value: summary.totalBlocks.formatted(), caption: "across these domains")
                     SettingsFigureTile(
-                        title: "Top Category", value: summary.topCategory?.rawValue ?? "—", caption: "by blocks",
+                        title: "Top Category", value: summary.topCategory?.name ?? "—", caption: "by blocks",
                         compact: true)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -106,7 +106,7 @@ struct ActivitySection: View {
             Picker("Filter", selection: $selectedCategory) {
                 Text("All Categories").tag(nil as BlocklistCategory?)
                 ForEach(BlocklistCategory.allCases, id: \.self) { category in
-                    Text(category.rawValue).tag(category as BlocklistCategory?)
+                    Text(category.name).tag(category as BlocklistCategory?)
                 }
             }
             .labelsHidden()
@@ -250,7 +250,7 @@ private struct ActivityRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(stat.category.rawValue)
+            Text(stat.category.name)
                 .font(.system(size: 11))
                 .foregroundStyle(Color.settingsSecondaryText)
                 .lineLimit(1)

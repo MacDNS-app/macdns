@@ -239,6 +239,7 @@ impl LicenseTrustedClock {
         )
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn persisted_high_water_mark(&self) -> Option<f64> {
         self.lock_state().high_water_mark
     }

@@ -255,12 +255,6 @@ pub struct LicenseInfo {
     )]
     pub trial_days_remaining: Option<i64>,
     #[serde(
-        rename = "trialHoursRemaining",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub trial_hours_remaining: Option<i64>,
-    #[serde(
         rename = "licenseKey",
         default,
         skip_serializing_if = "Option::is_none"
@@ -284,10 +278,9 @@ impl LicenseInfo {
         now_unix: f64,
     ) -> Self {
         let trial_days_remaining = state.trial_days_remaining(now_unix);
-        let trial_hours_remaining = state.trial_hours_remaining(now_unix);
         let status_description = match state.status {
             LicenseStatus::Trial => match trial_days_remaining {
-                Some(0) => match trial_hours_remaining {
+                Some(0) => match state.trial_hours_remaining(now_unix) {
                     Some(1) => "Trial: 1 hour left".to_string(),
                     Some(hours) => format!("Trial: {hours} hours left"),
                     None => "Trial: expiring soon".to_string(),
@@ -331,7 +324,6 @@ impl LicenseInfo {
             status_description,
             expires_at: state.expires_at,
             trial_days_remaining,
-            trial_hours_remaining,
             license_key: state.license_key.clone(),
             is_service_allowed,
             block_reason,

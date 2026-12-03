@@ -224,27 +224,6 @@ pub enum ForwardingReadinessCommitResult {
     ReadinessRejected,
 }
 
-impl ForwardingReadinessCommitResult {
-    pub const fn wire_kind(self) -> &'static str {
-        match self {
-            Self::Committed { .. } => "committed",
-            Self::Stale => "stale",
-            Self::ReadinessRejected => "readiness_rejected",
-        }
-    }
-
-    pub fn from_wire_kind(kind: &str, was_bypassing: Option<bool>) -> Option<Self> {
-        match kind {
-            "committed" => Some(Self::Committed {
-                was_bypassing: was_bypassing.unwrap_or(false),
-            }),
-            "stale" => Some(Self::Stale),
-            "readiness_rejected" => Some(Self::ReadinessRejected),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ForwardingFailSafeCommitResult {
     Published,
@@ -280,6 +259,7 @@ pub enum DirectDoHRecoveryCompletionResult {
 }
 
 impl DirectDoHRecoveryCompletionResult {
+    #[cfg(test)]
     pub const fn wire_kind(self) -> &'static str {
         match self {
             Self::Committed { .. } => "committed",
@@ -295,13 +275,6 @@ impl DirectDoHRecoveryCompletionResult {
             Self::Stale | Self::DisableRejected | Self::ReadinessRejected => None,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CommitReadinessStep {
-    SetReady,
-    Publish,
-    Done(ForwardingReadinessCommitResult),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -418,25 +391,6 @@ impl ForwardingTransitionOrchestrator {
             Some(stop_generation)
         } else {
             None
-        }
-    }
-
-    pub fn commit_readiness_check_step(
-        captured: ForwardingTransitionSnapshot,
-        current: ForwardingTransitionSnapshot,
-    ) -> CommitReadinessStep {
-        if ForwardingTransitionPolicy::may_publish(captured, current) {
-            CommitReadinessStep::SetReady
-        } else {
-            CommitReadinessStep::Done(ForwardingReadinessCommitResult::Stale)
-        }
-    }
-
-    pub const fn commit_readiness_after_set_ready_step(ready_ok: bool) -> CommitReadinessStep {
-        if ready_ok {
-            CommitReadinessStep::Publish
-        } else {
-            CommitReadinessStep::Done(ForwardingReadinessCommitResult::ReadinessRejected)
         }
     }
 
@@ -583,20 +537,6 @@ impl ForwardingTransitionOrchestrator {
 mod tests {
     use super::*;
 
-    fn snap(
-        stop: u64,
-        trans: u64,
-        running: bool,
-        forwarding: bool,
-    ) -> ForwardingTransitionSnapshot {
-        ForwardingTransitionSnapshot {
-            stop_generation: stop,
-            transition_generation: trans,
-            resolver_running: running,
-            forwarding_enabled: forwarding,
-        }
-    }
-
     #[test]
     fn restart_step_short_circuits_when_stale() {
         assert_eq!(
@@ -606,30 +546,6 @@ mod tests {
         assert_eq!(
             ForwardingTransitionOrchestrator::restart_step(true, 7),
             Some(7)
-        );
-    }
-
-    #[test]
-    fn commit_readiness_steps_check_snapshot_then_ready_then_publish() {
-        let s = snap(1, 2, true, false);
-        assert_eq!(
-            ForwardingTransitionOrchestrator::commit_readiness_check_step(
-                s,
-                snap(1, 3, true, false)
-            ),
-            CommitReadinessStep::Done(ForwardingReadinessCommitResult::Stale)
-        );
-        assert_eq!(
-            ForwardingTransitionOrchestrator::commit_readiness_check_step(s, s),
-            CommitReadinessStep::SetReady
-        );
-        assert_eq!(
-            ForwardingTransitionOrchestrator::commit_readiness_after_set_ready_step(false),
-            CommitReadinessStep::Done(ForwardingReadinessCommitResult::ReadinessRejected)
-        );
-        assert_eq!(
-            ForwardingTransitionOrchestrator::commit_readiness_after_set_ready_step(true),
-            CommitReadinessStep::Publish
         );
     }
 

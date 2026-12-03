@@ -78,7 +78,7 @@ private struct BlocklistCategoryRow: View {
             SettingsIconTile(symbol: symbol, size: 28)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(category.rawValue)
+                Text(category.name)
                     .font(.system(size: 13))
                 Text(category.description)
                     .font(.system(size: 11))
@@ -101,7 +101,7 @@ private struct BlocklistCategoryRow: View {
             Spacer(minLength: 12)
 
             Picker(
-                category.rawValue,
+                category.name,
                 selection: Binding(
                     get: { viewModel.getCategoryLevel(category) },
                     set: { viewModel.setCategoryLevel(category, level: $0) }
@@ -140,7 +140,7 @@ private struct BlocklistCategoryRow: View {
         if (category == .adultContent || category == .socialMedia) && level == .light {
             return "On"
         }
-        return level.rawValue
+        return level.label
     }
 
     private func levelDescription(_ level: CategoryLevel, for category: BlocklistCategory) -> String {

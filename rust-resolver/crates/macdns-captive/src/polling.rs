@@ -42,6 +42,7 @@ impl CaptivePollingPhase {
         }
     }
 
+    #[cfg(test)]
     pub const fn from_state(max_attempts: i64, attempts: i64, is_exhausted: bool) -> Self {
         Self {
             max_attempts,

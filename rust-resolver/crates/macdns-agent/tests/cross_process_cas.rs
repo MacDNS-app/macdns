@@ -17,8 +17,8 @@ use macdns_agent::traits::LicenseAdmission;
 use macdns_agent::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
     AllowlistResolverBackend, BlocklistResolverBackend, DarwinNotificationKind,
-    ProxyControlStateReport, ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot,
-    SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
+    ProxyControlStateReport, ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
+    SessionBlocklistUpdateResult,
 };
 use macdns_config::abi::{self as config_abi, AbiPart};
 use serde_json::{json, Value};
@@ -229,9 +229,6 @@ impl AgentResolverBackend for BounceResolver {
     }
     fn flush_cache(&self) -> bool {
         true
-    }
-    fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-        None
     }
     fn start_maintenance_timer(&self) {}
     fn stop_maintenance_timer(&self) {}

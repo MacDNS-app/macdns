@@ -7,6 +7,20 @@ import XCTest
 
 @MainActor
 final class PersistedStateAvailabilityTests: XCTestCase {
+    /// The availability the core reads for the protection status tone.
+    func testEachAvailabilityReachesTheCoreUnderItsOwnName() {
+        let wire: [PersistedStateAvailability: String] = [
+            .loading: "loading",
+            .loaded: "loaded",
+            .unavailable: "unavailable",
+            .invalidConfiguration: "invalid_configuration",
+            .agentSetupRequired: "agent_setup_required",
+        ]
+        for (availability, name) in wire {
+            XCTAssertEqual(availability.protectionStatusAvailability.rawValue, name)
+        }
+    }
+
     func testMissingCountEventTimesOutAndAllowsALaterEvent() async throws {
         let signal = ControlledCountSignal()
         let completed = expectation(description: "missing count wait ended")
@@ -200,73 +214,6 @@ final class PersistedStateAvailabilityTests: XCTestCase {
         )
         XCTAssertFalse(
             PersistedStateAvailability.loaded.showsProgressIndicator
-        )
-    }
-
-    func testLoadErrorClassification() {
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .timeout,
-                canUseStateFileFallback: true
-            ),
-            .retry(.timeout)
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .agentNotResponding,
-                canUseStateFileFallback: true
-            ),
-            .useStateFileFallback
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .agentNotResponding,
-                canUseStateFileFallback: false
-            ),
-            .retry(.agentNotResponding)
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .connectionInterrupted,
-                canUseStateFileFallback: true
-            ),
-            .useStateFileFallback
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .connectionInterrupted,
-                canUseStateFileFallback: false
-            ),
-            .retry(.connectionInterrupted)
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .decodingFailed("state"),
-                canUseStateFileFallback: false
-            ),
-            .invalidConfiguration
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .agentError("state"),
-                canUseStateFileFallback: true
-            ),
-            .invalidConfiguration
-        )
-        // The Agent answered, so the state file fallback never applies.
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .agentStateUnreadable,
-                canUseStateFileFallback: true
-            ),
-            .retry(.stateReadFailure)
-        )
-        XCTAssertEqual(
-            PersistedStateLoadPolicy.decision(
-                for: .agentStateUnreadable,
-                canUseStateFileFallback: false
-            ),
-            .retry(.stateReadFailure)
         )
     }
 
@@ -666,48 +613,6 @@ final class PersistedStateAvailabilityTests: XCTestCase {
         XCTAssertFalse(PersistedStateAvailability.unavailable.allowsUserEnable)
         XCTAssertFalse(
             PersistedStateAvailability.invalidConfiguration.allowsUserEnable
-        )
-    }
-
-    func testMissingStateFileWithoutRunnableAgentRequiresAgentSetup() {
-        XCTAssertTrue(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
-                stateFile: .missing,
-                supportDirectoryExists: true
-            )
-        )
-    }
-
-    func testUnreadableStateFileWithoutSupportDirectoryRequiresAgentSetup() {
-        XCTAssertTrue(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
-                stateFile: .ioFailure,
-                supportDirectoryExists: false
-            )
-        )
-    }
-
-    func testUnreadableStateFileInExistingSupportDirectoryIsNotAFreshInstall() {
-        XCTAssertFalse(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
-                stateFile: .ioFailure,
-                supportDirectoryExists: true
-            )
-        )
-    }
-
-    func testExistingStateFileIsNeverTreatedAsAFreshInstall() {
-        XCTAssertFalse(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
-                stateFile: .valid([:]),
-                supportDirectoryExists: true
-            )
-        )
-        XCTAssertFalse(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
-                stateFile: .invalidConfiguration,
-                supportDirectoryExists: true
-            )
         )
     }
 

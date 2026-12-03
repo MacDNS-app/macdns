@@ -4,125 +4,99 @@
 import Shared
 import XCTest
 
+/// The words and icons the App shows for each status the core decides. The
+/// decisions themselves are replayed in `AgentOpContractTests`.
 final class ProtectionStatusPolicyTests: XCTestCase {
-    private func state(
-        isEnabled: Bool = true,
-        servicesRunning: Bool = true,
-        dnsProxyEnabled: Bool = true,
-        providerState: ProviderInterceptionDisplayState = .intercepting,
-        forwarding: Bool = false,
-        captivePortalDetected: Bool = false
-    ) -> ProtectionDisplayState {
-        ProtectionDisplayState(
-            isEnabled: isEnabled,
-            servicesRunning: servicesRunning,
-            dnsProxyEnabled: dnsProxyEnabled,
-            providerState: providerState,
-            forwarding: forwarding,
-            captivePortalDetected: captivePortalDetected
+    private func status(
+        _ status: ProtectionStatus.Status,
+        bypassReason: ProtectionStatus.BypassReason? = nil,
+        protectionActive: Bool = false,
+        resolverMode: ProtectionStatus.ResolverMode = .unknown
+    ) -> ProtectionStatus {
+        ProtectionStatus(
+            status: status,
+            bypassReason: bypassReason,
+            protectionActive: protectionActive,
+            tone: .inactive,
+            resolverMode: resolverMode,
+            healthInterception: .unknown,
+            healthSystemExtension: .inactive,
+            healthResolverMode: .reported
         )
     }
 
-    func testEnabledProxyInBypassCannotReportActive() {
-        let bypassing = ProtectionStatusPolicy(
-            state: state(providerState: .bypass(reason: "resolverNotReady"))
-        )
+    func testEnabledProxyInBypassReadsPausedAndInactive() {
+        let bypassing = status(.providerBypass, bypassReason: .resolverNotReady, resolverMode: .paused)
 
-        XCTAssertNotEqual(bypassing.statusMessage, "Active")
-        XCTAssertEqual(bypassing.statusMessage, "Paused: getting ready")
-        XCTAssertEqual(bypassing.headline, "Protection Inactive")
-        XCTAssertFalse(bypassing.isProtectionActive)
-        XCTAssertEqual(bypassing.iconName, "StatusOff")
+        XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: bypassing), "Paused: getting ready")
+        XCTAssertEqual(ProtectionStatusPolicy.headline(for: bypassing), "Protection Inactive")
+        XCTAssertEqual(ProtectionStatusPolicy.iconName(for: bypassing), "StatusOff")
+        XCTAssertEqual(ProtectionStatusPolicy.resolverMode(for: bypassing), "Paused: getting ready")
     }
 
-    func testEnabledProxyWithUnknownProviderCannotReportActive() {
-        let unknown = ProtectionStatusPolicy(state: state(providerState: .unknown))
+    func testUnknownProviderReadsUnknownAndInactive() {
+        let unknown = status(.providerUnknown)
 
-        XCTAssertNotEqual(unknown.statusMessage, "Active")
-        XCTAssertEqual(unknown.statusMessage, "Protection state unknown")
-        XCTAssertEqual(unknown.headline, "Protection Inactive")
-        XCTAssertFalse(unknown.isProtectionActive)
+        XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: unknown), "Protection state unknown")
+        XCTAssertEqual(ProtectionStatusPolicy.headline(for: unknown), "Protection Inactive")
+        XCTAssertEqual(ProtectionStatusPolicy.resolverMode(for: unknown), "Protection state unknown")
     }
 
-    func testForwardingReportsDegradedDespiteActiveInterception() {
-        let forwarding = ProtectionStatusPolicy(state: state(forwarding: true))
+    func testDegradedForwardingReadsLimitedProtection() {
+        let forwarding = status(.degradedForwarding, protectionActive: true, resolverMode: .forwarding)
 
-        XCTAssertTrue(forwarding.isProtectionActive)
-        XCTAssertNotEqual(forwarding.statusMessage, "Active")
-        XCTAssertEqual(forwarding.statusMessage, "Using this network's DNS, unencrypted")
-        XCTAssertEqual(forwarding.headline, "Limited Protection")
+        XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: forwarding), "Using this network's DNS, unencrypted")
+        XCTAssertEqual(ProtectionStatusPolicy.headline(for: forwarding), "Limited Protection")
+        XCTAssertEqual(ProtectionStatusPolicy.iconName(for: forwarding), "StatusOn")
+        XCTAssertEqual(ProtectionStatusPolicy.resolverMode(for: forwarding), "This network's DNS")
     }
 
-    func testHeadlineAndStatusMessageNeverContradictEachOther() {
-        let providerStates: [ProviderInterceptionDisplayState] = [
-            .intercepting, .bypass(reason: "agentUnavailable"), .bypass(reason: nil),
-            .unknown,
+    func testOnlyTheActiveStatusReadsActive() {
+        let active = status(.active, protectionActive: true, resolverMode: .encrypted)
+        XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: active), "Active")
+        XCTAssertEqual(ProtectionStatusPolicy.headline(for: active), "Protection Active")
+        XCTAssertEqual(ProtectionStatusPolicy.iconName(for: active), "StatusOn")
+        XCTAssertEqual(ProtectionStatusPolicy.resolverMode(for: active), "Encrypted")
+
+        let others: [(ProtectionStatus.Status, String)] = [
+            (.ready, "Ready"),
+            (.starting, "Starting..."),
+            (.dnsProxyInactive, "MacDNS isn't receiving lookups"),
+            (.captiveBypass, "Paused for Wi-Fi sign-in"),
+            (.providerBypass, "Paused: unknown reason"),
+            (.providerUnknown, "Protection state unknown"),
         ]
-        for isEnabled in [true, false] {
-            for servicesRunning in [true, false] {
-                for dnsProxyEnabled in [true, false] {
-                    for providerState in providerStates {
-                        for forwarding in [true, false] {
-                            for captive in [true, false] {
-                                let policy = ProtectionStatusPolicy(
-                                    state: state(
-                                        isEnabled: isEnabled,
-                                        servicesRunning: servicesRunning,
-                                        dnsProxyEnabled: dnsProxyEnabled,
-                                        providerState: providerState,
-                                        forwarding: forwarding,
-                                        captivePortalDetected: captive
-                                    )
-                                )
-                                if policy.statusMessage == "Active" {
-                                    XCTAssertEqual(
-                                        policy.headline,
-                                        "Protection Active",
-                                        "\"Active\" must never accompany an inactive headline"
-                                    )
-                                    XCTAssertTrue(policy.isProtectionActive)
-                                }
-                                if policy.headline == "Protection Active" {
-                                    XCTAssertEqual(policy.statusMessage, "Active")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        for (value, message) in others {
+            let inactive = status(value)
+            XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: inactive), message, "\(value)")
+            XCTAssertEqual(ProtectionStatusPolicy.headline(for: inactive), "Protection Inactive", "\(value)")
+            XCTAssertEqual(ProtectionStatusPolicy.iconName(for: inactive), "StatusOff", "\(value)")
         }
-    }
-
-    func testActiveRequiresEveryLayer() {
-        XCTAssertEqual(ProtectionStatusPolicy(state: state()).statusMessage, "Active")
-        XCTAssertEqual(
-            ProtectionStatusPolicy(state: state(isEnabled: false)).statusMessage,
-            "Ready"
-        )
-        XCTAssertEqual(
-            ProtectionStatusPolicy(state: state(servicesRunning: false)).statusMessage,
-            "Starting..."
-        )
-        XCTAssertEqual(
-            ProtectionStatusPolicy(state: state(dnsProxyEnabled: false)).statusMessage,
-            "MacDNS isn't receiving lookups"
-        )
-        XCTAssertEqual(
-            ProtectionStatusPolicy(state: state(captivePortalDetected: true))
-                .statusMessage,
-            "Paused for Wi-Fi sign-in"
-        )
     }
 
     func testPauseReasonsReadAsPlainWords() {
         XCTAssertEqual(
-            ProxyInterceptionReason.allCases.map { ProtectionStatusPolicy.pausedMessage(reason: $0.rawValue) },
+            ProtectionStatus.BypassReason.allCases.map { ProtectionStatusPolicy.pausedMessage($0) },
             [
                 "Paused: starting", "Paused: MacDNS service not running", "Paused: connecting to MacDNS",
                 "Paused: getting ready", "Paused: self-check failed", "Paused: no network DNS",
-                "Paused: stopping",
+                "Paused: stopping", "Paused: unknown reason",
             ])
-        XCTAssertEqual(ProtectionStatusPolicy.pausedMessage(reason: nil), "Paused: unknown reason")
-        XCTAssertEqual(ProtectionStatusPolicy.pausedMessage(reason: "fromANewerExtension"), "Paused: unknown reason")
+        XCTAssertEqual(ProtectionStatusPolicy.pausedMessage(nil), "Paused: unknown reason")
+    }
+
+    /// The core cannot answer: nothing may read as protected.
+    func testUndecidedStatusIsNeverActive() {
+        XCTAssertFalse(ProtectionStatus.undecided.protectionActive)
+        XCTAssertEqual(ProtectionStatusPolicy.statusMessage(for: .undecided), "Protection state unknown")
+        XCTAssertEqual(ProtectionStatusPolicy.iconName(for: .undecided), "StatusOff")
+        XCTAssertEqual(
+            ProtectionStatus.evaluate(
+                ProtectionStatusInput(
+                    isEnabled: true, dnsProxyEnabled: true, extensionActive: true, availability: .loaded,
+                    servicesRunning: true, captivePortalDetected: false,
+                    provider: .init(interceptionState: "intercepting", interceptionReason: nil, forwarding: false)),
+                dylib: CoreDylib(pathProvider: { .failure(.libraryNotFound(path: "", message: "no core")) })),
+            .undecided)
     }
 }

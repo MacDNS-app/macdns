@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: MachineFingerprintPolicy in Sources/MacDNSAgent/Services/MachineFingerprintPolicy.swift.",
+    "Rust: macdns-license fingerprint.rs.",
     "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
   ],
   "baseline_source": "swift",

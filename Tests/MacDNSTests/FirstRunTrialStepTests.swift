@@ -32,6 +32,9 @@ final class FirstRunTrialStepTests: XCTestCase {
         }
     }
 
+    /// The step's clock. Tests never read the current date.
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
     private func info(_ status: LicenseStatus, allowed: Bool, expiresAt: Date? = nil) -> LicenseInfo {
         LicenseInfo(
             status: status,
@@ -64,7 +67,8 @@ final class FirstRunTrialStepTests: XCTestCase {
             requestTrial: {
                 calls.record("trial")
                 return trial
-            }
+            },
+            now: { self.now }
         )
     }
 
@@ -128,7 +132,7 @@ final class FirstRunTrialStepTests: XCTestCase {
     /// Trial ended without calling Keygen.
     func testTrialPastItsExpiryBlocksEnableWithoutCallingHome() async {
         let calls = Calls()
-        let elapsed = info(.trial, allowed: false, expiresAt: Date().addingTimeInterval(-60))
+        let elapsed = info(.trial, allowed: false, expiresAt: now.addingTimeInterval(-60))
         let step = makeStep(calls: calls, license: elapsed)
 
         let outcome = await step.run()
@@ -140,7 +144,7 @@ final class FirstRunTrialStepTests: XCTestCase {
 
     func testTrialBlockedForAnotherReasonBeforeItsExpiryStillContinues() async {
         let calls = Calls()
-        let clockBehind = info(.trial, allowed: false, expiresAt: Date().addingTimeInterval(86_400))
+        let clockBehind = info(.trial, allowed: false, expiresAt: now.addingTimeInterval(86_400))
         let step = makeStep(calls: calls, license: clockBehind)
 
         let outcome = await step.run()

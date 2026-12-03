@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 //! The Settings ops of `dns_config_validate_json`: `ui_*` over
-//! [`crate::ui_validation`], and `policy_metadata` and
-//! `canonicalize_doh_providers` over [`crate::policy_metadata`]. Shapes and
+//! [`crate::ui_validation`], `policy_metadata` over
+//! [`crate::policy_metadata`] and [`crate::blocklist_catalog`], and
+//! `canonicalize_doh_providers`. Shapes and
 //! expected answers: `Tests/Fixtures/config-abi/README.md` and the
 //! `validate-<op>.json` fixtures. Error texts are user-visible.
 
+use crate::blocklist_catalog::Category;
+#[cfg(test)]
 use crate::domain_name::RESERVED_TLDS;
 use crate::op_meta;
 use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
@@ -18,6 +21,7 @@ pub(crate) const UI_VALIDATE_DOMAIN: OpSpec = doc_less("ui_validate_domain", val
 pub(crate) const UI_VALIDATE_IP: OpSpec = doc_less("ui_validate_ip", validate_ip);
 pub(crate) const UI_PUBLIC_TLD_WARNING: OpSpec =
     doc_less("ui_public_tld_warning", public_tld_warning);
+#[cfg(test)]
 pub(crate) const UI_RESERVED_TLDS: OpSpec = doc_less("ui_reserved_tlds", reserved_tlds);
 pub(crate) const POLICY_METADATA: OpSpec = doc_less("policy_metadata", policy_metadata);
 pub(crate) const CANONICALIZE_DOH_PROVIDERS: OpSpec =
@@ -65,6 +69,7 @@ fn public_tld_warning(request: &OpRequest<'_>) -> Result<Value, OpError> {
     Ok(json!({ "warning": ui_validation::public_tld_warning(domain) }))
 }
 
+#[cfg(test)]
 fn reserved_tlds(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &[])?;
     Ok(json!({ "tlds": RESERVED_TLDS }))
@@ -80,11 +85,48 @@ fn policy_metadata(request: &OpRequest<'_>) -> Result<Value, OpError> {
         "history_default_retention_days": policy::HISTORY_DEFAULT_RETENTION_DAYS,
         "history_default_popular_count": policy::HISTORY_DEFAULT_POPULAR_COUNT,
         "history_default_popular_days": policy::HISTORY_DEFAULT_POPULAR_DAYS,
+        "history_single_lookup_days": policy::HISTORY_SINGLE_LOOKUP_DAYS,
         "doh_provider_ids": policy::DOH_PROVIDER_IDS,
         "doh_default_provider_ids": policy::DOH_DEFAULT_PROVIDER_IDS,
         "doh_dispatch_mode_ids": policy::DOH_DISPATCH_MODE_IDS,
         "doh_default_dispatch_mode": policy::DOH_DEFAULT_DISPATCH_MODE,
+        "blocklist_categories": blocklist_categories(),
+        "blocklist_levels": blocklist_levels(),
+        "local_record_types": policy::LOCAL_RECORD_TYPES,
     }))
+}
+
+/// One row per category, in App order. The levels a category offers are its
+/// rows of [`blocklist_levels`], plus `disabled`, which every category offers.
+fn blocklist_categories() -> Vec<Value> {
+    Category::ALL
+        .into_iter()
+        .map(|category| {
+            json!({
+                "identifier": category.identifier(),
+                "name": category.name(),
+                "default_level": category.default_level().code(),
+            })
+        })
+        .collect()
+}
+
+/// One flat row per offered level, so `data` stays at depth 3: category
+/// order, then lightest level first.
+fn blocklist_levels() -> Vec<Value> {
+    Category::ALL
+        .into_iter()
+        .flat_map(|category| {
+            category.levels().iter().map(move |entry| {
+                json!({
+                    "category": category.identifier(),
+                    "level": entry.level.code(),
+                    "list_id": entry.list_id,
+                    "entry_name": category.entry_name(entry.level),
+                })
+            })
+        })
+        .collect()
 }
 
 fn canonicalize_doh_providers(request: &OpRequest<'_>) -> Result<Value, OpError> {

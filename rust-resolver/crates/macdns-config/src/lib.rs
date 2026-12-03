@@ -11,20 +11,27 @@ pub mod abi;
 pub mod address;
 pub mod base64;
 pub mod blocklist;
+pub mod blocklist_catalog;
 pub mod domain_name;
 pub mod file_lock;
 pub mod json_codec;
+pub mod local_records;
 pub mod normalization;
 mod op_meta;
 pub mod ops;
+mod ops_app;
 mod ops_domain;
 mod ops_policy;
 mod ops_ui;
 pub mod policy_metadata;
 pub mod policy_semantic;
 pub mod policy_structural;
+pub mod save_decision;
 pub mod state_file;
-pub mod store_normalization;
+#[cfg(test)]
+mod store_fixture_tests;
+#[cfg(test)]
+mod store_normalization;
 mod store_read;
 pub use store_read::{build_full_config_read_wire_json, foundation_project};
 pub mod store_recovery;

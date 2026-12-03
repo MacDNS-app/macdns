@@ -64,7 +64,7 @@ extension NSColor {
     }
 }
 
-extension SettingsStatusTone {
+extension ProtectionStatus.Tone {
     /// Dot and text color for the status line.
     var indicatorColor: Color {
         switch self {

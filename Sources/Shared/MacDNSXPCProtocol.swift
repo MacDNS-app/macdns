@@ -19,6 +19,11 @@ public protocol MacDNSXPCProtocol {
     /// says why `state.json` could not be served.
     func readFullConfig(withReply reply: @escaping (Data?) -> Void)
     func saveFullConfig(config: [String: Any], withReply reply: @escaping (Data?) -> Void)
+    /// `saveFullConfig(config:)` with the configuration as the JSON bytes the
+    /// App wrote. The Agent hands them to the configuration core untouched, so
+    /// its admission sees every value as sent (`30.0` stays a float). Replies
+    /// with the same encoded `FullConfigSaveResponse`.
+    func saveFullConfigData(_ configJSON: Data, withReply reply: @escaping (Data?) -> Void)
 
     func getCaptivePortalStatus(withReply reply: @escaping (String) -> Void)
     /// Grants a full captive-portal bypass for the currently attached network.

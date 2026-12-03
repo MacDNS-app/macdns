@@ -38,7 +38,7 @@ final class LicenseCoreUnavailableTests: XCTestCase {
     }
 
     func testLicenseOpFailsClosedWhenCoreUnavailable() {
-        let result = LicenseOp.run(["op": "hardware_read_macos"], dylib: unavailable)
+        let result = LicenseOp.run(["op": "enable_gate"], dylib: unavailable)
         if case .success = result {
             XCTFail("LicenseOp.run must fail when core dylib is unavailable")
         }

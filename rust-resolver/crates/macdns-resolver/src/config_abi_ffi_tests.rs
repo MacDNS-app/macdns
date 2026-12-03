@@ -292,7 +292,6 @@ fn settings_op_fixtures_match_the_export() {
         "ui_validate_domain",
         "ui_validate_ip",
         "ui_public_tld_warning",
-        "ui_reserved_tlds",
         "policy_metadata",
         "canonicalize_doh_providers",
     ] {
@@ -323,8 +322,6 @@ fn policy_op_fixtures_cross_the_export_intact() {
         "/../../../Tests/Fixtures/config-abi"
     );
     for op in [
-        "policy_validate_semantic",
-        "policy_build_runtime_snapshot",
         "ui_validate_cname_exclusivity",
         "ui_validate_override_value",
     ] {

@@ -1,0 +1,123 @@
+{
+  "comment": [
+    "Swift caller: FullConfigSaveCoordinator.changedKeys(of:since:). doc1 is the edit, doc2 the refused write.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "full_config_changed_keys",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "one key the user changed",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"dnssecEnabled\":true,\"logQueriesEnabled\":true}"
+      },
+      "doc2": {
+        "text": "{\"dnssecEnabled\":true,\"logQueriesEnabled\":false}"
+      },
+      "baseline": {
+        "keys": [
+          "logQueriesEnabled"
+        ]
+      }
+    },
+    {
+      "name": "nothing changed",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true}"
+      },
+      "doc2": {
+        "text": "{\"isEnabled\":true}"
+      },
+      "baseline": {
+        "keys": []
+      }
+    },
+    {
+      "name": "a key the refused write did not hold",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true,\"prefetchEnabled\":false}"
+      },
+      "doc2": {
+        "text": "{\"isEnabled\":true}"
+      },
+      "baseline": {
+        "keys": [
+          "prefetchEnabled"
+        ]
+      }
+    },
+    {
+      "name": "a key only the refused write held is not an edit",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"isEnabled\":true}"
+      },
+      "doc2": {
+        "text": "{\"isEnabled\":true,\"prefetchEnabled\":false}"
+      },
+      "baseline": {
+        "keys": []
+      }
+    },
+    {
+      "name": "revision and timestamp never count",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"configRevision\":2,\"timestamp\":3,\"isEnabled\":true}"
+      },
+      "doc2": {
+        "text": "{\"configRevision\":1,\"timestamp\":1,\"isEnabled\":true}"
+      },
+      "baseline": {
+        "keys": []
+      }
+    },
+    {
+      "name": "exact decimals compare by value",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"x\":7.1}"
+      },
+      "doc2": {
+        "text": "{\"x\":7.10000000000000000}"
+      },
+      "baseline": {
+        "keys": []
+      }
+    },
+    {
+      "name": "keys in byte order",
+      "meta": {
+        "op": "full_config_changed_keys"
+      },
+      "doc1": {
+        "text": "{\"b\":1,\"a\":1,\"Z\":1}"
+      },
+      "doc2": {
+        "text": "{\"b\":2,\"a\":2,\"Z\":2}"
+      },
+      "baseline": {
+        "keys": [
+          "Z",
+          "a",
+          "b"
+        ]
+      }
+    }
+  ]
+}

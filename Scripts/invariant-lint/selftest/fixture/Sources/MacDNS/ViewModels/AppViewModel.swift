@@ -3,37 +3,15 @@ import Foundation
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var statusMessage = ""
-    var protectionDisplayState = ProtectionDisplayState(providerState: .unknown)
-    private let healthQueue = DispatchQueue(label: "app.macdns.app.health")
-
-    // A Darwin notification is an unauthenticated hint: the callback may only
-    // hand work off, never change displayed state.
-    func observeBypassHints() {
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Unmanaged.passUnretained(self).toOpaque(),
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                let model = Unmanaged<AppViewModel>.fromOpaque(observer).takeUnretainedValue()
-                model.enqueueHealthEvaluation()
-            },
-            "app.macdns.bypass-disable" as CFString,
-            nil,
-            .deliverImmediately)
-    }
-
-    func enqueueHealthEvaluation() {
-        healthQueue.async { [weak self] in
-            self?.refreshRuntimeState()
-        }
-    }
+    var protectionStatus = ProtectionStatus.evaluate(ProtectionStatusInput(provider: .unreadable))
+    let healthQueue = DispatchQueue(label: "app.macdns.app.health")
 
     func refreshRuntimeState() {
         updateStatusMessage()
     }
 
     func updateStatusMessage() {
-        statusMessage = protectionDisplayState.statusPolicy.statusMessage
+        statusMessage = ProtectionStatusPolicy.statusMessage(for: protectionStatus)
     }
 
     // ALLOWLIST SUBJECT for J07: a 24h notification cooldown timestamp. It is a

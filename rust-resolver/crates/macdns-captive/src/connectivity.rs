@@ -172,26 +172,6 @@ impl CaptiveConnectivityOutcome {
             Self::Healthy | Self::Captive => None,
         }
     }
-
-    pub fn from_wire_parts(
-        outcome: &str,
-        portal_cleared: Option<bool>,
-    ) -> Result<Self, &'static str> {
-        match (outcome, portal_cleared) {
-            ("healthy", None) => Ok(Self::Healthy),
-            ("captive", None) => Ok(Self::Captive),
-            ("compatibility_required", Some(portal_cleared)) => {
-                Ok(Self::CompatibilityRequired { portal_cleared })
-            }
-            ("healthy" | "captive", Some(_)) => {
-                Err("portal_cleared must be null unless outcome is compatibility_required")
-            }
-            ("compatibility_required", None) => {
-                Err("portal_cleared must be a boolean when outcome is compatibility_required")
-            }
-            _ => Err("outcome must be healthy, captive, or compatibility_required"),
-        }
-    }
 }
 
 impl fmt::Display for CaptiveConnectivityOutcome {
@@ -337,6 +317,7 @@ impl CaptiveConnectivityConfirmationTracker {
         })
     }
 
+    #[cfg(test)]
     pub fn from_state(
         confirmations_required: usize,
         confirmed_outcome: Option<CaptiveConnectivityOutcome>,

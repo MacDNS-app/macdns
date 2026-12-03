@@ -24,8 +24,8 @@ final class RuntimeStateRefreshRetryPolicyTests: XCTestCase {
         XCTAssertEqual(refreshes, 6)
         XCTAssertEqual(elapsed, 47_000_000_000)
         XCTAssertEqual(
-            RuntimeStatePresentationPolicy.presentation(for: state).providerState,
-            .intercepting
+            RuntimeStatePresentationPolicy.presentation(for: state).provider.interceptionState,
+            "intercepting"
         )
     }
 

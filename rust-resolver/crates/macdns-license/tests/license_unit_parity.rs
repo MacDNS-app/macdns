@@ -36,6 +36,7 @@ use macdns_license::verifier::{
 use ring::digest;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::json;
 use std::collections::{HashSet, VecDeque};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
@@ -584,6 +585,44 @@ fn fail_closed_service_admission_rules() {
     let mut expired_paid = paid_state();
     expired_paid.expires_at = Some(BASE_NOW - 1.0);
     assert!(!fail_closed::allows_service(&expired_paid, BASE_NOW));
+}
+
+/// The App never showed `trialHoursRemaining`, so the wire no longer carries
+/// it. The hours still reach the user through `statusDescription`.
+#[test]
+fn trial_info_wire_carries_hours_only_in_the_status_description() {
+    let mut trial = trial_state();
+    trial.expires_at = Some(BASE_NOW + 5.0 * 3600.0);
+    let info = LicenseInfo::from_state(&trial, true, None, BASE_NOW);
+    let wire = serde_json::to_value(&info).unwrap();
+
+    assert_eq!(wire["statusDescription"], json!("Trial: 5 hours left"));
+    assert_eq!(wire["trialDaysRemaining"], json!(0));
+    assert!(
+        wire.get("trialHoursRemaining").is_none(),
+        "unexpected trialHoursRemaining in {wire}"
+    );
+}
+
+/// `LicenseInfo` is never persisted (`license.json` holds `LicenseState`), but
+/// a payload a previous build encoded still decodes: the extra key is ignored.
+#[test]
+fn info_encoded_by_the_previous_build_with_trial_hours_still_decodes() {
+    let previous = json!({
+        "status": "trial",
+        "statusDescription": "Trial: 5 hours left",
+        "expiresAt": 0.0,
+        "trialDaysRemaining": 0,
+        "trialHoursRemaining": 5,
+        "isServiceAllowed": true
+    });
+
+    let info: LicenseInfo = serde_json::from_value(previous).unwrap();
+
+    assert_eq!(info.status, LicenseStatus::Trial);
+    assert_eq!(info.status_description, "Trial: 5 hours left");
+    assert_eq!(info.trial_days_remaining, Some(0));
+    assert!(info.is_service_allowed);
 }
 
 #[test]

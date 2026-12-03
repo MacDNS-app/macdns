@@ -13,10 +13,16 @@ pub mod blocklist_ops;
 pub mod captive_orch;
 pub mod config_tx;
 pub mod engine;
+pub mod eval;
+pub mod history_view;
 pub mod license_orch;
 pub mod lifecycle;
+pub mod network_monitor;
 pub mod network_ready;
+pub mod network_state;
 pub mod policies;
+pub mod protection_status;
+pub mod proxy_control;
 pub mod runtime_state;
 #[cfg(test)]
 mod test_support;

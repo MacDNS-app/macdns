@@ -178,6 +178,7 @@ impl AgentEngine {
     }
 
     /// Returns whether a license admission is attached.
+    #[cfg(test)]
     pub fn has_license_admission(&self) -> bool {
         self.license
             .read()
@@ -394,8 +395,8 @@ mod tests {
     use crate::traits::{
         AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
         BlocklistResolverBackend, DarwinNotificationKind, ProxyControlStateReport,
-        ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot,
-        SessionBlocklistApplyResult, SessionBlocklistUpdateResult, SystemAgentClock,
+        ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
+        SessionBlocklistUpdateResult, SystemAgentClock,
     };
     use macdns_license::client::{
         BoxFuture, KeygenHttpRequest, KeygenHttpResponse, KeygenHttpTransport,
@@ -515,9 +516,6 @@ mod tests {
         }
         fn flush_cache(&self) -> bool {
             true
-        }
-        fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-            None
         }
         fn start_maintenance_timer(&self) {}
         fn stop_maintenance_timer(&self) {}
@@ -720,7 +718,6 @@ mod tests {
             status_description: "Checking license...".to_owned(),
             expires_at: None,
             trial_days_remaining: None,
-            trial_hours_remaining: None,
             license_key: None,
             is_service_allowed: false,
             block_reason: None,

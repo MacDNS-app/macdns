@@ -1,0 +1,155 @@
+{
+  "comment": [
+    "Swift caller: PersistedStateLoadPolicy.decision(for:canUseStateFileFallback:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "persisted_state_load_decision",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "timeout, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "timeout",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "timeout"
+      }
+    },
+    {
+      "name": "timeout, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "timeout",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "timeout"
+      }
+    },
+    {
+      "name": "agent_not_responding, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_not_responding",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "use_state_file_fallback",
+        "unavailable_reason": "agent_not_responding"
+      }
+    },
+    {
+      "name": "agent_not_responding, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_not_responding",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "agent_not_responding"
+      }
+    },
+    {
+      "name": "connection_interrupted, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "connection_interrupted",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "use_state_file_fallback",
+        "unavailable_reason": "connection_interrupted"
+      }
+    },
+    {
+      "name": "connection_interrupted, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "connection_interrupted",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "connection_interrupted"
+      }
+    },
+    {
+      "name": "decoding_failed, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "decoding_failed",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "invalid_configuration",
+        "unavailable_reason": null
+      }
+    },
+    {
+      "name": "decoding_failed, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "decoding_failed",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "invalid_configuration",
+        "unavailable_reason": null
+      }
+    },
+    {
+      "name": "agent_error, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_error",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "invalid_configuration",
+        "unavailable_reason": null
+      }
+    },
+    {
+      "name": "agent_error, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_error",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "invalid_configuration",
+        "unavailable_reason": null
+      }
+    },
+    {
+      "name": "agent_state_unreadable, fallback allowed",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_state_unreadable",
+        "can_use_state_file_fallback": true
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "state_read_failure"
+      },
+      "note": "The Agent answered, so the state file fallback never applies."
+    },
+    {
+      "name": "agent_state_unreadable, fallback refused",
+      "meta": {
+        "op": "persisted_state_load_decision",
+        "error": "agent_state_unreadable",
+        "can_use_state_file_fallback": false
+      },
+      "baseline": {
+        "decision": "retry",
+        "unavailable_reason": "state_read_failure"
+      }
+    }
+  ]
+}

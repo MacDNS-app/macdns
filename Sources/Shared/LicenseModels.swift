@@ -21,7 +21,6 @@ public struct LicenseInfo: Codable, Sendable {
     public let statusDescription: String
     public let expiresAt: Date?
     public let trialDaysRemaining: Int?
-    public let trialHoursRemaining: Int?
     public let licenseKey: String?
     public let isServiceAllowed: Bool
     /// Why service is blocked when the status alone does not explain it, such
@@ -34,7 +33,6 @@ public struct LicenseInfo: Codable, Sendable {
         statusDescription: "Checking license...",
         expiresAt: nil,
         trialDaysRemaining: nil,
-        trialHoursRemaining: nil,
         licenseKey: nil,
         isServiceAllowed: false,
         blockReason: nil
@@ -45,7 +43,6 @@ public struct LicenseInfo: Codable, Sendable {
         statusDescription: String,
         expiresAt: Date? = nil,
         trialDaysRemaining: Int? = nil,
-        trialHoursRemaining: Int? = nil,
         licenseKey: String? = nil,
         isServiceAllowed: Bool,
         blockReason: String? = nil
@@ -54,7 +51,6 @@ public struct LicenseInfo: Codable, Sendable {
         self.statusDescription = statusDescription
         self.expiresAt = expiresAt
         self.trialDaysRemaining = trialDaysRemaining
-        self.trialHoursRemaining = trialHoursRemaining
         self.licenseKey = licenseKey
         self.isServiceAllowed = isServiceAllowed
         self.blockReason = blockReason

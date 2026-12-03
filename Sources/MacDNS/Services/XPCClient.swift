@@ -4,7 +4,7 @@
 import Foundation
 import Shared
 
-public enum XPCError: Error, LocalizedError {
+enum XPCError: Error, LocalizedError {
     /// The connection failed or the remote proxy is unavailable.
     case agentNotResponding
 
@@ -20,7 +20,7 @@ public enum XPCError: Error, LocalizedError {
     /// The agent answered that it could not read `state.json`.
     case agentStateUnreadable
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
         case .agentNotResponding:
             return "Agent is not responding"
@@ -97,13 +97,26 @@ class XPCClient {
     private var connection: NSXPCConnection?
     private let connectionQueue = DispatchQueue(label: "app.macdns.xpc.connection")
     private let makeConnection: () -> NSXPCConnection
+    /// SHA-256 of the Agent inside this App's bundle, or nil when unreadable.
+    private let bundledAgentHash: () -> String?
+    /// `bundledAgentHash`, read once. Guarded by `connectionQueue`.
+    private var bundledAgentHashCache: String??
+    /// The connection whose Agent last answered its hash, and whether that
+    /// was the bundled Agent's. Only that Agent is known to export
+    /// `saveFullConfigData`. Guarded by `connectionQueue`.
+    private weak var hashAnsweredConnection: NSXPCConnection?
+    private var hashAnsweredIsBundled = false
 
     init(
         makeConnection: @escaping () -> NSXPCConnection = {
             NSXPCConnection(machServiceName: "app.macdns.agent", options: [])
+        },
+        bundledAgentHash: @escaping () -> String? = {
+            BinaryHasher.sha256(ofFileAt: Bundle.main.bundlePath + "/Contents/MacOS/MacDNSAgent")
         }
     ) {
         self.makeConnection = makeConnection
+        self.bundledAgentHash = bundledAgentHash
     }
 
     /// Invalidation fires on every failed attempt, so the reason is logged once
@@ -335,6 +348,35 @@ class XPCClient {
     func saveFullConfigAsync(
         config: [String: Any]
     ) async -> Result<FullConfigSaveResponse, XPCError> {
+        if !agentBuildIsKnown {
+            _ = await getAgentBinaryHash()
+        }
+        switch fullConfigSaveMethod {
+        case .data:
+            return await saveFullConfigData(config)
+        case .dictionary:
+            return await saveFullConfigDictionary(config)
+        }
+    }
+
+    /// The Agent's core admits the bytes, as it does for every client.
+    private func saveFullConfigData(
+        _ config: [String: Any]
+    ) async -> Result<FullConfigSaveResponse, XPCError> {
+        guard JSONSerialization.isValidJSONObject(config),
+            let configJSON = try? JSONSerialization.data(withJSONObject: config)
+        else {
+            logger.error("Refusing to send a non-JSON configuration payload to the agent")
+            return .success(FullConfigSaveResponse(status: .rejected, rejectionReason: .invalidConfiguration))
+        }
+        return await sendFullConfig { proxy, reply in
+            proxy.saveFullConfigData(configJSON, withReply: reply)
+        }
+    }
+
+    private func saveFullConfigDictionary(
+        _ config: [String: Any]
+    ) async -> Result<FullConfigSaveResponse, XPCError> {
         guard FullConfigPayloadPolicy.isValidPayload(config) else {
             logger.error("Refusing to send a non-JSON configuration payload to the agent")
             return .success(
@@ -344,7 +386,15 @@ class XPCClient {
                 )
             )
         }
-        return await withResultTimeout(seconds: fullConfigSaveTimeout) { [self] in
+        return await sendFullConfig { proxy, reply in
+            proxy.saveFullConfig(config: config, withReply: reply)
+        }
+    }
+
+    private func sendFullConfig(
+        _ send: @escaping (MacDNSXPCProtocol, @escaping (Data?) -> Void) -> Void
+    ) async -> Result<FullConfigSaveResponse, XPCError> {
+        await withResultTimeout(seconds: fullConfigSaveTimeout) { [self] in
             await withCheckedContinuation { continuation in
                 let safe = SafeContinuation(continuation)
 
@@ -357,7 +407,7 @@ class XPCClient {
                     return
                 }
 
-                proxy.saveFullConfig(config: config) { data in
+                send(proxy) { data in
                     guard let response = FullConfigSaveResponse.decoded(from: data)
                     else {
                         self.logger.warning("Agent returned an undecodable save response")
@@ -523,8 +573,15 @@ class XPCClient {
             // An interrupted connection stays valid and reaches the relaunched
             // Agent on its next message, so it is kept. A used connection that
             // is dropped without `invalidate()` is never released.
-            newConnection.interruptionHandler = { [weak self] in
-                self?.logger.warning("XPC connection interrupted")
+            newConnection.interruptionHandler = { [weak self, weak newConnection] in
+                guard let self else { return }
+                self.logger.warning("XPC connection interrupted")
+                // The relaunched Agent proves its build again.
+                self.connectionQueue.async {
+                    if self.hashAnsweredConnection === newConnection {
+                        self.hashAnsweredConnection = nil
+                    }
+                }
             }
 
             // Handlers run on an XPC thread. Hopping to connectionQueue
@@ -562,6 +619,7 @@ class XPCClient {
             // Cleared first, so this deliberate teardown is not reported as an
             // unusable Agent channel.
             self.connection = nil
+            self.hashAnsweredConnection = nil
             connection.invalidate()
         }
     }
@@ -580,9 +638,11 @@ class XPCClient {
     // MARK: - Binary Hash Management
 
     /// SHA256 of the running agent's executable, or nil when the agent does not
-    /// answer in time.
+    /// answer in time. Every answer also records whether this Agent is the
+    /// bundled build (`fullConfigSaveMethod`).
     func getAgentBinaryHash() async -> String? {
-        await withTimeout {
+        let connection = getConnection()
+        let hash: String? = await withTimeout {
             await withCheckedContinuation { continuation in
                 let safe = SafeContinuation(continuation)
 
@@ -594,6 +654,50 @@ class XPCClient {
                     safe.resume(returning: hash)
                 }
             }
+        }
+        recordAgentBinaryHash(hash, on: connection)
+        return hash
+    }
+
+    enum FullConfigSaveMethod: Equatable {
+        /// `saveFullConfigData`: the bytes reach the Agent's core untouched.
+        case data
+        /// `saveFullConfig(config:)`, which every Agent exports.
+        case dictionary
+    }
+
+    /// `.data` only while the current connection's Agent answered the
+    /// bundled Agent's hash. NSXPC gives no reliable error for a method an
+    /// older Agent does not export, so it is never probed.
+    var fullConfigSaveMethod: FullConfigSaveMethod {
+        connectionQueue.sync {
+            guard let connection, connection === hashAnsweredConnection, hashAnsweredIsBundled else {
+                return .dictionary
+            }
+            return .data
+        }
+    }
+
+    /// Whether the current connection's Agent answered its hash.
+    private var agentBuildIsKnown: Bool {
+        connectionQueue.sync { connection != nil && connection === hashAnsweredConnection }
+    }
+
+    /// Records whether `hash`, answered on `connection`, is the bundled
+    /// Agent's. No answer leaves the build unknown. An answer from a
+    /// connection already replaced is ignored.
+    func recordAgentBinaryHash(_ hash: String?, on connection: NSXPCConnection) {
+        connectionQueue.sync {
+            guard self.connection === connection else { return }
+            guard let hash else {
+                hashAnsweredConnection = nil
+                return
+            }
+            if bundledAgentHashCache == nil {
+                bundledAgentHashCache = .some(bundledAgentHash())
+            }
+            hashAnsweredConnection = connection
+            hashAnsweredIsBundled = bundledAgentHashCache.flatMap { $0 } == hash
         }
     }
 

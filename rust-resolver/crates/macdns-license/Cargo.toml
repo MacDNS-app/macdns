@@ -17,10 +17,16 @@ log = "0.4"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 rand = "0.10"
 
+# Observation seams for tests. No production build enables it: the
+# dev-dependencies turn it on for this crate's tests and macdns-agent's.
+[features]
+test-hooks = []
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
+macdns-license = { path = ".", features = ["test-hooks"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }

@@ -201,7 +201,7 @@
       }
     },
     {
-      "name": "changed_categories no changes while enabled skips refresh",
+      "name": "changed_categories no changes while enabled",
       "meta": {
         "op": "blocklist_changed_categories",
         "old_enabled": true,
@@ -222,12 +222,11 @@
         }
       },
       "baseline": {
-        "changed_categories": [],
-        "needs_refresh_when_running": false
+        "changed_categories": []
       }
     },
     {
-      "name": "changed_categories first enable triggers refresh even with identical levels",
+      "name": "changed_categories identical levels across an enable report no change",
       "meta": {
         "op": "blocklist_changed_categories",
         "old_enabled": false,
@@ -240,12 +239,11 @@
         }
       },
       "baseline": {
-        "changed_categories": [],
-        "needs_refresh_when_running": true
+        "changed_categories": []
       }
     },
     {
-      "name": "changed_categories disable transition never refreshes even when levels differ",
+      "name": "changed_categories reports a level change across a disable",
       "meta": {
         "op": "blocklist_changed_categories",
         "old_enabled": true,
@@ -258,12 +256,11 @@
         }
       },
       "baseline": {
-        "changed_categories": ["ads_tracking"],
-        "needs_refresh_when_running": false
+        "changed_categories": ["ads_tracking"]
       }
     },
     {
-      "name": "changed_categories disabled to disabled never refreshes",
+      "name": "changed_categories reports a level change while disabled",
       "meta": {
         "op": "blocklist_changed_categories",
         "old_enabled": false,
@@ -274,8 +271,7 @@
         }
       },
       "baseline": {
-        "changed_categories": ["social"],
-        "needs_refresh_when_running": false
+        "changed_categories": ["social"]
       }
     },
     {
@@ -292,8 +288,7 @@
         }
       },
       "baseline": {
-        "changed_categories": ["ads_tracking"],
-        "needs_refresh_when_running": true
+        "changed_categories": ["ads_tracking"]
       }
     },
     {
@@ -320,8 +315,7 @@
           "gambling",
           "social",
           "misc"
-        ],
-        "needs_refresh_when_running": true
+        ]
       }
     },
     {
@@ -339,8 +333,7 @@
         }
       },
       "baseline": {
-        "changed_categories": ["gambling"],
-        "needs_refresh_when_running": true
+        "changed_categories": ["gambling"]
       }
     },
     {
@@ -355,8 +348,7 @@
         "new_levels": {}
       },
       "baseline": {
-        "changed_categories": [],
-        "needs_refresh_when_running": false
+        "changed_categories": []
       }
     },
     {

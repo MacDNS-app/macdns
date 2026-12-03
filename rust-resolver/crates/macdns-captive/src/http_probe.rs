@@ -154,10 +154,6 @@ impl ReqwestHttpProbeClient {
         })
     }
 
-    pub fn set_honor_debug_file(&mut self, honor: bool) {
-        self.honor_debug_file = honor;
-    }
-
     pub fn with_debug_file(mut self, honor: bool) -> Self {
         self.honor_debug_file = honor;
         self

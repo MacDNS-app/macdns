@@ -17,9 +17,10 @@ final class XPCClientConnectionTests: XCTestCase {
         let listener = NSXPCListener.anonymous()
         listener.resume()
         self.listener = listener
-        client = XPCClient(makeConnection: {
-            NSXPCConnection(listenerEndpoint: listener.endpoint)
-        })
+        client = XPCClient(
+            makeConnection: { NSXPCConnection(listenerEndpoint: listener.endpoint) },
+            bundledAgentHash: { "bundled" }
+        )
     }
 
     override func tearDown() {
@@ -73,6 +74,58 @@ final class XPCClientConnectionTests: XCTestCase {
         try XCTUnwrap(first.invalidationHandler)()
 
         XCTAssertFalse(client.getConnection() === first)
+    }
+
+    // MARK: - Full-config save method
+
+    /// An older Agent may not export `saveFullConfigData`, and NSXPC gives no
+    /// reliable error for it, so the App uses it only once the running Agent's
+    /// hash proved it is the bundled build.
+    func testFullConfigIsSentAsDataOnlyToAnAgentProvenToBeTheBundledBuild() {
+        let connection = client.getConnection()
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary, "unknown Agent")
+
+        client.recordAgentBinaryHash("bundled", on: connection)
+        XCTAssertEqual(client.fullConfigSaveMethod, .data)
+    }
+
+    func testAMismatchedOrMissingHashKeepsTheDictionaryMethod() {
+        let connection = client.getConnection()
+
+        client.recordAgentBinaryHash("older", on: connection)
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary)
+
+        client.recordAgentBinaryHash("bundled", on: connection)
+        client.recordAgentBinaryHash(nil, on: connection)
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary)
+    }
+
+    /// An unreadable bundled Agent proves nothing.
+    func testAnUnreadableBundledAgentNeverProvesAMatch() {
+        let unreadable = XPCClient(
+            makeConnection: { NSXPCConnection(listenerEndpoint: self.listener.endpoint) },
+            bundledAgentHash: { nil }
+        )
+        defer { unreadable.resetConnection() }
+
+        unreadable.recordAgentBinaryHash("running", on: unreadable.getConnection())
+        XCTAssertEqual(unreadable.fullConfigSaveMethod, .dictionary)
+    }
+
+    /// A relaunched or replaced Agent must prove itself again.
+    func testTheProofEndsWithTheConnectionItWasMadeOn() throws {
+        let first = client.getConnection()
+        client.recordAgentBinaryHash("bundled", on: first)
+
+        try XCTUnwrap(first.interruptionHandler)()
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary, "interrupted: the Agent may have changed")
+
+        client.recordAgentBinaryHash("bundled", on: client.getConnection())
+        client.resetConnection()
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary, "reset: a new Agent")
+
+        client.recordAgentBinaryHash("bundled", on: first)
+        XCTAssertEqual(client.fullConfigSaveMethod, .dictionary, "a late answer from a replaced connection")
     }
 
     /// The invalidation of a connection that was reset arrives later, on an

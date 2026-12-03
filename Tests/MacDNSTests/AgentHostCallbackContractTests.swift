@@ -34,12 +34,12 @@ final class AgentHostCallbackContractTests: XCTestCase {
         "captive_portal_resolved": DarwinNotifications.captivePortalResolved,
         "license_status_changed": DarwinNotifications.licenseStatusChanged,
         "update_available": DarwinNotifications.updateAvailable,
+        "proxy_control_outage_changed": DarwinNotifications.proxyControlOutageChanged,
     ]
 
     private let monitor = StubAgentNetworkAndWakeMonitor()
     private let proxyControl = StubAgentProxyControlClient()
     private let notifier = RecordingAgentReadinessNotifier()
-    private let platform = PlatformBox()
 
     override func setUpWithError() throws {
         guard case .success = CoreDylib.shared.ensureLoaded() else {
@@ -49,7 +49,7 @@ final class AgentHostCallbackContractTests: XCTestCase {
 
     func testEveryRequestIsAnsweredWithTheFixtureReplyShape() throws {
         let fixture = try Self.loadFixture()
-        XCTAssertEqual(Set(fixture.cases.map(\.op)).count, 14, "the contract has 14 host ops")
+        XCTAssertEqual(Set(fixture.cases.map(\.op)).count, 10, "the contract has 10 host ops")
         let agent = try makeAgent(stateRoot: makeHermeticTempDir())
         let failingAgent = try makeAgentThatCannotCreateItsDirectories()
 
@@ -64,6 +64,13 @@ final class AgentHostCallbackContractTests: XCTestCase {
 
             if let callsBefore {
                 XCTAssertEqual(platformCalls(for: testCase.op), callsBefore + 1, "\(label): the platform was not called")
+            }
+            if testCase.op == "copy_network_values" {
+                XCTAssertEqual(
+                    monitor.lastCopiedKeys,
+                    testCase.request["keys"] as? [String],
+                    "\(label): the store was not asked for the requested keys"
+                )
             }
 
             let reply = try XCTUnwrap(
@@ -107,41 +114,60 @@ final class AgentHostCallbackContractTests: XCTestCase {
         XCTAssertEqual(notifier.postedNames, [])
     }
 
+    /// configd values JSON cannot carry are left out of the copy instead of
+    /// failing the whole reply. Rust reads none of them.
+    func testCopyNetworkValuesLeavesOutWhatJSONCannotCarry() throws {
+        let agent = try makeAgent(stateRoot: makeHermeticTempDir())
+        let key = "State:/Network/Global/IPv4"
+        monitor.setNetworkValues([
+            key: [
+                "PrimaryInterface": "en0",
+                "LeaseStartTime": Date(timeIntervalSinceReferenceDate: 0),
+                "Nested": ["Addresses": ["10.0.0.2"], "Expires": Date(timeIntervalSinceReferenceDate: 0)],
+            ]
+        ])
+
+        let reply = agent.handleHostRequest(try Self.request(["op": "copy_network_values", "keys": [key]]))
+
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        assertSameJSON(
+            object,
+            ["values": [key: ["PrimaryInterface": "en0", "Nested": ["Addresses": ["10.0.0.2"]]]]],
+            path: "copy_network_values"
+        )
+    }
+
+    /// A request without its keys reads nothing and answers an empty store,
+    /// which Rust reads as disconnected.
+    func testCopyNetworkValuesWithoutKeysAnswersAnEmptyStore() throws {
+        let agent = try makeAgent(stateRoot: makeHermeticTempDir())
+        monitor.setNetworkValues(["State:/Network/Global/IPv4": ["PrimaryInterface": "en0"]])
+
+        for request: [String: Any] in [
+            ["op": "copy_network_values"],
+            ["op": "copy_network_values", "keys": "State:/Network/Global/IPv4"],
+            ["op": "copy_network_values", "keys": [1]],
+        ] {
+            let reply = agent.handleHostRequest(try Self.request(request))
+            XCTAssertEqual(
+                try JSONSerialization.jsonObject(with: reply) as? NSDictionary,
+                ["values": [:]] as NSDictionary,
+                "\(request)"
+            )
+        }
+        XCTAssertNil(monitor.lastCopiedKeys)
+    }
+
     // MARK: - Stubs
 
     /// Sets the macOS stubs so the request of `testCase` has its fixture reply.
     private func configureStubs(toAnswer testCase: Fixture.Case) {
         let reply = testCase.reply
         switch testCase.op {
-        case "is_network_connected":
-            monitor.setConnected(reply["connected"] as? Bool ?? false)
-        case "current_network_identity":
-            monitor.setNetworkIdentity(reply["identity"] as? String)
-        case "dhcp_dns_servers":
-            monitor.setDHCPDNSServers(reply["servers"] as? [String] ?? [])
-        case "current_ephemeral_routes":
-            let routes = reply["routes"] as? [[String: Any]] ?? []
-            platform.set(
-                routes: EphemeralSearchDomainRoutes(
-                    searchDomains: routes.compactMap { $0["domain"] as? String },
-                    resolvers: routes.first?["servers"] as? [String] ?? []
-                )
-            )
-        case "current_network_profile":
-            let interface = reply["primary_interface"] as? String ?? ""
-            let index = (reply["interface_index"] as? NSNumber)?.uint32Value ?? 0
-            let hasIPv4 = reply["has_ipv4"] as? Bool ?? false
-            let hasIPv6 = reply["has_ipv6"] as? Bool ?? false
-            platform.set(
-                profile: NetworkProfileSnapshot(
-                    globalIPv4: hasIPv4 ? ["Router": "192.168.1.1", "PrimaryInterface": interface] : nil,
-                    globalIPv6: hasIPv6 ? ["Router": "fe80::1", "PrimaryInterface": interface] : nil,
-                    serviceDNS: ["ServerAddresses": reply["dns_servers"] as? [String] ?? []],
-                    interfaceIndex: { _ in index }
-                )
-            )
+        case "copy_network_values":
+            let values = reply["values"] as? [String: Any] ?? [:]
+            monitor.setNetworkValues(values.mapValues(Self.configdValue))
         case "proxy_control_state_report":
-            proxyControl.setPersistentOutageActive(reply["unreachable"] as? Bool ?? false)
             proxyControl.setProviderReport(
                 (reply["interception_state"] as? String).map {
                     ProxyControlStateReport(
@@ -169,16 +195,29 @@ final class AgentHostCallbackContractTests: XCTestCase {
         }
     }
 
+    /// The value configd holds for a fixture value: `{"$data": base64}` is
+    /// the wire form of `CFData`.
+    private static func configdValue(_ value: Any) -> Any {
+        switch value {
+        case let object as [String: Any]:
+            if object.count == 1, let base64 = object["$data"] as? String, let data = Data(base64Encoded: base64) {
+                return data
+            }
+            return object.mapValues(configdValue)
+        case let array as [Any]:
+            return array.map(configdValue)
+        default:
+            return value
+        }
+    }
+
     private func makeAgent(stateRoot: URL) throws -> MacDNSAgent {
-        let platform = self.platform
-        return MacDNSAgent(
+        MacDNSAgent(
             environment: AgentTestEnvironment.isolated(
                 stateRoot: stateRoot,
                 resolverPort: try AgentTestEnvironment.allocateFreeLoopbackPort(),
                 proxyControlClient: proxyControl,
-                networkProfileProvider: { platform.profile },
                 readinessNotifier: notifier,
-                ephemeralRoutesProvider: { platform.routes },
                 networkAndWakeMonitor: monitor
             )
         )
@@ -285,23 +324,5 @@ final class AgentHostCallbackContractTests: XCTestCase {
 
     private static func isBoolean(_ number: NSNumber) -> Bool {
         CFGetTypeID(number) == CFBooleanGetTypeID()
-    }
-}
-
-/// The profile and routes the environment's providers answer.
-private final class PlatformBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _profile = NetworkProfileSnapshot.disconnected
-    private var _routes = EphemeralSearchDomainRoutes.empty
-
-    var profile: NetworkProfileSnapshot { lock.withLock { _profile } }
-    var routes: EphemeralSearchDomainRoutes { lock.withLock { _routes } }
-
-    func set(profile: NetworkProfileSnapshot) {
-        lock.withLock { _profile = profile }
-    }
-
-    func set(routes: EphemeralSearchDomainRoutes) {
-        lock.withLock { _routes = routes }
     }
 }

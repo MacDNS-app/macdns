@@ -66,14 +66,17 @@ struct QueriesLogGroup: View {
 extension QueriesLogGroup {
     /// A zoomed log names its period in the page header.
     private var caption: String {
-        model.zoom == nil ? "Last \(QueriesPeriod.singleLookupDays) days, newest first" : "Newest first"
+        model.zoom == nil ? "Last \(singleLookupDays) days, newest first" : "Newest first"
     }
 
     private var emptyNote: String {
-        let keptSince = Int(Date().timeIntervalSince1970) - QueriesPeriod.singleLookupDays * 86_400
-        guard let zoom = model.zoom, zoom.start < keptSince else { return "No lookups match." }
-        return "Single lookups are kept for \(QueriesPeriod.singleLookupDays) days, so this day has none left."
+        guard model.period.singleLookupsExpired(now: Int(Date().timeIntervalSince1970)) else {
+            return "No lookups match."
+        }
+        return "Single lookups are kept for \(singleLookupDays) days, so this day has none left."
     }
+
+    private var singleLookupDays: Int { PolicyMetadata.current.historySingleLookupDays }
 }
 
 /// Fixed columns sized to their longest common value, so the host keeps the rest of the row.

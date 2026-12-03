@@ -1,0 +1,453 @@
+{
+  "comment": [
+    "Swift caller: LocalRecordShortcut.block(for:in:) and blocking(_:in:). `enable` lists the indexes of records to turn on and `add` the records to append for the host, both empty unless available.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "local_record_block",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "adds an address record for each family",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+            "domain": "nas.lan",
+            "qtype": "A",
+            "value": "10.0.0.5",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [],
+        "add": [
+          {
+            "qtype": "A",
+            "value": "0.0.0.0"
+          },
+          {
+            "qtype": "AAAA",
+            "value": "::"
+          }
+        ]
+      }
+    },
+    {
+      "name": "both records on is blocked",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000002",
+            "domain": "nas.lan",
+            "qtype": "A",
+            "value": "10.0.0.5",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000003",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000004",
+            "domain": "ads.example.com",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "blocked",
+        "reason": null,
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "blocked whatever the case of the records",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000005",
+            "domain": "Ads.Example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000006",
+            "domain": "ADS.EXAMPLE.COM",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "blocked",
+        "reason": null,
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "turns back on a record that is off",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000007",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [
+          0
+        ],
+        "add": [
+          {
+            "qtype": "AAAA",
+            "value": "::"
+          }
+        ]
+      }
+    },
+    {
+      "name": "adds only the record that is missing",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000008",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [],
+        "add": [
+          {
+            "qtype": "AAAA",
+            "value": "::"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a record on under another spelling is not turned on twice",
+      "meta": {
+        "op": "local_record_block",
+        "host": "a.example"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000009",
+            "domain": "Ａ.example",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000010",
+            "domain": "a.example",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [],
+        "add": [
+          {
+            "qtype": "AAAA",
+            "value": "::"
+          }
+        ]
+      },
+      "note": "The save gate refuses two enabled copies of one record, so the off copy stays off."
+    },
+    {
+      "name": "both records off are turned back on",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000011",
+            "domain": "ads.example.com",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": false
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000012",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [
+          1,
+          0
+        ],
+        "add": []
+      }
+    },
+    {
+      "name": "only one record on is not blocked",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000013",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000014",
+            "domain": "ads.example.com",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [
+          1
+        ],
+        "add": []
+      }
+    },
+    {
+      "name": "the host has its own address",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000015",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "10.0.0.7",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unavailable",
+        "reason": "Cannot add A: 'ads.example.com' already has a A override",
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "the host has its own IPv6 address",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000016",
+            "domain": "ads.example.com",
+            "qtype": "AAAA",
+            "value": "2001:db8::7",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unavailable",
+        "reason": "Cannot add AAAA: 'ads.example.com' already has a AAAA override",
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "an own address that is off does not conflict",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000017",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "10.0.0.7",
+            "enabled": false
+          }
+        ]
+      },
+      "baseline": {
+        "status": "available",
+        "reason": null,
+        "enable": [],
+        "add": [
+          {
+            "qtype": "A",
+            "value": "0.0.0.0"
+          },
+          {
+            "qtype": "AAAA",
+            "value": "::"
+          }
+        ]
+      }
+    },
+    {
+      "name": "under a CNAME record",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000018",
+            "domain": "ads.example.com",
+            "qtype": "CNAME",
+            "value": "elsewhere.example.net",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unavailable",
+        "reason": "Cannot add A: CNAME already exists for this domain",
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "under a wildcard record",
+      "meta": {
+        "op": "local_record_block",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000019",
+            "domain": "*.example.com",
+            "qtype": "A",
+            "value": "10.0.0.7",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "unavailable",
+        "reason": "Cannot add override: wildcard '*.example.com' already exists",
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "a name Local Records do not accept",
+      "meta": {
+        "op": "local_record_block",
+        "host": "bad..example.com"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "status": "unavailable",
+        "reason": "*",
+        "enable": [],
+        "add": []
+      }
+    },
+    {
+      "name": "a blocked name Local Records no longer accept stays blocked",
+      "meta": {
+        "op": "local_record_block",
+        "host": "bad..example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000020",
+            "domain": "bad..example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000021",
+            "domain": "bad..example.com",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "status": "blocked",
+        "reason": null,
+        "enable": [],
+        "add": []
+      },
+      "note": "Blocked is decided before the name is validated, so it can still be unblocked."
+    }
+  ]
+}

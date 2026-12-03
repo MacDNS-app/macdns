@@ -73,6 +73,17 @@ struct AuthoritativeConfig {
     let provenance: Provenance
 }
 
+extension AuthoritativeConfig.Provenance {
+    /// The provenance as the save decision ops take it.
+    var wire: String {
+        switch self {
+        case .rustExact: return "rust_exact"
+        case .legacyAgentWithoutExactMetadata: return "legacy_agent"
+        case .inMemoryDictionary: return "in_memory"
+        }
+    }
+}
+
 @MainActor
 final class FullConfigSaveCoordinator {
     typealias SaveToAgent =
@@ -367,7 +378,7 @@ final class FullConfigSaveCoordinator {
                     return .retryLater(pending)
                 }
 
-                if landed(snapshot, on: expectedRevision, in: authoritative) {
+                if landing(snapshot, on: expectedRevision, in: authoritative) == .landed {
                     adoptRevision(readRevision(authoritative.displayConfig))
                     setEditBase(snapshot: snapshot)
                     applyIfCurrent(authoritative)
@@ -431,7 +442,8 @@ final class FullConfigSaveCoordinator {
         stalledWrite = nil
         publishOutcome(.recovered)
 
-        if landed(stalled.snapshot, on: stalled.expectedRevision, in: authoritative) {
+        switch landing(stalled.snapshot, on: stalled.expectedRevision, in: authoritative) {
+        case .landed:
             adoptRevision(readRevision(authoritative.displayConfig))
             setEditBase(snapshot: stalled.snapshot)
             guard holds(pending.snapshot, in: authoritative) else {
@@ -439,15 +451,12 @@ final class FullConfigSaveCoordinator {
             }
             applyIfCurrent(authoritative)
             return .accountedFor
-        }
-        guard
-            readRevision(authoritative.displayConfig) == stalled.expectedRevision,
-            authoritative.provenance != .legacyAgentWithoutExactMetadata
-        else {
+        case .notLanded:
+            return .supersedable
+        case .overtaken:
             return rebase(&pending, onto: authoritative, exhausted: .conflict)
                 ? .supersedable : .dropped
         }
-        return .supersedable
     }
 
     /// Reverts a write the Agent refused to the authoritative configuration.
@@ -525,22 +534,18 @@ final class FullConfigSaveCoordinator {
         return true
     }
 
-    /// The keys of `snapshot` whose value differs from `previous`, or `nil`
-    /// when the core cannot compare them.
+    /// The keys of `snapshot` whose value differs from `previous`
+    /// (`full_config_changed_keys`), or `nil` when the core cannot tell.
     private static func changedKeys(
         of snapshot: [String: Any],
         since previous: [String: Any]
     ) -> Set<String>? {
-        let current = document(snapshot)
-        let earlier = document(previous)
-        var changed = Set<String>()
-        for key in snapshot.keys {
-            guard let equal = compare([key], current, earlier) else { return nil }
-            if !equal {
-                changed.insert(key)
-            }
-        }
-        return changed
+        let op = "full_config_changed_keys"
+        guard let current = document(snapshot), let earlier = document(previous) else { return nil }
+        return try? ConfigOp.store(["op": op], doc1: current, doc2: earlier)
+            .flatMap { ConfigOp.strings($0, "keys", op: op) }
+            .map(Set.init)
+            .get()
     }
 
     /// `.max` is what `ConfigRevisionPolicy` answers when the core cannot
@@ -586,19 +591,33 @@ final class FullConfigSaveCoordinator {
         return request
     }
 
-    /// Whether a write sent on `expectedRevision` is in `authoritative`. The
-    /// revision may have moved past the one the write produced, because the
-    /// Agent consumes revisions for state of its own, such as a blocklist
-    /// refresh, and that state is never part of what the App writes. Never
-    /// for an Agent without exact metadata: its answer cannot prove it.
-    private func landed(
+    private enum Landing: String {
+        /// The write is in the authoritative configuration. The Agent may
+        /// have consumed more revisions for state of its own.
+        case landed
+        /// Nothing consumed the revision the write was sent on.
+        case notLanded = "not_landed"
+        /// Handled like a conflict.
+        case overtaken
+    }
+
+    /// Whether a write sent on `expectedRevision` is in `authoritative`
+    /// (`full_config_write_landing`). When the core cannot answer, nothing is
+    /// taken as landed.
+    private func landing(
         _ snapshot: [String: Any],
         on expectedRevision: ConfigRevision,
         in authoritative: AuthoritativeConfig
-    ) -> Bool {
-        authoritative.provenance != .legacyAgentWithoutExactMetadata
-            && readRevision(authoritative.displayConfig) > expectedRevision
-            && holds(snapshot, in: authoritative)
+    ) -> Landing {
+        let op = "full_config_write_landing"
+        let meta: [String: Any] = [
+            "op": op,
+            "expected_revision": expectedRevision,
+            "authoritative_provenance": authoritative.provenance.wire,
+        ]
+        let answer = ConfigOp.store(meta, doc1: Self.document(snapshot), doc2: Self.document(authoritative))
+            .flatMap { ConfigOp.choice($0, "verdict", op: op) as Result<Landing, ConfigOpError> }
+        return (try? answer.get()) ?? .overtaken
     }
 
     /// Whether `authoritative` holds every value `snapshot` writes.
@@ -624,37 +643,50 @@ final class FullConfigSaveCoordinator {
         onto authoritative: AuthoritativeConfig,
         exhausted: FullConfigSaveOutcome
     ) -> Bool {
-        let editStillApplies = overwritesOnlyItsBase(pending.snapshot, in: authoritative)
-        if editStillApplies, !pending.rebased {
+        switch rebaseDecision(pending, onto: authoritative) {
+        case .resend:
             adoptRevision(readRevision(authoritative.displayConfig))
             pending.rebased = true
             return true
-        }
-        applyIfCurrent(authoritative)
-        publishOutcome(editStillApplies ? exhausted : .conflict)
-        return false
-    }
-
-    /// Whether every value `snapshot` would write still holds, in
-    /// `authoritative`, the value the edit started from. Sending the snapshot
-    /// again then overwrites nobody's change. Never when the edit base or
-    /// `authoritative` came from an Agent without exact metadata: the App then
-    /// resends nothing on its own.
-    private func overwritesOnlyItsBase(
-        _ snapshot: [String: Any],
-        in authoritative: AuthoritativeConfig
-    ) -> Bool {
-        guard let editBase,
-            editBaseProvenance != .legacyAgentWithoutExactMetadata,
-            authoritative.provenance != .legacyAgentWithoutExactMetadata
-        else {
+        case .dropExhausted:
+            applyIfCurrent(authoritative)
+            publishOutcome(exhausted)
+            return false
+        case .dropConflict:
+            applyIfCurrent(authoritative)
+            publishOutcome(.conflict)
             return false
         }
-        return Self.sameValues(
-            of: Array(snapshot.keys),
-            Self.document(AuthoritativeConfig(displayConfig: editBase, provenance: editBaseProvenance)),
-            Self.document(authoritative)
-        )
+    }
+
+    private enum RebaseDecision: String {
+        case resend
+        case dropConflict = "drop_conflict"
+        case dropExhausted = "drop_exhausted"
+    }
+
+    /// `full_config_rebase`: the edit is resent at most once, and only when
+    /// every value it writes still holds, in `authoritative`, the value the
+    /// edit started from. When the core cannot answer, the edit is dropped as
+    /// a conflict, so nothing is resent on a guess.
+    private func rebaseDecision(
+        _ pending: PendingSave,
+        onto authoritative: AuthoritativeConfig
+    ) -> RebaseDecision {
+        let op = "full_config_rebase"
+        let meta: [String: Any] = [
+            "op": op,
+            "keys": Array(pending.snapshot.keys),
+            "already_rebased": pending.rebased,
+            "edit_base_provenance": editBaseProvenance.wire,
+            "authoritative_provenance": authoritative.provenance.wire,
+        ]
+        let editBaseDocument = editBase.flatMap {
+            Self.document(AuthoritativeConfig(displayConfig: $0, provenance: editBaseProvenance))
+        }
+        let answer = ConfigOp.store(meta, doc1: editBaseDocument, doc2: Self.document(authoritative))
+            .flatMap { ConfigOp.choice($0, "decision", op: op) as Result<RebaseDecision, ConfigOpError> }
+        return (try? answer.get()) ?? .dropConflict
     }
 
     /// The bytes `compare_key_subset` reads for `config`: the core's exact

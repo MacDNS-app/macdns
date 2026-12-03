@@ -65,13 +65,18 @@ fn store(meta: &Value, doc1: Option<&str>) -> Value {
 /// The answer to `incoming` against a `state.json` holding `persisted`. An
 /// accepted transaction is discarded, so nothing is written.
 fn prepare(incoming: &Value, persisted: &Value) -> Value {
+    prepare_text(&incoming.to_string(), persisted)
+}
+
+/// [`prepare`] on the exact bytes a client sends.
+fn prepare_text(incoming: &str, persisted: &Value) -> Value {
     let dir = StateDir::holding(persisted);
     let prepared = store(
         &json!({
             "op": "prepare_full_config_save",
             "state_path": dir.state().to_str().expect("UTF-8 path"),
         }),
-        Some(&incoming.to_string()),
+        Some(incoming),
     );
     if let Some(tx_id) = prepared["tx_id"].as_str() {
         let discarded = store(
@@ -130,4 +135,45 @@ fn a_value_starting_with_a_byte_order_mark_reaches_both_documents() {
             "{field}"
         );
     }
+}
+
+/// The raw-bytes save path (`saveFullConfigData`, whose bytes reach this op
+/// untouched) refuses a history integer written with a fraction or an
+/// exponent, the verdict `CFNumberIsFloatType` gives at the XPC boundary. A
+/// persisted `30.0` stays readable (`history_settings`), so it never blocks a
+/// save that does not send it.
+#[test]
+fn a_client_history_integer_written_as_a_float_is_invalid() {
+    let persisted = json!({"configRevision": 3});
+    for (key, spellings) in [
+        ("queryHistoryRetentionDays", ["30.0", "3e1", "3E1"]),
+        ("popularPrefetchCount", ["100.0", "1e2", "1E+2"]),
+        ("popularPrefetchDays", ["7.0", "7e0", "70e-1"]),
+    ] {
+        for value in spellings {
+            let incoming = format!(r#"{{"configRevision":3,"{key}":{value}}}"#);
+            let prepared = prepare_text(&incoming, &persisted);
+            assert_eq!(
+                prepared["status"],
+                json!("invalid_configuration"),
+                "{incoming}: {prepared}"
+            );
+        }
+    }
+
+    let integer = prepare_text(
+        r#"{"configRevision":3,"queryHistoryRetentionDays":30}"#,
+        &persisted,
+    );
+    assert_eq!(integer["status"], json!("accepted"), "{integer}");
+
+    let persisted_float = prepare_text(
+        r#"{"configRevision":3,"isEnabled":false}"#,
+        &serde_json::from_str(r#"{"configRevision":3,"queryHistoryRetentionDays":30.0}"#).unwrap(),
+    );
+    assert_eq!(
+        persisted_float["status"],
+        json!("accepted"),
+        "{persisted_float}"
+    );
 }

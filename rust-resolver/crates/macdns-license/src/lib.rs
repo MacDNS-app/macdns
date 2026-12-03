@@ -9,6 +9,7 @@
 //! and [`manager::LicenseManager`].
 
 pub mod abi;
+pub mod app_decisions;
 pub mod budget;
 pub mod client;
 pub mod clock;

@@ -300,12 +300,15 @@ final class QueryHistoryContractTests: XCTestCase {
     }
 
     /// Activity keeps rendering `BlockedDomain`. The category travels as the
-    /// blocklist tag the resolver matched, which may carry a level suffix.
+    /// blocklist tag the resolver matched, the category identifier exactly
+    /// (`blocklist_scheduler/settings.rs`), so a tag the catalog does not name
+    /// exactly is skipped.
     func testTopBlockedMapsToActivityRowsAndSkipsUnknownCategories() {
         let top = QueryHistoryTopBlocked(domains: [
             .init(domain: "ads.example", matchedRule: "example", category: "ads_tracking", blockCount: 7),
-            .init(domain: "bad.example", matchedRule: "bad.example", category: "malware_security.tif.medium", blockCount: 2),
+            .init(domain: "bad.example", matchedRule: "bad.example", category: "malware_security", blockCount: 2),
             .init(domain: "odd.example", matchedRule: "odd.example", category: "not_a_category", blockCount: 1),
+            .init(domain: "pro.example", matchedRule: "pro.example", category: "ads_tracking_pro", blockCount: 1),
         ])
 
         let rows = top.blockedDomains

@@ -10,6 +10,7 @@ use crate::lmdb::paths::{
     resolve_current_db_path_strict, resolve_existing_current_db_path_strict, with_context,
 };
 use crate::lmdb::{BlockAction, BlocklistConfig, BlocklistEntry, BlocklistError, Result};
+use macdns_config::blocklist_catalog::{Category, Level};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -42,15 +43,15 @@ pub(super) struct TranslatedConfig {
 
 /// Translates macdns settings into the generic runtime config.
 ///
-/// The stable pointer directory scheme is `{identifier}_{url_file_stem}.db`
-/// inside `blocklists_dir`, where `url_file_stem` is what
-/// `CategoryLevel::toLevelString` persists as the `level` field of the
-/// `blocklist` fragment in `state.json`. When that directory contains
+/// The stable pointer directory scheme is `{identifier}_{file}.db` inside
+/// `blocklists_dir`, one per list file the selected level blocks with
+/// (`macdns_config::blocklist_catalog`). When that directory contains
 /// `.current`, the live LMDB path is resolved from the pointer so reloads can
 /// open a content-versioned env without colliding with the previous mmap.
 ///
-/// The tag is the identifier only, with no level suffix. It must equal what
-/// the App decodes from lookup history with `BlocklistCategory.fromIdentifier`.
+/// The tag is the identifier only, with no level suffix: lookup history
+/// records it, and the App matches it exactly against the catalog's
+/// identifiers.
 pub(super) fn translate_with_generation(
     settings: &MacdnsBlocklistSettings,
     blocklists_dir: &Path,
@@ -88,10 +89,11 @@ pub(super) fn translate_with_generation(
                 ))
             })?;
 
-        if cat.identifier == "malware_security" && cat.level == "tif" {
+        if is_full_tif(&cat.identifier, &cat.level) {
             // The downloader only fetches the split generation.
             selected_base_paths.extend(
-                ["fake", "tif-1", "tif-2"]
+                db_stems_for_selection(&cat.identifier, &cat.level)
+                    .iter()
                     .map(|stem| base_db_path(blocklists_dir, &cat.identifier, stem)),
             );
             let fake_path = resolve_db_path(verified_dir, blocklists_dir, &cat.identifier, "fake")?;
@@ -251,16 +253,25 @@ fn resolve_split_part(dir: &VerifiedDirChain, base_name: &OsStr) -> Result<Split
     }
 }
 
+/// The list files a persisted selection blocks with, from the catalog. A
+/// selection the catalog does not hold reads the database its level names.
 fn db_stems_for_selection(identifier: &str, level: &str) -> Vec<String> {
-    let stems: &[&str] = match (identifier, level) {
-        ("malware_security", "tif.mini") => &["fake", "tif.mini"],
-        ("malware_security", "tif.medium") => &["fake", "tif.medium"],
-        ("malware_security", "tif") => &["fake", "tif"],
-        ("misc", "urlshortener") => &["popupads", "urlshortener"],
-        ("misc", "doh") => &["popupads", "urlshortener", "doh"],
-        _ => return vec![level.to_string()],
-    };
-    stems.iter().map(|s| (*s).to_string()).collect()
+    selected_files(identifier, level).map_or_else(
+        || vec![level.to_owned()],
+        |files| files.iter().map(|file| (*file).to_owned()).collect(),
+    )
+}
+
+/// Malware & Security at its full TIF level, whose split databases replace the
+/// legacy `malware_security_tif.db` (`resolve_full_tif_generation`).
+fn is_full_tif(identifier: &str, level: &str) -> bool {
+    Category::from_identifier(identifier) == Some(Category::MalwareSecurity)
+        && Category::MalwareSecurity.level_for_list_id(level) == Level::Ultimate
+}
+
+fn selected_files(identifier: &str, level: &str) -> Option<&'static [&'static str]> {
+    let category = Category::from_identifier(identifier)?;
+    Some(category.entry(category.level_for_list_id(level))?.files)
 }
 
 #[cfg(test)]
@@ -598,6 +609,41 @@ mod tests {
 
         assert!(!out.enabled);
         assert!(out.blocklists.is_empty());
+    }
+
+    /// The databases each persisted selection reads. Full TIF (`tif`) has its
+    /// own path through `resolve_full_tif_generation`.
+    #[test]
+    fn each_selection_reads_the_databases_of_its_list_files() {
+        let cases: [(&str, &str, &[&str]); 18] = [
+            ("ads_tracking", "light", &["light"]),
+            ("ads_tracking", "multi", &["multi"]),
+            ("ads_tracking", "pro", &["pro"]),
+            ("ads_tracking", "pro.plus", &["pro.plus"]),
+            ("ads_tracking", "ultimate", &["ultimate"]),
+            ("malware_security", "fake", &["fake"]),
+            ("malware_security", "tif.mini", &["fake", "tif.mini"]),
+            ("malware_security", "tif.medium", &["fake", "tif.medium"]),
+            ("adult", "nsfw", &["nsfw"]),
+            ("gambling", "gambling.mini", &["gambling.mini"]),
+            ("gambling", "gambling.medium", &["gambling.medium"]),
+            ("gambling", "gambling", &["gambling"]),
+            ("social", "social", &["social"]),
+            ("misc", "popupads", &["popupads"]),
+            ("misc", "urlshortener", &["popupads", "urlshortener"]),
+            ("misc", "doh", &["popupads", "urlshortener", "doh"]),
+            // A selection the catalog does not hold reads the database its
+            // level names, as it always has.
+            ("ads_trackers", "normal", &["normal"]),
+            ("misc", "Doh", &["Doh"]),
+        ];
+        for (identifier, level, stems) in cases {
+            assert_eq!(
+                db_stems_for_selection(identifier, level),
+                stems,
+                "{identifier} {level}"
+            );
+        }
     }
 
     #[test]

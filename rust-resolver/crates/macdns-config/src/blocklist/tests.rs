@@ -1136,3 +1136,15 @@ fn blocklist_bootstrap_refuses_a_malformed_request() {
     }
     assert!(!dir.state().exists());
 }
+
+#[test]
+fn selecting_a_level_writes_an_enabled_entry_with_null_action() {
+    for category in crate::blocklist_catalog::Category::ALL {
+        for entry in category.levels() {
+            let selected = BlocklistCategory::selecting(category, entry.level)
+                .expect("every catalog level writes an entry");
+            assert_eq!(selected.action, "null", "{category:?} {:?}", entry.level);
+            assert!(selected.enabled, "{category:?} {:?}", entry.level);
+        }
+    }
+}

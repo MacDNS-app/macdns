@@ -79,15 +79,16 @@ enum QueryHistoryLoad<Payload: Equatable>: Equatable {
     }
 }
 
-/// How the Queries page asks for more rows.
+/// How the Queries page asks for more rows. The core decides
+/// (`history_*` ops of `dns_agent_eval_json`). When it cannot answer, the page
+/// offers no more rows and keeps what it loaded.
 enum QueriesPaging {
-    static let hostStep = 50
-
     /// The Top Hosts limit after Show More, or `nil` when every host is shown
     /// or the limit is already the most the resolver accepts.
     static func nextHostLimit(shown: Int, totalHosts: Int) -> Int? {
-        guard shown < totalHosts, shown < QueryHistoryRequest.maxLimit else { return nil }
-        return min(shown + hostStep, QueryHistoryRequest.maxLimit)
+        let op = "history_next_host_limit"
+        return try? AgentOp.run(["op": op, "shown": shown, "total_hosts": totalHosts])
+            .flatMap { ConfigOp.nullableInteger($0, "limit", op: op) }.get()
     }
 
     /// The loaded log with the lookups from `newest` that came after it on top.
@@ -96,29 +97,57 @@ enum QueriesPaging {
     static func mergingNewestLog(
         _ newest: [QueryHistoryLog.Entry], into loaded: [QueryHistoryLog.Entry]
     ) -> [QueryHistoryLog.Entry]? {
-        guard let loadedNewest = loaded.first else { return newest }
-        let newer = newest.prefix { $0.id > loadedNewest.id }
-        guard newer.count < newest.count else { return nil }
-        return Array(newer) + loaded
+        let op = "history_merge_newest_log"
+        let meta: [String: Any] = [
+            "op": op,
+            "newest_ids": newest.map(\.id),
+            "loaded_newest_id": loaded.first.map { $0.id as Any } ?? NSNull(),
+        ]
+        guard
+            let count = try? AgentOp.run(meta).flatMap({ ConfigOp.nullableInteger($0, "prepend_count", op: op) }).get(),
+            (0...newest.count).contains(count)
+        else { return nil }
+        return Array(newest.prefix(count)) + loaded
     }
 
     /// Whether an automatic refresh adds newer lookups on top of the loaded log
-    /// instead of reloading its first page. Only older pages the user loaded are
-    /// worth keeping, and only while they match the filters on screen.
+    /// instead of reloading its first page.
     static func addsNewerLog(
         isAutomatic: Bool, loadedCount: Int, pageSize: Int, loadedWith: QueriesLogFilter?, current: QueriesLogFilter
     ) -> Bool {
-        isAutomatic && loadedCount > pageSize && loadedWith == current
+        let op = "history_adds_newer_log"
+        let meta: [String: Any] = [
+            "op": op,
+            "is_automatic": isAutomatic,
+            "loaded_count": loadedCount,
+            "page_size": pageSize,
+            "loaded_with": loadedWith?.wire ?? NSNull(),
+            "current": current.wire,
+        ]
+        return (try? AgentOp.run(meta).flatMap { ConfigOp.boolean($0, "adds_newer", op: op) }.get()) ?? false
     }
 
-    /// The next page of older lookups, asked with the filters the list came from.
-    /// `nil` while the filters on screen differ, because a reload for them is
-    /// coming and older rows from either filter would not belong to it.
+    /// The next page of older lookups, asked with the filters the list came
+    /// from. `nil` while the filters on screen differ.
     static func olderLogRequest(
         beforeId: Int, pageSize: Int, loadedWith: QueriesLogFilter?, current: QueriesLogFilter
     ) -> QueryHistoryRequest? {
-        guard let loadedWith, loadedWith == current else { return nil }
-        return loadedWith.request(limit: pageSize, beforeId: beforeId)
+        let op = "history_older_log_request"
+        let meta: [String: Any] = [
+            "op": op,
+            "before_id": beforeId,
+            "page_size": pageSize,
+            "loaded_with": loadedWith?.wire ?? NSNull(),
+            "current": current.wire,
+        ]
+        guard case .success(let data) = AgentOp.run(meta), let request = data["request"] as? [String: Any],
+            let result = (request["result"] as? String).flatMap(QueryHistoryResultFilter.init(rawValue:)),
+            let query = request["query"] as? String,
+            let limit = try? ConfigOp.integer(request, "limit", op: op).get(),
+            let beforeId = try? ConfigOp.integer(request, "before_id", op: op).get(),
+            case .success(let zoom) = QueryHistoryZoom.decoded(request["zoom"])
+        else { return nil }
+        return QueriesLogFilter(result: result, query: query, zoom: zoom).request(limit: limit, beforeId: beforeId)
     }
 }
 
@@ -131,14 +160,35 @@ struct QueriesLogFilter: Equatable {
     func request(limit: Int, beforeId: Int? = nil) -> QueryHistoryRequest {
         QueryHistoryRequest(.log(result: result, query: query, limit: limit, beforeId: beforeId, zoom: zoom))
     }
+
+    /// The filter as the history ops take it.
+    var wire: [String: Any] {
+        ["result": result.rawValue, "query": query, "zoom": zoom?.wire ?? NSNull()]
+    }
+}
+
+extension QueryHistoryZoom {
+    /// The zoom as the history ops take it.
+    var wire: [String: Any] {
+        ["span": span.rawValue, "start": start]
+    }
+
+    /// A zoom the history ops answered: `nil` for JSON null, a failure for
+    /// anything outside the contract.
+    static func decoded(_ value: Any?) -> Result<QueryHistoryZoom?, ConfigOpError> {
+        let op = "history zoom"
+        if value is NSNull { return .success(nil) }
+        guard let object = value as? [String: Any],
+            let span = (object["span"] as? String).flatMap(Span.init(rawValue:)),
+            let start = try? ConfigOp.integer(object, "start", op: op).get()
+        else { return .failure(.malformedExchange(op: op)) }
+        return .success(QueryHistoryZoom(span: span, start: start))
+    }
 }
 
 /// The period the Queries page shows: the last `range`, or one bar of the
 /// chart zoomed in.
 struct QueriesPeriod: Equatable {
-    /// The resolver keeps single lookups, and so five-minute detail, this long.
-    static let singleLookupDays = 7
-
     let range: QueryHistoryRange
     let zoom: QueryHistoryZoom?
 
@@ -152,30 +202,34 @@ struct QueriesPeriod: Equatable {
     }
 
     /// The range with the same buckets: a zoomed day has hourly ones like
-    /// 24H, a zoomed hour five-minute ones like 1H.
+    /// 24H, a zoomed hour five-minute ones like 1H. When the core cannot
+    /// answer, the buckets of `range`.
     var bucketRange: QueryHistoryRange {
-        switch zoom?.span {
-        case nil: return range
-        case .day: return .day
-        case .hour: return .hour
-        }
+        let op = "history_bucket_range"
+        let meta: [String: Any] = ["op": op, "range": range.rawValue, "zoom": zoom?.wire ?? NSNull()]
+        return (try? AgentOp.run(meta).flatMap { ConfigOp.choice($0, "bucket_range", op: op) }.get()) ?? range
     }
 
-    /// What a click on the bar starting at `bucketStart` zooms into: a day of
-    /// 7D or 30D, or an hour of 24H or of a zoomed day. `nil` for a
-    /// five-minute bar, a bar that has not started, and an hour whose single
-    /// lookups are already gone.
+    /// Whether the zoomed period starts before the oldest single lookup the
+    /// resolver keeps, so an empty log there was purged, not unmatched.
+    /// `false` when the core cannot answer.
+    func singleLookupsExpired(now: Int) -> Bool {
+        let op = "history_single_lookups_expired"
+        let meta: [String: Any] = ["op": op, "zoom": zoom?.wire ?? NSNull(), "now": now]
+        return (try? AgentOp.run(meta).flatMap { ConfigOp.boolean($0, "expired", op: op) }.get()) ?? false
+    }
+
+    /// What a click on the bar starting at `bucketStart` zooms into, or `nil`
+    /// when that bar has no finer view or the core cannot answer.
     func zoom(into bucketStart: Int, now: Int) -> QueryHistoryZoom? {
-        guard bucketStart <= now else { return nil }
-        switch bucketRange {
-        case .week, .month:
-            return QueryHistoryZoom(span: .day, start: bucketStart)
-        case .day:
-            guard bucketStart >= now - Self.singleLookupDays * 86_400 else { return nil }
-            return QueryHistoryZoom(span: .hour, start: bucketStart)
-        case .hour:
-            return nil
-        }
+        let op = "history_zoom_into"
+        let meta: [String: Any] = [
+            "op": op, "range": range.rawValue, "zoom": zoom?.wire ?? NSNull(), "bucket_start": bucketStart, "now": now,
+        ]
+        guard case .success(let data) = AgentOp.run(meta),
+            case .success(let zoom) = QueryHistoryZoom.decoded(data["zoom"])
+        else { return nil }
+        return zoom
     }
 }
 

@@ -220,7 +220,7 @@ final class DNSPolicyStructuralGate5Tests: XCTestCase {
 
     /// The App's bounded read over XPC, owed to 1C by CTO decision (a) of 1B:
     /// a real `MacDNSAgent` answers `readFullConfig` through
-    /// `build_full_config_read_response`, and the reply is decoded and checked
+    /// `build_full_config_read_wire_json`, and the reply is decoded and checked
     /// as `XPCClient.readAuthoritativeConfigAsync` does, within the client's
     /// unchanged 5 s deadline (`XPCClient.defaultTimeout`). `AgentXPCReplica`
     /// says what differs from the signed production connection. The App then
@@ -282,8 +282,9 @@ final class DNSPolicyStructuralGate5Tests: XCTestCase {
             guard case .valid(let config) = fileOutcome else {
                 return XCTFail("\(placement): the fallback classified the file as \(fileOutcome)")
             }
-            XCTAssertFalse(
-                AgentSetupRequirementPolicy.requiresAgentSetup(stateFile: fileOutcome, supportDirectoryExists: true),
+            XCTAssertEqual(
+                StateFileFallbackPolicy.outcome(stateFile: fileOutcome, supportDirectoryExists: true),
+                .applyFile,
                 "\(placement)"
             )
             let outcome = viewModel.applyLoadedPersistedConfig(

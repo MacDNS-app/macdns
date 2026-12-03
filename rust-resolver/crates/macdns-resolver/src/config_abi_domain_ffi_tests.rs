@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! The name and address ops through the C export the App and the Agent call:
+//! `domain_canonicalize` through the C export the App and the Agent call:
 //! every vector of `Tests/Fixtures/config-abi/validate-<op>.json` answers
 //! `{"ok": true, "data": <approved, else baseline>}` with both document slots
 //! `NULL, 0`, and a document in either slot is `invalid_argument`.
@@ -10,11 +10,7 @@ use super::{dns_config_free_json, dns_config_validate_json};
 use serde_json::{json, Value};
 use std::ffi::CStr;
 
-const OPS: [&str; 3] = [
-    "domain_canonicalize",
-    "address_inspect",
-    "address_merge_servers",
-];
+const OPS: [&str; 1] = ["domain_canonicalize"];
 
 /// `None` is `NULL, 0`.
 fn call(meta: &[u8], doc1: Option<&[u8]>, doc2: Option<&[u8]>) -> Value {
@@ -50,7 +46,7 @@ fn vectors(op: &str) -> Vec<Value> {
 }
 
 #[test]
-fn name_and_address_fixtures_cross_the_export() {
+fn name_fixtures_cross_the_export() {
     let mut failures = Vec::new();
     for op in OPS {
         for vector in vectors(op) {
@@ -66,7 +62,7 @@ fn name_and_address_fixtures_cross_the_export() {
 }
 
 #[test]
-fn name_and_address_ops_take_no_document() {
+fn name_op_takes_no_document() {
     for op in OPS {
         let meta = vectors(op)[0]["meta"].to_string();
         for (doc1, doc2, part) in [
@@ -89,8 +85,8 @@ fn name_and_address_ops_take_no_document() {
 fn malformed_meta_is_invalid_argument_at_the_export() {
     for meta in [
         json!({"op": "domain_canonicalize", "name": "a.test", "role": "zone"}),
-        json!({"op": "address_inspect", "value": "1.1.1.1", "extra": true}),
-        json!({"op": "address_merge_servers", "global_servers": null}),
+        json!({"op": "domain_canonicalize", "name": "a.test", "role": "override_owner", "extra": true}),
+        json!({"op": "domain_canonicalize", "name": "a.test"}),
     ] {
         let answer = call(meta.to_string().as_bytes(), None, None);
         assert_eq!(answer["ok"], json!(false), "{answer}");

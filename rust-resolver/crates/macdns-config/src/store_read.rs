@@ -4,7 +4,7 @@
 //! The two reads that serve `state.json` to the App
 //! (`Tests/Fixtures/config-abi/README.md`, "Store ops"):
 //!
-//! - `build_full_config_read_response`, the Agent's `readFullConfig` reply.
+//! - [`build_full_config_read_wire_json`], the Agent's `readFullConfig` reply.
 //! - `load_and_validate_state_file`, the App's own read while the Agent
 //!   cannot run.
 //!
@@ -45,13 +45,6 @@ use std::path::Path;
 
 const REVISION_KEY: &str = "configRevision";
 
-pub(crate) const BUILD_FULL_CONFIG_READ_RESPONSE: OpSpec = OpSpec {
-    name: "build_full_config_read_response",
-    doc1: DocUse::Unused,
-    doc2: DocUse::Unused,
-    run: run_build_full_config_read_response,
-};
-
 pub(crate) const LOAD_AND_VALIDATE_STATE_FILE: OpSpec = OpSpec {
     name: "load_and_validate_state_file",
     doc1: DocUse::Unused,
@@ -72,63 +65,61 @@ fn status(status: &str, reason: &str) -> Value {
     json!({ "status": status, "reason": reason })
 }
 
-// ---- build_full_config_read_response -----------------------------------------
+// ---- readFullConfig ------------------------------------------------------------
 
-/// Statuses: `loaded`, `incompatible_schema` (with `version`), `invalid`,
-/// `file_too_large`, `io_failure`. A missing file serves the defaults, as the
-/// Agent writes them on its next launch.
-/// Reads `state.json` under its lock and formats the exact `FullConfigReadResponse`
-/// wire JSON (`Shared.FullConfigReadResponse`) in a single pass without intermediate
-/// JSON serialization or re-parsing of the base64 documents.
-///
-/// Returns `(log_detail, wire_json)`, where `log_detail` is `Some((status, reason))`
-/// when the configuration could not be served.
-pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, String)>, String) {
-    let fail = |core_status: &'static str, reason: String, wire: &'static str| {
-        (Some((core_status, reason)), wire.to_owned())
-    };
-    const IO_FAILURE_WIRE: &str = r#"{"status":"ioFailure"}"#;
-    const INVALID_WIRE: &str = r#"{"status":"invalid"}"#;
-    const INCOMPATIBLE_WIRE: &str = r#"{"status":"incompatibleSchema"}"#;
+/// What `readFullConfig` serves for one `state.json`.
+enum FullConfigRead {
+    /// The canonical document keeps every key but `blocklist` with its exact
+    /// value. The UI document is what the App decodes.
+    Loaded {
+        revision: i64,
+        canonical: JsonObject,
+        ui: JsonObject,
+    },
+    /// A `schemaVersion` this build does not read.
+    IncompatibleSchema { version: i64 },
+    /// `invalid`, `file_too_large` or `io_failure`, and why.
+    NotServed {
+        status: &'static str,
+        reason: String,
+    },
+}
 
+/// Reads `state.json` under its lock. A missing file serves the defaults, as
+/// the Agent writes them on its next launch.
+fn read_full_config(path: &Path) -> FullConfigRead {
+    let not_served =
+        |status: &'static str, reason: String| FullConfigRead::NotServed { status, reason };
     let file = match read_locked(path, false) {
         StateRead::Missing => None,
         StateRead::Valid(document) => Some(document),
-        StateRead::Invalid(reason) => return fail("invalid", reason, INVALID_WIRE),
-        StateRead::TooLarge(bytes) => {
-            return fail("file_too_large", too_large_reason(bytes), IO_FAILURE_WIRE)
-        }
-        StateRead::Io(reason) => return fail("io_failure", reason, IO_FAILURE_WIRE),
+        StateRead::Invalid(reason) => return not_served("invalid", reason),
+        StateRead::TooLarge(bytes) => return not_served("file_too_large", too_large_reason(bytes)),
+        StateRead::Io(reason) => return not_served("io_failure", reason),
     };
     let normalized = match &file {
         None => normalization::defaults(),
         Some(document) => {
             match store_revision::schema_compatibility(document) {
                 SchemaCompatibility::Incompatible { version } => {
-                    return fail(
-                        "incompatible_schema",
-                        format!("schema version {version}"),
-                        INCOMPATIBLE_WIRE,
-                    )
+                    return FullConfigRead::IncompatibleSchema { version }
                 }
                 SchemaCompatibility::Malformed => {
-                    return fail(
-                        "invalid",
-                        "unreadable schemaVersion".to_owned(),
-                        INVALID_WIRE,
-                    )
+                    return not_served("invalid", "unreadable schemaVersion".to_owned())
                 }
                 SchemaCompatibility::Current => {}
             }
             match normalization::normalize_full_config(document, None) {
                 Ok(normalized) => normalized,
-                Err(rejection) => return fail("invalid", rejection.0, INVALID_WIRE),
+                Err(rejection) => return not_served("invalid", rejection.0),
             }
         }
     };
     let revision = store_revision::revision(&normalized);
     let mut canonical = normalized;
     canonical.remove(BLOCKLIST_KEY);
+    // Normalizing replaced a revision that is not an exact integer by 0. The
+    // canonical document keeps what the file holds.
     if let Some(written) = file
         .as_ref()
         .and_then(|document| document.get(REVISION_KEY))
@@ -137,22 +128,65 @@ pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, S
     }
     let (ui, _) = ui_document(&canonical, Some(revision));
     if container_depth(&ui) > MAX_JSON_DEPTH {
-        return fail(
+        return not_served(
             "invalid",
             format!(
                 "the configuration nests deeper than the {MAX_JSON_DEPTH} containers XPC carries"
             ),
-            INVALID_WIRE,
         );
     }
+    FullConfigRead::Loaded {
+        revision,
+        canonical,
+        ui,
+    }
+}
+
+/// Formats [`read_full_config`] as the exact `FullConfigReadResponse` wire
+/// JSON (`Shared.FullConfigReadResponse`) in a single pass, without
+/// intermediate JSON serialization or re-parsing of the base64 documents.
+///
+/// Returns `(log_detail, wire_json)`, where `log_detail` is `Some((status, reason))`
+/// when the configuration could not be served.
+pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, String)>, String) {
+    const IO_FAILURE_WIRE: &str = r#"{"status":"ioFailure"}"#;
+    const INVALID_WIRE: &str = r#"{"status":"invalid"}"#;
+    const INCOMPATIBLE_WIRE: &str = r#"{"status":"incompatibleSchema"}"#;
+    let too_large = || {
+        (
+            Some((
+                "file_too_large",
+                format!("state.json holds a document longer than {MAX_DOC_BYTES} bytes"),
+            )),
+            IO_FAILURE_WIRE.to_owned(),
+        )
+    };
+
+    let (revision, canonical, ui) = match read_full_config(path) {
+        FullConfigRead::Loaded {
+            revision,
+            canonical,
+            ui,
+        } => (revision, canonical, ui),
+        FullConfigRead::IncompatibleSchema { version } => {
+            return (
+                Some(("incompatible_schema", format!("schema version {version}"))),
+                INCOMPATIBLE_WIRE.to_owned(),
+            );
+        }
+        FullConfigRead::NotServed { status, reason } => {
+            let wire = if status == "invalid" {
+                INVALID_WIRE
+            } else {
+                IO_FAILURE_WIRE
+            };
+            return (Some((status, reason)), wire.to_owned());
+        }
+    };
     let Some(canonical_text) =
         json_codec::to_lexeme_json_text(&RawJsonValue::Object(canonical), MAX_DOC_BYTES, true)
     else {
-        return fail(
-            "file_too_large",
-            format!("state.json holds a document longer than {MAX_DOC_BYTES} bytes"),
-            IO_FAILURE_WIRE,
-        );
+        return too_large();
     };
     let canonical_b64 = crate::base64::encode(canonical_text.as_bytes());
     drop(canonical_text);
@@ -160,11 +194,7 @@ pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, S
     let Some(ui_text) =
         json_codec::to_lexeme_json_text(&RawJsonValue::Object(ui), MAX_DOC_BYTES, false)
     else {
-        return fail(
-            "file_too_large",
-            format!("state.json holds a document longer than {MAX_DOC_BYTES} bytes"),
-            IO_FAILURE_WIRE,
-        );
+        return too_large();
     };
     let ui_b64 = crate::base64::encode(ui_text.as_bytes());
     drop(ui_text);
@@ -182,63 +212,39 @@ pub fn build_full_config_read_wire_json(path: &Path) -> (Option<(&'static str, S
     (None, wire)
 }
 
+/// [`read_full_config`] in the `data` shape the `state-golden` and
+/// `config-abi` vectors pin. Only the fixture runner calls it.
+#[cfg(test)]
+pub(crate) const BUILD_FULL_CONFIG_READ_RESPONSE: OpSpec = OpSpec {
+    name: "build_full_config_read_response",
+    doc1: DocUse::Unused,
+    doc2: DocUse::Unused,
+    run: run_build_full_config_read_response,
+};
+
+#[cfg(test)]
 fn run_build_full_config_read_response(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["state_path"])?;
     let path = state_path(request.meta)?;
-    let file = match read_locked(path, false) {
-        StateRead::Missing => None,
-        StateRead::Valid(document) => Some(document),
-        StateRead::Invalid(reason) => return Ok(status("invalid", &reason)),
-        StateRead::TooLarge(bytes) => {
-            return Ok(status("file_too_large", &too_large_reason(bytes)))
-        }
-        StateRead::Io(reason) => return Ok(status("io_failure", &reason)),
-    };
-    let normalized = match &file {
-        None => normalization::defaults(),
-        Some(document) => {
-            match store_revision::schema_compatibility(document) {
-                SchemaCompatibility::Incompatible { version } => {
-                    return Ok(json!({ "status": "incompatible_schema", "version": version }))
-                }
-                SchemaCompatibility::Malformed => {
-                    return Ok(status("invalid", "unreadable schemaVersion"))
-                }
-                SchemaCompatibility::Current => {}
+    match read_full_config(path) {
+        FullConfigRead::Loaded {
+            revision,
+            canonical,
+            ui,
+        } => {
+            let mut data = Map::new();
+            data.insert("status".to_owned(), json!("loaded"));
+            data.insert("extracted_revision".to_owned(), json!(revision));
+            if let Err(failure) = insert_documents(&mut data, canonical, ui) {
+                return Ok(failure);
             }
-            match normalization::normalize_full_config(document, None) {
-                Ok(normalized) => normalized,
-                Err(rejection) => return Ok(status("invalid", &rejection.0)),
-            }
+            Ok(Value::Object(data))
         }
-    };
-    let revision = store_revision::revision(&normalized);
-    let mut canonical = normalized;
-    canonical.remove(BLOCKLIST_KEY);
-    // Normalizing replaced a revision that is not an exact integer by 0. The
-    // canonical document keeps what the file holds.
-    if let Some(written) = file
-        .as_ref()
-        .and_then(|document| document.get(REVISION_KEY))
-    {
-        canonical.set(REVISION_KEY, written.clone());
+        FullConfigRead::IncompatibleSchema { version } => {
+            Ok(json!({ "status": "incompatible_schema", "version": version }))
+        }
+        FullConfigRead::NotServed { status, reason } => Ok(self::status(status, &reason)),
     }
-    let (ui, _) = ui_document(&canonical, Some(revision));
-    if container_depth(&ui) > MAX_JSON_DEPTH {
-        return Ok(status(
-            "invalid",
-            &format!(
-                "the configuration nests deeper than the {MAX_JSON_DEPTH} containers XPC carries"
-            ),
-        ));
-    }
-    let mut data = Map::new();
-    data.insert("status".to_owned(), json!("loaded"));
-    data.insert("extracted_revision".to_owned(), json!(revision));
-    if let Err(failure) = insert_documents(&mut data, canonical, ui) {
-        return Ok(failure);
-    }
-    Ok(Value::Object(data))
 }
 
 // ---- load_and_validate_state_file --------------------------------------------

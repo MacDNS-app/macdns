@@ -346,17 +346,18 @@ public struct QueryHistoryTopBlocked: Decodable, Equatable, Sendable {
     public struct Domain: Decodable, Equatable, Sendable {
         public let domain: String
         public let matchedRule: String
-        /// The blocklist tag, decoded with `BlocklistCategory.fromIdentifier`.
+        /// The blocklist tag: the identifier of the category whose list matched.
         public let category: String
         public let blockCount: Int
     }
 
     public let domains: [Domain]
 
-    /// Activity rows. A tag no category recognizes is skipped.
+    /// Activity rows. A tag the catalog does not name exactly is skipped.
     public var blockedDomains: [BlockedDomain] {
-        domains.compactMap { entry in
-            BlocklistCategory.fromIdentifier(entry.category).map {
+        let catalog = PolicyMetadata.current.blocklistCatalog
+        return domains.compactMap { entry in
+            catalog.category(tag: entry.category).map {
                 BlockedDomain(
                     domain: entry.domain,
                     matchedRule: entry.matchedRule,

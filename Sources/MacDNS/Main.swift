@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import AppKit
+import Shared
 import SwiftUI
 
 @main
@@ -239,7 +240,7 @@ struct MenuBarPopup: View {
     private var headerSection: some View {
         HStack(spacing: 10) {
             if viewModel.persistedStateAvailability == .loaded {
-                Image(viewModel.protectionDisplayState.iconName)
+                Image(ProtectionStatusPolicy.iconName(for: viewModel.protectionStatus))
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 32, height: 32)

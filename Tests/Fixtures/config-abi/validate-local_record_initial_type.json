@@ -1,0 +1,100 @@
+{
+  "comment": [
+    "Swift caller: LocalRecordShortcut.initialType(forLookupType:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "local_record_initial_type",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "lookup type AAAA",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "AAAA"
+      },
+      "baseline": {
+        "qtype": "AAAA"
+      }
+    },
+    {
+      "name": "lookup type MX",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "MX"
+      },
+      "baseline": {
+        "qtype": "MX"
+      }
+    },
+    {
+      "name": "lookup type NS",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "NS"
+      },
+      "baseline": {
+        "qtype": "NS"
+      }
+    },
+    {
+      "name": "lookup type A",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "A"
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    },
+    {
+      "name": "lookup type HTTPS",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "HTTPS"
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    },
+    {
+      "name": "lookup type SRV",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "SRV"
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    },
+    {
+      "name": "lookup type aaaa",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": "aaaa"
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    },
+    {
+      "name": "lookup type ",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": ""
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    },
+    {
+      "name": "lookup type none",
+      "meta": {
+        "op": "local_record_initial_type",
+        "lookup_type": null
+      },
+      "baseline": {
+        "qtype": "A"
+      }
+    }
+  ]
+}

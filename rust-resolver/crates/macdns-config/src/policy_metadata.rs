@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 //! Allowed values and defaults of the user settings the App edits and the
-//! resolver enforces: lookup-history choices, DoH providers and DoH dispatch
-//! modes. The App reads them through the `policy_metadata` op, so there is
-//! one list. Display names stay in the App, because they are presentation.
+//! resolver enforces: lookup-history choices, DoH providers, DoH dispatch
+//! modes and Local Record types. The App reads them, and the blocklist catalog
+//! (`blocklist_catalog`), through the `policy_metadata` op, so there is one
+//! list. Display names stay in the App, because they are presentation.
 
 /// Days of lookup history kept.
 pub const HISTORY_RETENTION_DAY_CHOICES: [u32; 4] = [7, 14, 30, 90];
@@ -17,6 +18,9 @@ pub const HISTORY_DEFAULT_ENABLED: bool = true;
 pub const HISTORY_DEFAULT_RETENTION_DAYS: u32 = 30;
 pub const HISTORY_DEFAULT_POPULAR_COUNT: u32 = 0;
 pub const HISTORY_DEFAULT_POPULAR_DAYS: u32 = 7;
+/// Days the history store keeps single lookups, and so five-minute buckets,
+/// whatever the retention. Shorter than every retention choice.
+pub const HISTORY_SINGLE_LOOKUP_DAYS: u32 = 7;
 
 /// Every DoH provider id, in the canonical order the resolver queries them.
 pub const DOH_PROVIDER_IDS: [&str; 3] = ["cloudflare", "google", "quad9"];
@@ -25,6 +29,11 @@ pub const DOH_DEFAULT_PROVIDER_IDS: [&str; 3] = DOH_PROVIDER_IDS;
 /// DoH dispatch modes, indexed by the value `dns_configure` takes.
 pub const DOH_DISPATCH_MODE_IDS: [&str; 3] = ["parallel", "staggeredParallel", "sequentialTimeout"];
 pub const DOH_DEFAULT_DISPATCH_MODE: &str = "staggeredParallel";
+
+/// The record types the Local Records editors offer, in picker order. The
+/// save gate accepts more (`policy_semantic`), but these are the ones a user
+/// adds.
+pub const LOCAL_RECORD_TYPES: [&str; 7] = ["A", "AAAA", "CNAME", "MX", "TXT", "PTR", "NS"];
 
 /// The known provider ids in `providers`, once each and in canonical order.
 /// Ids are case-sensitive. When none is known the result is the default set,
@@ -55,6 +64,13 @@ mod tests {
         assert!(DOH_DEFAULT_PROVIDER_IDS
             .iter()
             .all(|id| DOH_PROVIDER_IDS.contains(id)));
+    }
+
+    #[test]
+    fn single_lookups_never_outlive_any_retention() {
+        assert!(HISTORY_RETENTION_DAY_CHOICES
+            .iter()
+            .all(|days| HISTORY_SINGLE_LOOKUP_DAYS <= *days));
     }
 
     #[test]

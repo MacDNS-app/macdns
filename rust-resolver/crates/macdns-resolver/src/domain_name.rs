@@ -116,11 +116,10 @@ mod tests {
     }
 }
 
-/// Rust half of the cross-language conformance vectors in
-/// `Tests/Fixtures/domain-name-conformance.json`. The Swift half is
-/// `Tests/MacDNSTests/DomainNameConformanceTests.swift` and reads the same
-/// file, so a name that passes in one language and fails in the other breaks a
-/// named test.
+/// Resolver half of the conformance vectors in
+/// `Tests/Fixtures/domain-name-conformance.json`. The configuration half is
+/// `macdns-config/src/domain_name/tests.rs` and reads the same file, so a name
+/// the configuration core accepts and the resolver rejects breaks a named test.
 #[cfg(test)]
 mod conformance {
     use super::*;

@@ -15,7 +15,6 @@ final class StubAgentProxyControlClient: AgentProxyControlHandling {
     private var _ensureSessionInstalledCount = 0
     private var _disconnectCount = 0
     private var _providerReport: ProxyControlStateReport?
-    private var _persistentOutageActive = false
 
     var ensureSessionInstalledCount: Int {
         lock.withLock { _ensureSessionInstalledCount }
@@ -25,16 +24,8 @@ final class StubAgentProxyControlClient: AgentProxyControlHandling {
         lock.withLock { _disconnectCount }
     }
 
-    var persistentOutageActive: Bool {
-        lock.withLock { _persistentOutageActive }
-    }
-
     func setProviderReport(_ report: ProxyControlStateReport?) {
         lock.withLock { _providerReport = report }
-    }
-
-    func setPersistentOutageActive(_ active: Bool) {
-        lock.withLock { _persistentOutageActive = active }
     }
 
     func ensureSessionInstalled() {
@@ -74,27 +65,12 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     private let lock = NSLock()
     weak var networkDelegate: NetworkMonitorDelegate?
     weak var wakeDelegate: SystemWakeMonitorDelegate?
-    private var _isConnected: Bool
+    private var _networkValues: [String: Any] = [:]
+    private var _lastCopiedKeys: [String]?
     private var _networkStartCount = 0
     private var _networkStopCount = 0
     private var _wakeStartCount = 0
     private var _wakeStopCount = 0
-    private var _networkIdentity: String?
-    private var _dhcpDNSServers: [String] = []
-
-    init(
-        isConnected: Bool = false,
-        networkIdentity: String? = nil,
-        dhcpDNSServers: [String] = []
-    ) {
-        self._isConnected = isConnected
-        self._networkIdentity = networkIdentity
-        self._dhcpDNSServers = dhcpDNSServers
-    }
-
-    var isConnected: Bool {
-        lock.withLock { _isConnected }
-    }
 
     var networkStartCount: Int {
         lock.withLock { _networkStartCount }
@@ -110,6 +86,11 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
 
     var wakeStopCount: Int {
         lock.withLock { _wakeStopCount }
+    }
+
+    /// The keys of the last `copyNetworkValues` call, `nil` before the first.
+    var lastCopiedKeys: [String]? {
+        lock.withLock { _lastCopiedKeys }
     }
 
     func startNetworkMonitor(callbackLifecycleGeneration _: UInt64) -> Bool {
@@ -129,24 +110,16 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
         lock.withLock { _wakeStopCount += 1 }
     }
 
-    func currentNetworkIdentity() -> String? {
-        lock.withLock { _networkIdentity }
+    func copyNetworkValues(forKeys keys: [String]) -> [String: Any] {
+        lock.withLock {
+            _lastCopiedKeys = keys
+            return _networkValues.filter { keys.contains($0.key) }
+        }
     }
 
-    func dhcpDNSServers() -> [String] {
-        lock.withLock { _dhcpDNSServers }
-    }
-
-    func setConnected(_ connected: Bool) {
-        lock.withLock { _isConnected = connected }
-    }
-
-    func setNetworkIdentity(_ identity: String?) {
-        lock.withLock { _networkIdentity = identity }
-    }
-
-    func setDHCPDNSServers(_ servers: [String]) {
-        lock.withLock { _dhcpDNSServers = servers }
+    /// The `SCDynamicStore` dictionaries the stub holds, by key.
+    func setNetworkValues(_ values: [String: Any]) {
+        lock.withLock { _networkValues = values }
     }
 }
 
@@ -159,9 +132,7 @@ extension AgentTestEnvironment {
         updateCheckerEnabled: Bool = false,
         appcastFeedURL: String? = nil,
         currentBundleVersion: String? = nil,
-        networkProfileProvider: @escaping () -> NetworkProfileSnapshot = { .disconnected },
         readinessNotifier: AgentReadinessNotifying = RecordingAgentReadinessNotifier(),
-        ephemeralRoutesProvider: @escaping () -> EphemeralSearchDomainRoutes = { .empty },
         networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor()
     ) -> AgentTestEnvironment {
         let stateFile = stateRoot.appendingPathComponent(
@@ -201,9 +172,7 @@ extension AgentTestEnvironment {
             armNetworkReadyTimeoutFallback: false,
             appcastFeedURL: appcastFeedURL,
             currentBundleVersion: currentBundleVersion,
-            networkProfileProvider: networkProfileProvider,
             readinessNotifier: readinessNotifier,
-            ephemeralRoutesProvider: ephemeralRoutesProvider,
             networkAndWakeMonitor: networkAndWakeMonitor
         )
     }

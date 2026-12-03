@@ -13,10 +13,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use crate::abi::{Part, MAX_DOC_BYTES};
+use crate::abi::Part;
 use crate::json_codec::{self, IntegerField, JsonObject, RawJsonValue};
 use crate::op_meta;
-use crate::ops::{operational_failure, DocUse, OpError, OpRequest, OpSpec};
+use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
 
 const REVISION_KEY: &str = "configRevision";
 const TIMESTAMP_KEY: &str = "timestamp";
@@ -84,16 +84,6 @@ pub fn revision(document: &JsonObject) -> i64 {
     }
 }
 
-/// The document without `configRevision` and `timestamp`, keys sorted by
-/// byte at every level, numbers as normalized exact decimals. `None` when
-/// that text would exceed the 96 MiB a document may have.
-pub fn canonical_payload(document: &JsonObject) -> Option<String> {
-    let mut payload = document.clone();
-    payload.remove(REVISION_KEY);
-    payload.remove(TIMESTAMP_KEY);
-    json_codec::to_canonical_json_text(&RawJsonValue::Object(payload), MAX_DOC_BYTES)
-}
-
 /// Whether `first` and `second` hold the same exact value under every key of
 /// `keys` (both lacking a key counts as the same), compared as
 /// [`json_codec::same_value`]. `configRevision` and `timestamp` never count.
@@ -155,22 +145,6 @@ fn run_revision_extract(request: &OpRequest<'_>) -> Result<Value, OpError> {
     Ok(json!({"revision": revision(document)}))
 }
 
-pub(crate) const REVISION_CANONICAL_PAYLOAD: OpSpec = OpSpec {
-    name: "revision_canonical_payload",
-    doc1: DocUse::Required,
-    doc2: DocUse::Unused,
-    run: run_revision_canonical_payload,
-};
-
-fn run_revision_canonical_payload(request: &OpRequest<'_>) -> Result<Value, OpError> {
-    op_meta::expect_fields(request.meta, &[])?;
-    let document = document(request.doc1, Part::Doc1)?;
-    Ok(match canonical_payload(document) {
-        Some(payload) => json!({"payload": payload}),
-        None => operational_failure("too_large", "the canonical payload exceeds 96 MiB"),
-    })
-}
-
 pub(crate) const COMPARE_KEY_SUBSET: OpSpec = OpSpec {
     name: "compare_key_subset",
     doc1: DocUse::Required,
@@ -186,6 +160,7 @@ fn run_compare_key_subset(request: &OpRequest<'_>) -> Result<Value, OpError> {
     Ok(json!({"equal": same_key_subset(&keys, first, second)}))
 }
 
+#[cfg(test)]
 pub(crate) const SCHEMA_COMPATIBILITY: OpSpec = OpSpec {
     name: "schema_compatibility",
     doc1: DocUse::Required,
@@ -193,6 +168,7 @@ pub(crate) const SCHEMA_COMPATIBILITY: OpSpec = OpSpec {
     run: run_schema_compatibility,
 };
 
+#[cfg(test)]
 fn run_schema_compatibility(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &[])?;
     let document = document(request.doc1, Part::Doc1)?;
@@ -276,22 +252,6 @@ mod tests {
         ] {
             assert_eq!(revision(&object(text)), expected, "{text}");
         }
-    }
-
-    #[test]
-    fn canonical_payload_drops_revision_and_timestamp_and_sorts() {
-        let payload = canonical_payload(&object(
-            r#"{"configRevision":7,"timestamp":1,"b":[1.200,7.0],"a":{"d":1,"c":"x/y"}}"#,
-        ));
-        assert_eq!(
-            payload.as_deref(),
-            Some(r#"{"a":{"c":"x/y","d":1},"b":[1.2,7]}"#)
-        );
-    }
-
-    #[test]
-    fn canonical_payload_refuses_a_text_beyond_the_document_limit() {
-        assert_eq!(canonical_payload(&object(r#"{"n":1e200000000}"#)), None);
     }
 
     #[test]

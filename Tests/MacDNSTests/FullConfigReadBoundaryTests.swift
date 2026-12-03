@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-import Shared
 import XCTest
 
 @testable import MacDNS
 @testable import MacDNSAgent
+@testable import Shared
 
 /// The Agent's XPC listener and the App's connection in one process: an
 /// anonymous listener exports a real `MacDNSAgent` behind the interface
@@ -98,7 +98,7 @@ final class AgentXPCReplica: NSObject, NSXPCListenerDelegate {
 }
 
 /// The two path-backed reads of `state.json` (Fatia 1C): the Agent's
-/// `readFullConfig` reply (`build_full_config_read_response`) and the App's
+/// `readFullConfig` reply (`build_full_config_read_wire_json`) and the App's
 /// own read while the Agent cannot run (`load_and_validate_state_file`), and
 /// the XPC contract between an App and an Agent of different versions.
 @MainActor

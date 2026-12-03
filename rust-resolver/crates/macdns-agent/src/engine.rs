@@ -14,7 +14,10 @@ use crate::captive_orch::{
     DEFAULT_MAX_CAPTIVE_RESOLVER_PREPARATION_FAILURES,
 };
 use crate::lifecycle::LifecycleState;
+use crate::network_monitor::DEFAULT_NETWORK_CHANGE_DEBOUNCE;
 use crate::network_ready::NetworkReadyGate;
+use crate::network_state::NetworkChangeMonitor;
+use crate::proxy_control::ProxyControlLink;
 use crate::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
     AllowlistResolverBackend, BlocklistResolverBackend, CaptiveDetectorBackend, LicenseAdmission,
@@ -49,6 +52,7 @@ pub struct AgentEngineConfig {
     pub appcast_feed_url: String,
     pub captive_protection_restore_retry_interval: Duration,
     pub max_captive_resolver_preparation_failures: i32,
+    pub network_change_debounce: Duration,
 }
 
 impl AgentEngineConfig {
@@ -72,6 +76,7 @@ impl AgentEngineConfig {
             ),
             max_captive_resolver_preparation_failures:
                 DEFAULT_MAX_CAPTIVE_RESOLVER_PREPARATION_FAILURES,
+            network_change_debounce: DEFAULT_NETWORK_CHANGE_DEBOUNCE,
         }
     }
 }
@@ -162,6 +167,8 @@ pub struct AgentEngine {
     pub(crate) lifecycle_cv: Condvar,
     pub(crate) captive_detector: RwLock<Arc<dyn CaptiveDetectorBackend>>,
     pub(crate) captive_orch: CaptiveOrchState,
+    pub(crate) network_monitor: Mutex<NetworkChangeMonitor>,
+    pub(crate) proxy_control_link: Mutex<ProxyControlLink>,
     pub(crate) license: RwLock<Option<Arc<dyn LicenseAdmission>>>,
     pub(crate) license_runtime: RwLock<Option<tokio::runtime::Handle>>,
 }
@@ -236,6 +243,8 @@ impl AgentEngine {
             lifecycle_cv: Condvar::new(),
             captive_detector: RwLock::new(Arc::new(NoopCaptiveDetector)),
             captive_orch: CaptiveOrchState::default(),
+            network_monitor: Mutex::new(NetworkChangeMonitor::default()),
+            proxy_control_link: Mutex::new(ProxyControlLink::default()),
             license: RwLock::new(None),
             license_runtime: RwLock::new(None),
         }
@@ -250,13 +259,6 @@ impl AgentEngine {
             self.config.blocklists_dir.clone(),
             self.network_ready_gate.clone(),
         );
-        self
-    }
-
-    /// Builder helper to attach a [`CaptiveDetectorBackend`] before wrapping
-    /// this engine in an `Arc`.
-    pub fn with_captive_detector(self, detector: Arc<dyn CaptiveDetectorBackend>) -> Self {
-        self.set_captive_detector(detector);
         self
     }
 

@@ -59,36 +59,27 @@ final class ProxyControlReportInteropTests: XCTestCase {
         )
     }
 
-    /// A reason the App cannot decode collapses to `unknown`, hiding why the
-    /// provider stopped intercepting. Comparing the raw-value sets catches a
-    /// case added on one side only.
-    func testBypassReasonsMatchShared() {
-        let provider = Set(
-            DNSProxyExtension.ProxyInterceptionReason.allCases.map(\.rawValue)
-        )
-        let shared = Set(
-            Shared.ProxyInterceptionReason.allCases.map(\.rawValue)
-        )
-        XCTAssertEqual(provider, shared)
-    }
-
-    /// Every provider reason must survive the wire round-trip the App performs
-    /// (`ProtectionStatusPolicy` reads the raw reason),
-    /// not just the one spot-checked above.
-    func testEveryBypassReasonDecodesIntoSharedState() throws {
+    /// A reason the core cannot read collapses to `unknown`, hiding why the
+    /// provider stopped intercepting. Every reason the provider reports must
+    /// survive the wire round trip the Agent performs and reach the core's
+    /// `protection_status` as a reason it knows.
+    func testEveryProviderBypassReasonIsKnownToTheCore() throws {
         for reason in DNSProxyExtension.ProxyInterceptionReason.allCases {
             let data = try XCTUnwrap(
                 DNSProxyExtension.ProxyInterceptionState
                     .bypass(reason).encodedReport(providerVersion: nil),
                 "encoding failed for \(reason.rawValue)"
             )
-            let report = try JSONDecoder().decode(
-                Shared.ProxyControlStateReport.self, from: data)
-            XCTAssertEqual(report.state, "bypass")
-            XCTAssertNotNil(
-                report.reason.flatMap(Shared.ProxyInterceptionReason.init(rawValue:)),
-                "App cannot decode bypass reason \(reason.rawValue)"
-            )
+            let report = try JSONDecoder().decode(Shared.ProxyControlStateReport.self, from: data)
+            let status = ProtectionStatus.evaluate(
+                ProtectionStatusInput(
+                    isEnabled: true, dnsProxyEnabled: true, extensionActive: true, availability: .loaded,
+                    servicesRunning: true, captivePortalDetected: false,
+                    provider: .init(
+                        interceptionState: report.state, interceptionReason: report.reason, forwarding: false)))
+            XCTAssertEqual(status.status, .providerBypass, reason.rawValue)
+            XCTAssertNotNil(status.bypassReason, reason.rawValue)
+            XCTAssertNotEqual(status.bypassReason, .unknown, "the core cannot read \(reason.rawValue)")
         }
     }
 }

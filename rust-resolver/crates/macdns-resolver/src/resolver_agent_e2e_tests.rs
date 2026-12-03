@@ -13,13 +13,12 @@ use crate::forward;
 use crate::history;
 use crate::http_transport_ffi::FfiUpdateHttpTransport;
 use crate::providers;
-use crate::stats;
 use crate::zones;
 use bytes::Bytes;
 use hickory_proto::op::{Message, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
-use macdns_agent::blocklist_ops::{BlocklistCategory, BlocklistSettings, CategoryLevel};
+use macdns_agent::blocklist_ops::{BlocklistSettings, CategoryConfig};
 use macdns_agent::engine::{AgentEngine, AgentEngineConfig};
 use macdns_agent::network_ready::NetworkReadyGate;
 use macdns_agent::traits::{
@@ -30,6 +29,8 @@ use macdns_agent::traits::{
     SessionBlocklistUpdateResult, SystemAgentClock,
 };
 use macdns_config::abi::{self as config_abi};
+use macdns_config::blocklist::BlocklistCategory as CategoryEntry;
+use macdns_config::blocklist_catalog::{Category, Level};
 use macdns_config::normalization;
 use macdns_config::policy_semantic::{OverrideInput, RuntimeSnapshot, ZoneInput};
 use macdns_config::policy_structural;
@@ -889,7 +890,6 @@ extendedKeyUsage=serverAuth
                 interception_state: Some("intercepting".into()),
                 interception_reason: None,
                 provider_version: Some("test".into()),
-                unreachable: Some(false),
             }
         }
 
@@ -1275,8 +1275,10 @@ fn hermetic_enable_stop_zero_host_leak_and_private_suffix_reaches_controlled_doh
     // Configure ads_tracking: normal (multi) in isolated state.json.
     let mut bl = BlocklistSettings::default_profile(paths.blocklists_dir.to_string_lossy());
     bl.enabled = true;
-    bl.categories.clear();
-    bl.set_level(CategoryLevel::Normal, BlocklistCategory::AdsTracking);
+    bl.categories = CategoryEntry::selecting(Category::AdsTracking, Level::Normal)
+        .map(CategoryConfig::from)
+        .into_iter()
+        .collect();
     assert!(
         agent_runtime().block_on(engine.blocklist().update_settings(bl, false)),
         "configuring blocklist settings before Enable must persist"
@@ -1512,15 +1514,18 @@ fn flush_cache_during_initializing_clears_restored_cache_and_dump_before_replyin
         !paths.cache_file.exists(),
         "cache dump must be removed before flush_cache returns"
     );
-    let hits_before = stats::snapshot().cache_hits;
+    let capture = history::capture::start();
     let reply = send_udp_a_query(domain, port);
-    let hits_after = stats::snapshot().cache_hits;
+    let events = capture.events_for(domain);
+    drop(capture);
     init_thread.join().unwrap();
     crate::set_init_restore_delay_ms(0);
 
     assert!(reply.is_some(), "lookup after flush must succeed");
-    assert_eq!(
-        hits_after, hits_before,
+    assert_eq!(events.len(), 1, "one lookup records one event: {events:?}");
+    assert_ne!(
+        events[0].route,
+        history::Route::Cache,
         "lookup after flush must miss the cache (restored entry cleared)"
     );
 }
@@ -1579,8 +1584,10 @@ fn live_save_updates_overrides_allowlist_and_blocklist_without_restarting() {
     let _ = engine.network_ready_gate().mark_ready("test-open", None);
     let mut bl = BlocklistSettings::default_profile(paths.blocklists_dir.to_string_lossy());
     bl.enabled = true;
-    bl.categories.clear();
-    bl.set_level(CategoryLevel::Normal, BlocklistCategory::AdsTracking);
+    bl.categories = CategoryEntry::selecting(Category::AdsTracking, Level::Normal)
+        .map(CategoryConfig::from)
+        .into_iter()
+        .collect();
     assert!(
         agent_runtime().block_on(engine.blocklist().update_settings(bl, true)),
         "live blocklist update must succeed"
@@ -2018,7 +2025,7 @@ extern "C" fn record_blocked_sampled(
 }
 
 #[test]
-fn blocked_flood_is_sampled_in_log_and_counted_in_full_by_stats_and_history() {
+fn blocked_flood_is_sampled_in_log_and_recorded_in_full_by_history() {
     let _guard = ResolverE2eGuard::acquire();
     BLOCKED_EVENTS
         .lock()
@@ -2080,8 +2087,6 @@ fn blocked_flood_is_sampled_in_log_and_counted_in_full_by_stats_and_history() {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .len();
-    let blocked_before = stats::snapshot().blocked;
-
     let flood_start = Instant::now();
     for name in &flood {
         let reply = send_udp_a_query(name, port)
@@ -2105,13 +2110,6 @@ fn blocked_flood_is_sampled_in_log_and_counted_in_full_by_stats_and_history() {
         }),
         "flood window must deliver its 50-line budget"
     );
-    let blocked_after = stats::snapshot().blocked;
-    assert_eq!(
-        blocked_after - blocked_before,
-        flood.len() as u64,
-        "stats must count all 120 blocked lookups"
-    );
-
     // Restart resolver and verify carried suppression (70) survives restart into the next window.
     assert!(engine.stop_all_services(false, false, None, false));
     assert!(engine.start_services(false, None, None, false));
@@ -2572,7 +2570,6 @@ fn system_did_wake_requests_wake_recheck_without_flushing_cache_or_tearing_down_
     let invalidations_before = detector.invalidations.load(Ordering::SeqCst);
     let profile_calls_before = host.profile_calls.load(Ordering::SeqCst);
     let network_stops_before = host.network_stop_count.load(Ordering::SeqCst);
-    let stats_before_wake = stats::snapshot();
 
     // Trigger wake.
     engine.system_did_wake(generation);
@@ -2602,22 +2599,21 @@ fn system_did_wake_requests_wake_recheck_without_flushing_cache_or_tearing_down_
     assert!(resolver.is_running());
     assert_eq!(resolver.current_session_generation(), session_before);
 
-    // Second UDP query must be served directly from cache (cache_hits + 1, cache_misses unchanged).
+    // The second UDP query must be served from the cache: wake never flushes it.
+    let capture = history::capture::start();
     let second_reply =
         send_udp_a_query(probe_domain, port).expect("post-wake UDP lookup must answer");
+    let events = capture.events_for(probe_domain);
+    drop(capture);
     assert_eq!(second_reply.rcode, ResponseCode::NoError);
     assert_eq!(
         second_reply.answers,
         vec![DnsAnswer::A("93.184.216.34".into())]
     );
-    let stats_after_wake = stats::snapshot();
+    assert_eq!(events.len(), 1, "one lookup records one event: {events:?}");
     assert_eq!(
-        stats_after_wake.cache_hits,
-        stats_before_wake.cache_hits + 1,
-        "post-wake lookup must hit cache"
-    );
-    assert_eq!(
-        stats_after_wake.cache_misses, stats_before_wake.cache_misses,
+        events[0].route,
+        history::Route::Cache,
         "system_did_wake must not flush the DNS cache"
     );
 

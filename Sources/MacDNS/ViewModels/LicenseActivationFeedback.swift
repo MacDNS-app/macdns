@@ -3,46 +3,40 @@
 
 import Shared
 
-/// What the About tab shows after an activation attempt. Success comes from the
-/// result case, never from the message text.
+/// What the About tab shows after an activation attempt. Success and the
+/// reload come from the core (`LicenseDecisions.activation`), never from the
+/// message text.
 struct LicenseActivationFeedback: Equatable {
     let message: String
     let isSuccess: Bool
+    /// The Agent may still finish the activation, so the license is read again.
+    let reloadsLicense: Bool
 
     init(outcome: Result<LicenseActivationResult, XPCError>) {
+        let decision = LicenseDecisions.activation(outcome)
+        isSuccess = decision.succeeded
+        reloadsLicense = decision.reloadLicense
+        message = Self.message(for: outcome)
+    }
+
+    private static func message(for outcome: Result<LicenseActivationResult, XPCError>) -> String {
         switch outcome {
-        case .success(let result):
-            self.init(result: result)
-        // The agent may still finish the activation after the App stops waiting.
+        case .success(.success(let message)):
+            return message
+        case .success(.alreadyActivated):
+            return "License already activated on this machine"
+        case .success(.error(let message)):
+            return message
+        case .success(.machineLimit(let limit)):
+            return "Machine limit reached (\(limit) machines)"
+        case .success(.invalidKey):
+            return "Invalid license key"
+        case .success(.networkError(let message)):
+            return "Network error: \(message)"
         case .failure(.timeout):
-            self.init(
-                message: "MacDNS did not answer in time. Press Refresh to see if the key was activated.",
-                isSuccess: false
-            )
+            return "MacDNS did not answer in time. Press Refresh to see if the key was activated."
         case .failure:
-            self.init(message: "Failed to connect to agent", isSuccess: false)
+            return "Failed to connect to agent"
         }
-    }
-
-    private init(result: LicenseActivationResult) {
-        switch result {
-        case .success(let message):
-            self.init(message: message, isSuccess: true)
-        case .alreadyActivated:
-            self.init(message: "License already activated on this machine", isSuccess: true)
-        case .error(let message):
-            self.init(message: message, isSuccess: false)
-        case .machineLimit(let limit):
-            self.init(message: "Machine limit reached (\(limit) machines)", isSuccess: false)
-        case .invalidKey:
-            self.init(message: "Invalid license key", isSuccess: false)
-        case .networkError(let message):
-            self.init(message: "Network error: \(message)", isSuccess: false)
-        }
-    }
-
-    private init(message: String, isSuccess: Bool) {
-        self.message = message
-        self.isSuccess = isSuccess
     }
 }

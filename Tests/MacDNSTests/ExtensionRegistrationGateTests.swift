@@ -103,7 +103,7 @@ final class ExtensionRegistrationGateTests: XCTestCase {
         while directory.path != "/" {
             let candidate = directory.appendingPathComponent(relativePath)
             if FileManager.default.fileExists(atPath: candidate.path) {
-                return try String(contentsOf: candidate, encoding: .utf8)
+                return try AppViewModelSource.read(candidate)
             }
             directory = directory.deletingLastPathComponent()
         }

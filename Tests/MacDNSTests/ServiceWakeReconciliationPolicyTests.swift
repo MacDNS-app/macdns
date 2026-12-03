@@ -42,10 +42,6 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
         let policy = policy(forwarding: true, proxyInterceptionState: "intercepting")
 
         XCTAssertTrue(policy.shouldEnableProxy)
-        XCTAssertEqual(
-            resolverMode(policy),
-            "This network's DNS"
-        )
     }
 
     func testStaleLifecycleGenerationCannotApply() {
@@ -166,26 +162,6 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
         }
     }
 
-    func testResolverModeReflectsProviderInterceptionState() {
-        XCTAssertEqual(
-            resolverMode(policy(proxyInterceptionState: "intercepting")),
-            "Encrypted"
-        )
-        XCTAssertEqual(
-            resolverMode(policy(forwarding: true, proxyInterceptionState: "intercepting")),
-            "This network's DNS"
-        )
-        XCTAssertEqual(
-            resolverMode(policy(proxyInterceptionState: "bypass", proxyInterceptionReason: "probeFailed")),
-            "Paused: self-check failed"
-        )
-        // Absent provider state (old Agent / provider unreachable) → unknown.
-        XCTAssertEqual(
-            resolverMode(policy()),
-            "Protection state unknown"
-        )
-    }
-
     func testWakeupGateCoalescesSignalsWhileAdvancingGeneration() {
         let gate = ServiceWakeupGate()
         let countLock = NSLock()
@@ -213,11 +189,6 @@ final class ServiceWakeReconciliationPolicyTests: XCTestCase {
         capturedLifecycleGeneration: 1,
         currentLifecycleGeneration: 1
     )
-
-    /// What the App shows for the runtime state `policy` was built from.
-    private func resolverMode(_ policy: ServiceWakeReconciliationPolicy) -> String {
-        RuntimeStatePresentationPolicy.presentation(for: policy.runtimeState).resolverMode
-    }
 
     private func policy(
         servicesRunning: Bool = true,

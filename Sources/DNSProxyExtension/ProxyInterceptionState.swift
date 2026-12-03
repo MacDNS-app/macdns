@@ -3,9 +3,9 @@
 
 import Foundation
 
-/// `CaseIterable` so `ProxyControlReportInteropTests` can assert this copy still
-/// carries the same cases as `Shared.ProxyInterceptionReason`. A reason the App
-/// cannot decode makes it report `unknown` instead of the real bypass cause.
+/// `CaseIterable` so `ProxyControlReportInteropTests` can assert the Rust
+/// `protection_status` op reads every case. A reason it cannot read makes the
+/// App report `unknown` instead of the real bypass cause.
 enum ProxyInterceptionReason: String, CaseIterable {
     case starting
     case agentUnavailable

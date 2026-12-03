@@ -57,7 +57,7 @@ final class FullCleanupAgentInstallTests: XCTestCase {
     /// Uninstall that already passed its wait. The install must not start
     /// while services stop.
     func testNoAgentInstallStartsWhileServicesStop() throws {
-        let body = try functionBody("private func installAgent(")
+        let body = try functionBody("func installAgent(")
         let refusal = try XCTUnwrap(
             body.range(of: "guard !isStoppingDNS else { throw AgentError.servicesStopping }"),
             "installAgent must refuse to start while services stop"
@@ -108,7 +108,7 @@ final class FullCleanupAgentInstallTests: XCTestCase {
         while directory.path != "/" {
             let candidate = directory.appendingPathComponent("Sources/MacDNS/ViewModels/AppViewModel.swift")
             if FileManager.default.fileExists(atPath: candidate.path) {
-                contents = try String(contentsOf: candidate, encoding: .utf8)
+                contents = try AppViewModelSource.read(candidate)
                 break
             }
             directory = directory.deletingLastPathComponent()

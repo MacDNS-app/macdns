@@ -31,8 +31,8 @@ struct DomainValidator {
     ///     `server`. Only override owners allow it.
     static func validate(_ domain: String, allowsSingleLabelHost: Bool = false) -> Result<Void, ValidationError> {
         switch inspect(domain, allowsSingleLabelHost: allowsSingleLabelHost) {
-        case .success(let inspection):
-            return verdict(inspection.error)
+        case .success(let error):
+            return verdict(error)
         case .failure(let error):
             return .failure(.message(error.localizedDescription))
         }
@@ -55,39 +55,14 @@ struct DomainValidator {
         bind(domain, validateForwardZone(domain), to: &errorBinding)
     }
 
-    /// Canonical wire form used for duplicate detection: trailing root dot
-    /// removed, labels lowercased and IDN labels encoded the way the resolver
-    /// encodes them, so `münchen.de` and `xn--mnchen-3ya.de` collide. The
-    /// lowercased input when a label cannot be encoded or the core cannot
-    /// answer: plain ASCII names still match their own records, and adding a
-    /// record is refused by `validate` anyway.
-    static func comparableDomain(_ domain: String) -> String {
-        (try? inspect(domain, allowsSingleLabelHost: true).get().comparableDomain) ?? domain.lowercased()
-    }
-
-    private struct DomainInspection {
-        let error: String?
-        let comparableDomain: String
-    }
-
+    /// The `ui_validate_domain` message for `domain`, nil when it is valid.
     private static func inspect(
         _ domain: String,
         allowsSingleLabelHost: Bool
-    ) -> Result<DomainInspection, ConfigOpError> {
+    ) -> Result<String?, ConfigOpError> {
         let op = "ui_validate_domain"
         let meta: [String: Any] = ["op": op, "domain": domain, "allows_single_label_host": allowsSingleLabelHost]
-        return ConfigOp.run(meta).flatMap { data in
-            Result {
-                guard let comparable = data["comparable_domain"] as? String else {
-                    throw ConfigOpError.malformedExchange(op: op)
-                }
-                return DomainInspection(
-                    error: try ConfigOp.nullableString(data, "error", op: op).get(),
-                    comparableDomain: comparable
-                )
-            }
-            .mapError { $0 as? ConfigOpError ?? .malformedExchange(op: op) }
-        }
+        return ConfigOp.run(meta).flatMap { ConfigOp.nullableString($0, "error", op: op) }
     }
 
     // MARK: - IP Addresses

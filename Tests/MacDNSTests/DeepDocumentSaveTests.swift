@@ -32,15 +32,6 @@ final class DeepDocumentSaveTests: XCTestCase {
         XCTAssertNotNil(ConfigOp.storeDocument(document))
     }
 
-    func testCanonicalPayloadReadsTheNestingStateJSONHolds() throws {
-        let payload = try ConfigRevisionPolicy.canonicalPayload(
-            ["configRevision": 3, "deep": Self.deep, "isEnabled": true]
-        )
-        let expected = #"{"deep":"# + String(repeating: "[", count: 512) + String(repeating: "]", count: 512)
-            + #","isEnabled":true}"#
-        XCTAssertEqual(String(decoding: payload, as: UTF8.self), expected)
-    }
-
     /// The edit base and the authoritative document both hold the deep value:
     /// a conflict from an Agent-owned revision bump resends the edit instead
     /// of dropping it as unprovable.

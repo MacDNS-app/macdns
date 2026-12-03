@@ -89,7 +89,80 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
         XCTAssertEqual(try readBlocklistSettings(agent).enabled, false)
     }
 
+    /// `saveFullConfigData` hands the App's bytes to the engine untouched, so
+    /// the engine's admission sees exactly what the App wrote, including a
+    /// history integer written as `30.0`, which a `[String: Any]` round trip
+    /// would turn into `30`.
+    func testSaveFullConfigDataHandsTheBytesToTheEngineUntouched() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let agent = MacDNSAgent(
+            environment: AgentTestEnvironment.isolated(
+                stateRoot: try makeHermeticTempDir(),
+                resolverPort: try AgentTestEnvironment.allocateFreeLoopbackPort()
+            )
+        )
+        let readExp = expectation(description: "readFullConfig replied")
+        var readData: Data?
+        agent.readFullConfig { data in
+            readData = data
+            readExp.fulfill()
+        }
+        wait(for: [readExp], timeout: 10)
+        let revision = try XCTUnwrap(FullConfigReadResponse.decoded(from: readData)?.extractedRevision)
+
+        let committed = try saveFullConfigData(
+            agent,
+            #"{"configRevision":\#(revision),"isEnabled":false,"prefetchEnabled":false}"#
+        )
+        XCTAssertEqual(committed.status, .committed)
+        XCTAssertEqual(committed.authoritativeRevision, revision + 1)
+
+        for rejected in [
+            #"{"configRevision":\#(revision + 1),"isEnabled":false,"queryHistoryRetentionDays":30.0}"#,
+            #"{"configRevision":"#,
+            "",
+        ] {
+            let response = try saveFullConfigData(agent, rejected)
+            XCTAssertEqual(response.status, .rejected, rejected)
+            XCTAssertEqual(response.rejectionReason, .invalidConfiguration, rejected)
+        }
+
+        let integer = try saveFullConfigData(
+            agent,
+            #"{"configRevision":\#(revision + 1),"isEnabled":false,"queryHistoryRetentionDays":30}"#
+        )
+        XCTAssertEqual(integer.status, .committed, "only the float form is refused")
+    }
+
+    /// A `Data` argument already limits NSXPC to `NSData`, the restriction
+    /// `FullConfigPayloadPolicy` sets by hand for the dictionary of
+    /// `saveFullConfig(config:)`.
+    func testSaveFullConfigDataAcceptsOnlyData() {
+        let interface = NSXPCInterface(with: MacDNSXPCProtocol.self)
+        FullConfigPayloadPolicy.restrictPayloadClasses(on: interface)
+
+        let classes = interface.classes(
+            for: #selector(MacDNSXPCProtocol.saveFullConfigData(_:withReply:)),
+            argumentIndex: 0,
+            ofReply: false
+        )
+        XCTAssertEqual(classes.map { "\($0)" }, ["NSData"])
+    }
+
     // MARK: - Helpers
+
+    private func saveFullConfigData(_ agent: MacDNSAgent, _ json: String) throws -> FullConfigSaveResponse {
+        let box = SyncBox<Data?>(nil)
+        let sem = DispatchSemaphore(value: 0)
+        agent.saveFullConfigData(Data(json.utf8)) { data in
+            box.set(data)
+            sem.signal()
+        }
+        XCTAssertEqual(sem.wait(timeout: .now() + Self.replyBudget), .success)
+        return try XCTUnwrap(FullConfigSaveResponse.decoded(from: box.get()))
+    }
 
     private func readRuntimeState(_ agent: MacDNSAgent) throws -> AgentRuntimeStateSnapshot {
         let box = SyncBox<Data?>(nil)

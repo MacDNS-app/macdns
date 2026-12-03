@@ -42,6 +42,47 @@ pub(crate) fn boolean(meta: &JsonObject, field: &str) -> Result<bool, OpError> {
     }
 }
 
+/// A field that must be present and is either `true`, `false` or `null`.
+pub(crate) fn nullable_boolean(meta: &JsonObject, field: &str) -> Result<Option<bool>, OpError> {
+    match meta.get(field) {
+        Some(RawJsonValue::Null) => Ok(None),
+        Some(RawJsonValue::Bool(value)) => Ok(Some(*value)),
+        Some(_) => Err(invalid(format!("meta.{field} must be a boolean or null"))),
+        None => Err(invalid(format!("meta.{field} is required"))),
+    }
+}
+
+/// A string field whose value is one of `choices`.
+pub(crate) fn choice(
+    meta: &JsonObject,
+    field: &str,
+    choices: &[&'static str],
+) -> Result<&'static str, OpError> {
+    let value = string(meta, field)?;
+    choices
+        .iter()
+        .find(|choice| **choice == value)
+        .copied()
+        .ok_or_else(|| {
+            invalid(format!(
+                "meta.{field} must be one of {}",
+                choices.join(", ")
+            ))
+        })
+}
+
+/// A number whose exact value is an integer in `0..=i64::MAX`.
+pub(crate) fn non_negative_integer(meta: &JsonObject, field: &str) -> Result<i64, OpError> {
+    match meta.get(field) {
+        Some(RawJsonValue::Number(number)) => number
+            .to_exact_i64()
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| invalid(format!("meta.{field} must be an integer >= 0"))),
+        Some(_) => Err(invalid(format!("meta.{field} must be an integer"))),
+        None => Err(invalid(format!("meta.{field} is required"))),
+    }
+}
+
 /// A field that must be present and is an array of strings.
 pub(crate) fn string_array(meta: &JsonObject, field: &str) -> Result<Vec<String>, OpError> {
     nullable_string_array(meta, field)?

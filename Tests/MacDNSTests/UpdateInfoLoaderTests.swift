@@ -9,7 +9,7 @@ import XCTest
 
 @MainActor
 final class UpdateInfoLoaderTests: XCTestCase {
-    private let info = UpdateInfo(currentVersion: "1.0.0", latestVersion: "2.0.0")
+    private let info = UpdateInfo(currentVersion: "1.0.0", latestVersion: "2.0.0", isUpdateAvailable: true)
 
     func testTransientCacheFailureRecoversWithoutAnotherDarwinNotification() async {
         var reads = 0
@@ -52,7 +52,7 @@ final class UpdateInfoLoaderTests: XCTestCase {
         loader.refresh(presentIfAvailable: false)
         await waitUntil { cache.reads == 1 }
         for _ in 0..<20 { loader.refresh(presentIfAvailable: true) }
-        cache.resolve(UpdateInfo(currentVersion: "1.0.0", latestVersion: "1.0.0"))
+        cache.resolve(UpdateInfo(currentVersion: "1.0.0", latestVersion: "1.0.0", isUpdateAvailable: false))
         await waitUntil { cache.reads == 2 }
         cache.resolve(info)
         await waitUntil { loader.isIdle }

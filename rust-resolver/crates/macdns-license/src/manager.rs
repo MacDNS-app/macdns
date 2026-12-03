@@ -45,18 +45,6 @@ const TRIAL_DURATION_SECS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
 /// Maximum interval between periodic validations while services run (2 hours).
 const VALIDATION_INTERVAL_SECS: f64 = 2.0 * 60.0 * 60.0;
 
-/// Maps [`LicenseStatus`] to the stable integer code used by the C FFI status callback.
-pub const fn license_status_code(status: LicenseStatus) -> i32 {
-    match status {
-        LicenseStatus::Trial => 0,
-        LicenseStatus::TrialExpired => 1,
-        LicenseStatus::Valid => 2,
-        LicenseStatus::Expired => 3,
-        LicenseStatus::Invalid => 4,
-        LicenseStatus::Unknown => 5,
-    }
-}
-
 fn default_account_id() -> String {
     verifier::ACCOUNT_ID.to_string()
 }
@@ -149,21 +137,6 @@ pub enum LicenseActivationResult {
     MachineLimit(i64),
     InvalidKey,
     NetworkError(String),
-}
-
-impl LicenseActivationResult {
-    pub const fn is_success(&self) -> bool {
-        matches!(self, Self::Success(_) | Self::AlreadyActivated)
-    }
-
-    pub fn error_message(&self) -> Option<String> {
-        match self {
-            Self::Success(_) | Self::AlreadyActivated => None,
-            Self::Error(msg) | Self::NetworkError(msg) => Some(msg.clone()),
-            Self::InvalidKey => Some("Invalid license key".to_string()),
-            Self::MachineLimit(limit) => Some(format!("Machine limit reached ({limit})")),
-        }
-    }
 }
 
 /// Deadline-bound admission decision produced by a validation attempt.
@@ -796,6 +769,7 @@ impl LicenseManager {
     }
 
     /// Returns whether a periodic validation timer is currently armed.
+    #[cfg(feature = "test-hooks")]
     pub fn is_validation_scheduled(&self) -> bool {
         let timer = self.inner.lock_timer();
         timer
@@ -805,6 +779,7 @@ impl LicenseManager {
     }
 
     /// Awaits the in-flight license retry loop, if any.
+    #[cfg(feature = "test-hooks")]
     pub async fn wait_for_pending_retry(&self) {
         let rx = { self.inner.lock_retry().done_rx.clone() };
         if let Some(mut rx) = rx {
@@ -3558,7 +3533,7 @@ mod tests {
         );
 
         let ok = manager.activate_license("GOOD-KEY").await;
-        assert!(ok.is_success());
+        assert!(matches!(ok, LicenseActivationResult::Success(_)), "{ok:?}");
         assert_eq!(
             manager.get_license_info().await.status,
             LicenseStatus::Valid
@@ -3566,7 +3541,7 @@ mod tests {
 
         // Entering a suspended candidate key must NOT overwrite GOOD-KEY.
         let bad = manager.activate_license("BAD-KEY").await;
-        assert!(!bad.is_success());
+        assert!(matches!(bad, LicenseActivationResult::Error(_)), "{bad:?}");
         let info = manager.get_license_info().await;
         assert_eq!(info.status, LicenseStatus::Valid);
         assert_eq!(info.license_key.as_deref(), Some("GOOD-KEY"));
@@ -3648,7 +3623,7 @@ mod tests {
         );
         manager.initialize().await;
         let res = manager.activate_license("BAD-KEY").await;
-        assert!(!res.is_success());
+        assert!(matches!(res, LicenseActivationResult::Error(_)), "{res:?}");
 
         let saved: Value = serde_json::from_slice(&std::fs::read(&license_path).unwrap()).unwrap();
         assert_eq!(saved["lastValidatedAt"].as_f64(), Some(exact_ref_date));
@@ -3718,7 +3693,10 @@ mod tests {
         );
 
         let result = manager.activate_license("GOOD-KEY").await;
-        assert!(!result.is_success());
+        assert!(
+            matches!(result, LicenseActivationResult::Error(_)),
+            "{result:?}"
+        );
         assert!(!manager.cached_service_allowed());
         let info = manager.get_license_info().await;
         assert_eq!(info.status, LicenseStatus::Unknown);

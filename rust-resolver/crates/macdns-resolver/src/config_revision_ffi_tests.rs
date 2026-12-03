@@ -4,7 +4,7 @@
 //! FFI tests for the revision store ops reached through
 //! `dns_config_store_json`. The rules themselves are
 //! tested in `macdns_config::store_revision` and over the fixtures in
-//! `macdns-config/tests/store_fixtures.rs`.
+//! `macdns-config/src/store_fixture_tests.rs`.
 
 use super::{dns_config_free_json, dns_config_store_json};
 use serde_json::{json, Value};

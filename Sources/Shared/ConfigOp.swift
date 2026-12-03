@@ -151,6 +151,25 @@ public enum ConfigOp {
         return .success(number.boolValue)
     }
 
+    /// `data[key]` read as one of `T`'s raw values, or a schema failure.
+    public static func choice<T: RawRepresentable>(
+        _ data: [String: Any], _ key: String, op: String
+    ) -> Result<T, ConfigOpError> where T.RawValue == String {
+        guard let raw = data[key] as? String, let value = T(rawValue: raw) else {
+            return .failure(.malformedExchange(op: op))
+        }
+        return .success(value)
+    }
+
+    /// `data[key]` read as one of `T`'s raw values, `nil` for JSON null, or a
+    /// schema failure.
+    public static func nullableChoice<T: RawRepresentable>(
+        _ data: [String: Any], _ key: String, op: String
+    ) -> Result<T?, ConfigOpError> where T.RawValue == String {
+        if data[key] is NSNull { return .success(nil) }
+        return choice(data, key, op: op).map { $0 }
+    }
+
     private static func isInteger(_ number: NSNumber) -> Bool {
         CFGetTypeID(number) != CFBooleanGetTypeID() && !CFNumberIsFloatType(number)
     }

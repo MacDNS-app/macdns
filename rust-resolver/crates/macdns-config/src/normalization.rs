@@ -323,6 +323,24 @@ pub fn admitted_history_settings(document: &JsonObject) -> Result<HistorySetting
     read_history(document, IntegerSpelling::Integer)
 }
 
+/// The first history integer key of a client payload whose number is written
+/// with a fraction or an exponent (`30.0`, `3e1`), the wrong type at the XPC
+/// boundary. `prepare_full_config_save` refuses such a payload whatever the
+/// value, before merging it with the persisted document.
+pub fn history_integer_written_as_float(document: &JsonObject) -> Option<&'static str> {
+    [
+        HISTORY_RETENTION_DAYS_KEY,
+        HISTORY_POPULAR_COUNT_KEY,
+        HISTORY_POPULAR_DAYS_KEY,
+    ]
+    .into_iter()
+    .find(|key| matches!(document.get(key), Some(RawJsonValue::Number(number)) if written_as_float(number)))
+}
+
+fn written_as_float(number: &RawNumber) -> bool {
+    number.as_str().contains(['.', 'e', 'E'])
+}
+
 fn read_history(
     document: &JsonObject,
     spelling: IntegerSpelling,
@@ -388,7 +406,7 @@ fn history_integer(
     match (document.get(key), spelling) {
         (None, _) => Ok(i64::from(default)),
         (Some(RawJsonValue::Number(number)), IntegerSpelling::Integer)
-            if number.as_str().contains(['.', 'e', 'E']) =>
+            if written_as_float(number) =>
         {
             Err(HistoryError::WrongType { key })
         }

@@ -29,7 +29,6 @@ import Foundation
 import Shared
 
 private typealias DnsLifecycleStateFn = @convention(c) () -> Int32
-private typealias DnsIsReadyFn = @convention(c) () -> Int32
 private typealias DnsConfigureProxyControlFn =
     @convention(c) (UnsafePointer<UInt8>, Int, UnsafePointer<UInt8>, Int) -> Int32
 private typealias DnsClearProxyControlFn = @convention(c) () -> Int32
@@ -80,7 +79,6 @@ final class ResolverModule {
 
     private var bindingsLoaded = false
     private var fnLifecycleState: DnsLifecycleStateFn?
-    private var fnIsReady: DnsIsReadyFn?
     private var fnConfigureProxyControl: DnsConfigureProxyControlFn?
     private var fnClearProxyControl: DnsClearProxyControlFn?
     private var fnSetBlockedSampledCallback: DnsSetBlockedSampledCbFn?
@@ -126,7 +124,6 @@ final class ResolverModule {
             }
 
             fnLifecycleState = sym("dns_lifecycle_state")
-            fnIsReady = sym("dns_is_ready")
             fnConfigureProxyControl = sym("dns_configure_proxy_control")
             fnClearProxyControl = sym("dns_clear_proxy_control")
             fnSetBlockedSampledCallback = sym("dns_set_blocked_sampled_callback")
@@ -158,7 +155,6 @@ final class ResolverModule {
 
     private func requiredSymbolsBoundLocked() -> Bool {
         fnLifecycleState != nil
-            && fnIsReady != nil
             && fnConfigureProxyControl != nil
             && fnClearProxyControl != nil
     }
@@ -336,8 +332,6 @@ final class ResolverModule {
         }
         return lifecycleState?() == 0
     }
-
-    func isRunning() -> Bool { (fnIsReady?() ?? 0) == 1 }
 
     func configureProxyControl(sessionID: Data, key: Data) -> Bool {
         guard load(), let fnConfigureProxyControl,

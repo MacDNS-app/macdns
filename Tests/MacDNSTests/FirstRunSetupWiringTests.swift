@@ -70,7 +70,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// A request fired without waiting would reach macOS together with the
     /// local network request the resolver raises.
     func testTheSetupNeverAsksBeforeTheResolverWithoutWaiting() throws {
-        let body = try functionBody("private func awaitFirstRunNotificationAnswer(")
+        let body = try functionBody("func awaitFirstRunNotificationAnswer(")
         XCTAssertFalse(body.contains("requestNotificationPermission()"))
         let decision = try XCTUnwrap(body.range(of: "FirstRunNotificationWait.request("))
         let request = try XCTUnwrap(body.range(of: "requestNotificationAuthorization()"))
@@ -80,7 +80,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// "Skip" before the wait starts must not move the request to the moment
     /// the resolver raises the local network request.
     func testASkippedQuestionIsHandledWithoutTheRequestAfterProtectionStarts() throws {
-        let body = try functionBody("private func awaitFirstRunNotificationAnswer(")
+        let body = try functionBody("func awaitFirstRunNotificationAnswer(")
         let skipped = try XCTUnwrap(body.range(of: "case .skipped:"))
         let afterSkipped = body[skipped.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(afterSkipped.hasPrefix("return true"), "a skipped question counts as handled")
@@ -98,7 +98,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     }
 
     func testASupersededAttemptEndsItsSetup() throws {
-        let body = try functionBody("private func reportFreshInstallSetupOutcome(")
+        let body = try functionBody("func reportFreshInstallSetupOutcome(")
         let skip = try XCTUnwrap(body.range(of: "FreshInstallSetupPolicy.reportsAttempt("))
         let release = try XCTUnwrap(
             body.range(
@@ -110,7 +110,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     }
 
     func testSetupRunningFollowsTheSetupGeneration() throws {
-        let body = try functionBody("private var freshInstallSetupGeneration: UInt64? {")
+        let body = try functionBody("var freshInstallSetupGeneration: UInt64? {")
         XCTAssertTrue(body.contains("didSet {"))
         XCTAssertTrue(body.contains("freshInstallSetupRunning = freshInstallSetupGeneration != nil"))
     }
@@ -137,7 +137,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// The DNS filtering request is the registration that `activate` runs
     /// after the closure. A superseded attempt must never register.
     func testTheDNSFilterGateRunsInsideTheActivationBeforeTheRegistration() throws {
-        let body = try functionBody("private func ensureDNSProxyConfigured(")
+        let body = try functionBody("func ensureDNSProxyConfigured(")
         let activate = try XCTUnwrap(body.range(of: "try await extensionManager.activate(beforeRegistering: {"))
         let setupOnly = try XCTUnwrap(body.range(of: "guard let self, let setupGeneration else { return }"))
         let gate = try gateRange(.dnsFilter, in: body)
@@ -199,7 +199,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// during the extension activation, which the generation `didSet` cannot
     /// end. The gate checks the attempt's lifecycle right before it starts.
     func testAGateNeverStartsForASupersededAttempt() throws {
-        let body = try functionBody("private func awaitFirstRunContinue(")
+        let body = try functionBody("func awaitFirstRunContinue(")
         XCTAssertTrue(body.contains("generation: UInt64"))
         let check = try XCTUnwrap(
             body.range(
@@ -215,7 +215,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
         for step in ["networkExtension", "notifications"] {
             XCTAssertTrue(enable[try gateRange(step, in: enable)].contains("generation: lifecycleGeneration"), step)
         }
-        let proxy = try functionBody("private func ensureDNSProxyConfigured(")
+        let proxy = try functionBody("func ensureDNSProxyConfigured(")
         XCTAssertTrue(proxy[try gateRange(.dnsFilter, in: proxy)].contains("generation: setupGeneration"))
         XCTAssertTrue(enable.contains("await awaitFirstRunNotificationAnswer(generation: lifecycleGeneration)"))
     }
@@ -223,7 +223,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// The authorization refresh suspends, so a Disable can land between it
     /// and the wait. Neither the wait nor the macOS request may follow it.
     func testTheNotificationWaitAndRequestNeverRunForASupersededAttempt() throws {
-        let body = try functionBody("private func awaitFirstRunNotificationAnswer(")
+        let body = try functionBody("func awaitFirstRunNotificationAnswer(")
         XCTAssertTrue(body.contains("generation: UInt64"))
         let refresh = try XCTUnwrap(body.range(of: "await refreshNotificationAuthorization()"))
         let check = try XCTUnwrap(
@@ -252,7 +252,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     }
 
     func testAGateWaitsOnlyByTheGateDecision() throws {
-        let body = try functionBody("private func awaitFirstRunContinue(")
+        let body = try functionBody("func awaitFirstRunContinue(")
         let decision = try XCTUnwrap(body.range(of: "FirstRunContinueGate.waits("))
         let wait = try XCTUnwrap(body.range(of: "await gate.wait()"))
         XCTAssertLessThan(decision.lowerBound, wait.lowerBound)
@@ -266,7 +266,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
         let open = try functionBody("private func openFirstRunContinueGate(")
         XCTAssertTrue(open.contains("firstRunContinueGate?.open()"))
         XCTAssertTrue(open.contains("firstRunAwaitingContinue = nil"))
-        let gate = try functionBody("private func awaitFirstRunContinue(")
+        let gate = try functionBody("func awaitFirstRunContinue(")
         let wait = try XCTUnwrap(gate.range(of: "await gate.wait()"))
         XCTAssertTrue(gate[wait.upperBound...].contains("firstRunAwaitingContinue = nil"))
     }
@@ -285,7 +285,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// While a setup with the window open owns the attempt, a late approval
     /// leaves the registration to the resumed Enable and its Continue.
     func testLateRegistrationDeferralFollowsTheOpenWindowAndTheSetup() throws {
-        let update = try functionBody("private func updateLateProviderRegistrationDeferral(")
+        let update = try functionBody("func updateLateProviderRegistrationDeferral(")
         XCTAssertTrue(update.contains("FreshInstallSetupPolicy.defersLateProviderRegistration("))
         XCTAssertTrue(update.contains("windowOpen: firstRunWindowOpen"))
         XCTAssertTrue(update.contains("setupGeneration: freshInstallSetupGeneration"))
@@ -293,11 +293,11 @@ final class FirstRunSetupWiringTests: XCTestCase {
         XCTAssertTrue(
             try functionBody("var firstRunWindowOpen = false {").contains("updateLateProviderRegistrationDeferral()"))
         XCTAssertTrue(
-            try functionBody("private var freshInstallSetupGeneration: UInt64? {").contains(
+            try functionBody("var freshInstallSetupGeneration: UInt64? {").contains(
                 "updateLateProviderRegistrationDeferral()")
         )
         XCTAssertTrue(
-            try functionBody("private var dnsLifecycleGeneration: UInt64 = 0 {").contains(
+            try functionBody("var dnsLifecycleGeneration: UInt64 = 0 {").contains(
                 "updateLateProviderRegistrationDeferral()")
         )
         let source = try sourceFile()
@@ -307,7 +307,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// A setup that waits for an approval keeps its generation, so the
     /// deferral holds through a late approval while the window is open.
     func testAnAttemptWaitingForApprovalKeepsTheSetup() throws {
-        let body = try functionBody("private func reportFreshInstallSetupOutcome(")
+        let body = try functionBody("func reportFreshInstallSetupOutcome(")
         let waiting = try XCTUnwrap(body.range(of: "case .waitingForApproval:"))
         let afterWaiting = body[waiting.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertTrue(afterWaiting.hasPrefix("return"))
@@ -327,7 +327,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// waiting on a gate or the notification answer wakes it, so it sees the
     /// changed lifecycle in its check and frees Enable.
     func testEveryLifecycleChangeEndsTheFirstRunWaits() throws {
-        let body = try functionBody("private var dnsLifecycleGeneration: UInt64 = 0 {")
+        let body = try functionBody("var dnsLifecycleGeneration: UInt64 = 0 {")
         XCTAssertTrue(body.contains("endFirstRunWaits()"))
     }
 
@@ -448,7 +448,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     }
 
     func testSetupAlertsShowOnlyWhileTheWindowIsClosed() throws {
-        let body = try functionBody("private func reportFreshInstallSetupOutcome(")
+        let body = try functionBody("func reportFreshInstallSetupOutcome(")
         let cases = body.components(separatedBy: "case .").dropFirst()
         let presenting = cases.filter { $0.contains("FreshInstallSetupAlert.") }
         XCTAssertEqual(presenting.count, 2, "the restart and failure alerts are expected")
@@ -463,7 +463,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     }
 
     func testReportPublishesTheOutcome() throws {
-        let body = try functionBody("private func reportFreshInstallSetupOutcome(")
+        let body = try functionBody("func reportFreshInstallSetupOutcome(")
         let publish = try XCTUnwrap(body.range(of: "freshInstallSetupOutcome = outcome"))
         let firstCase = try XCTUnwrap(body.range(of: "case .waitingForApproval"))
         XCTAssertLessThan(publish.lowerBound, firstCase.lowerBound, "waiting for approval is published too")
@@ -481,7 +481,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
     /// The window shows the failure as the alert does: with the status message
     /// from when the attempt failed, not one that changed afterwards.
     func testReportKeepsTheFailureMessageWithTheOutcome() throws {
-        let body = try functionBody("private func reportFreshInstallSetupOutcome(")
+        let body = try functionBody("func reportFreshInstallSetupOutcome(")
         let publish = try XCTUnwrap(body.range(of: "freshInstallSetupOutcome = outcome"))
         let message = try XCTUnwrap(
             body.range(of: "freshInstallSetupFailureMessage = outcome == .failed ? statusMessage : nil"))
@@ -548,7 +548,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
         while directory.path != "/" {
             let candidate = directory.appendingPathComponent(relativePath)
             if FileManager.default.fileExists(atPath: candidate.path) {
-                return try String(contentsOf: candidate, encoding: .utf8)
+                return try AppViewModelSource.read(candidate)
             }
             directory = directory.deletingLastPathComponent()
         }
@@ -565,7 +565,7 @@ final class FirstRunSetupWiringTests: XCTestCase {
         while directory.path != "/" {
             let candidate = directory.appendingPathComponent(relativePath)
             if FileManager.default.fileExists(atPath: candidate.path) {
-                contents = try String(contentsOf: candidate, encoding: .utf8)
+                contents = try AppViewModelSource.read(candidate)
                 break
             }
             directory = directory.deletingLastPathComponent()

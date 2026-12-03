@@ -160,26 +160,6 @@ impl KeygenClientConfig {
         })
     }
 
-    /// `POST /v1/accounts/{account}/machines`.
-    pub fn build_activate_machine_request(
-        &self,
-        license_key: &str,
-        license_id: &str,
-        fingerprint: &str,
-    ) -> Result<KeygenHttpRequest, String> {
-        let metadata = MachineHostMetadata {
-            machine_name: self.machine_name.clone(),
-            username: self.username.clone(),
-            hostname: self.hostname.clone(),
-        };
-        self.build_activate_machine_request_with_metadata(
-            license_key,
-            license_id,
-            fingerprint,
-            &metadata,
-        )
-    }
-
     /// `POST /v1/accounts/{account}/machines` with caller-supplied lazy host metadata.
     pub fn build_activate_machine_request_with_metadata(
         &self,
@@ -272,20 +252,6 @@ impl KeygenClientConfig {
             body: None,
             timeout: self.request_timeout,
         }
-    }
-
-    /// `POST /v1/accounts/{account}/licenses` to create a trial license.
-    pub fn build_register_trial_request(
-        &self,
-        trial_token: &str,
-        fingerprint: &str,
-    ) -> Result<KeygenHttpRequest, String> {
-        let metadata = MachineHostMetadata {
-            machine_name: self.machine_name.clone(),
-            username: self.username.clone(),
-            hostname: self.hostname.clone(),
-        };
-        self.build_register_trial_request_with_metadata(trial_token, fingerprint, &metadata)
     }
 
     /// `POST /v1/accounts/{account}/licenses` with caller-supplied lazy host metadata.
@@ -437,8 +403,13 @@ mod tests {
     #[test]
     fn activate_machine_and_register_trial_requests_match_keygen_schema() {
         let cfg = sample_config();
+        let metadata = MachineHostMetadata {
+            machine_name: "Test Mac".to_string(),
+            username: "tester".to_string(),
+            hostname: "test.local".to_string(),
+        };
         let act = cfg
-            .build_activate_machine_request("KEY-1", "lic-1", "fp-1")
+            .build_activate_machine_request_with_metadata("KEY-1", "lic-1", "fp-1", &metadata)
             .expect("activate");
         assert_eq!(act.method, "POST");
         assert!(act
@@ -454,7 +425,7 @@ mod tests {
         );
 
         let trial = cfg
-            .build_register_trial_request("tok-1", "fp-1")
+            .build_register_trial_request_with_metadata("tok-1", "fp-1", &metadata)
             .expect("trial");
         assert_eq!(trial.method, "POST");
         assert!(trial

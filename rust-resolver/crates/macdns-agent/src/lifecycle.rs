@@ -223,8 +223,8 @@ impl AgentEngine {
     }
 
     /// Mutates captive-portal / forwarding bridge fields under `lifecycle_mu`
-    /// and notifies waiters, keeping Rust as the single source of truth while
-    /// captive orchestration finishes migrating.
+    /// and notifies waiters, so a test can stage a lifecycle state directly.
+    #[cfg(feature = "test-hooks")]
     pub fn update_captive_bridge_state(&self, update: impl FnOnce(&mut LifecycleState)) {
         {
             let mut state = self.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -311,6 +311,7 @@ impl AgentEngine {
 
     /// Monotonically advances `forwarding_transition_generation` from the
     /// current state under `lifecycle_mu` and returns the new generation.
+    #[cfg(feature = "test-hooks")]
     pub fn bump_forwarding_transition_generation(&self) -> u64 {
         let next = {
             let mut state = self.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -627,10 +628,7 @@ impl AgentEngine {
             state.lifecycle_generation
         };
 
-        if !self
-            .host
-            .start_network_monitor(callback_lifecycle_generation)
-        {
+        if !self.start_network_monitoring(callback_lifecycle_generation) {
             log::error!("Cannot start network monitor");
             rollback_start();
             return false;
@@ -645,7 +643,7 @@ impl AgentEngine {
         };
         if !monitors_still_current {
             self.host.stop_wake_monitor();
-            self.host.stop_network_monitor();
+            self.stop_network_monitoring();
             log::info!("Stop occurred during start — aborting");
             rollback_start();
             return false;
@@ -682,7 +680,7 @@ impl AgentEngine {
             return false;
         }
 
-        if self.host.is_network_connected() {
+        if self.network_connected() {
             self.enqueue_captive_recheck_internal(
                 CaptiveRecheckTrigger::ServiceStart,
                 callback_lifecycle_generation,
@@ -819,7 +817,7 @@ impl AgentEngine {
         // Request bypass and wake the Extension before resolver teardown (`J16`).
         let _ = self.apply_proxy_readiness_actions(&policies::proxy_readiness_stop_actions());
 
-        self.host.proxy_control_disconnect();
+        self.disconnect_proxy_control();
 
         let mut resolver_stopped = true;
         if !self.resolver.is_stopped() {
@@ -832,7 +830,7 @@ impl AgentEngine {
             self.license_set_services_running(true);
         }
 
-        self.host.stop_network_monitor();
+        self.stop_network_monitoring();
 
         if preserve_captive_state {
             let should_restore_monitoring = {
@@ -843,9 +841,8 @@ impl AgentEngine {
                     && state.has_approval()
             };
             if should_restore_monitoring {
-                let monitoring_restored = self
-                    .host
-                    .start_network_monitor(callback_lifecycle_generation);
+                let monitoring_restored =
+                    self.start_network_monitoring(callback_lifecycle_generation);
                 if monitoring_restored {
                     self.host.start_wake_monitor(callback_lifecycle_generation);
                     let committed = {
@@ -863,7 +860,7 @@ impl AgentEngine {
                     };
                     if !committed {
                         self.host.stop_wake_monitor();
-                        self.host.stop_network_monitor();
+                        self.stop_network_monitoring();
                     }
                 } else {
                     log::error!(

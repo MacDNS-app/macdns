@@ -200,17 +200,6 @@ pub(crate) fn timestamp(meta: &JsonObject) -> Result<RawNumber, OpError> {
     }
 }
 
-fn integer(meta: &JsonObject, field: &str) -> Result<i64, OpError> {
-    match meta.get(field) {
-        Some(RawJsonValue::Number(number)) => number
-            .to_exact_i64()
-            .filter(|value| *value >= 0)
-            .ok_or_else(|| op_meta::invalid(format!("meta.{field} must be an integer >= 0"))),
-        Some(_) => Err(op_meta::invalid(format!("meta.{field} must be an integer"))),
-        None => Err(op_meta::invalid(format!("meta.{field} is required"))),
-    }
-}
-
 fn doc1(request: &OpRequest<'_>) -> Result<JsonObject, OpError> {
     request
         .doc1
@@ -319,7 +308,7 @@ fn run_cas_save_app_fallback(request: &OpRequest<'_>) -> Result<Value, OpError> 
         ],
     )?;
     let path = state_path(request.meta)?;
-    let expected = integer(request.meta, "expected_revision")?;
+    let expected = op_meta::non_negative_integer(request.meta, "expected_revision")?;
     let timestamp = timestamp(request.meta)?;
     let preserve_last_updated =
         op_meta::boolean(request.meta, "preserve_persisted_blocklist_last_updated")?;
@@ -447,7 +436,9 @@ fn run_prepare_full_config_save(request: &OpRequest<'_>) -> Result<Value, OpErro
 }
 
 fn prepare(path: &Path, client: &JsonObject) -> Prepared {
-    if admit_policy(client).is_err() {
+    if admit_policy(client).is_err()
+        || normalization::history_integer_written_as_float(client).is_some()
+    {
         return Prepared::refused("invalid_configuration");
     }
     let Ok(_guard) = lock(path, false) else {

@@ -11,11 +11,8 @@ struct OverviewSection: View {
     @State private var showFlushSuccess = false
     @State private var showFlushError = false
 
-    private var tone: SettingsStatusTone {
-        SettingsStatusTone.tone(
-            availability: viewModel.persistedStateAvailability,
-            status: viewModel.protectionDisplayState.statusPolicy.status
-        )
+    private var tone: ProtectionStatus.Tone {
+        viewModel.protectionStatus.tone
     }
 
     private var enabledBlocklistCategoryCount: Int {
@@ -94,7 +91,8 @@ struct OverviewSection: View {
     private var isProtecting: Bool { tone == .active || tone == .degraded }
 
     private var headline: String {
-        viewModel.persistedStateAvailability.protectionHeadlineOverride ?? viewModel.protectionDisplayState.headline
+        viewModel.persistedStateAvailability.protectionHeadlineOverride
+            ?? ProtectionStatusPolicy.headline(for: viewModel.protectionStatus)
     }
 
     /// When protection is active the status message only repeats the headline, so the
@@ -240,9 +238,7 @@ struct OverviewSection: View {
     @ViewBuilder
     private var health: some View {
         SettingsRow("System Extension") {
-            switch HealthRowsPolicy.systemExtension(
-                extensionActive: viewModel.extensionActive, viewModel.protectionDisplayState)
-            {
+            switch viewModel.protectionStatus.healthSystemExtension {
             case .extensionActive: StatusIndicator("Active", color: .statusHealthy)
             case .installed: StatusIndicator("Installed", color: .secondary)
             case .inactive: StatusIndicator("Inactive", color: .secondary)
@@ -250,13 +246,15 @@ struct OverviewSection: View {
         }
         SettingsDivider()
         SettingsRow("DNS Lookups", detail: "Whether this Mac's lookups reach MacDNS") {
-            switch HealthRowsPolicy.interception(viewModel.protectionDisplayState) {
+            switch viewModel.protectionStatus.healthInterception {
             case .off:
                 StatusIndicator("Off", color: .secondary)
             case .intercepting:
                 StatusIndicator("Through MacDNS", color: .statusHealthy)
-            case .bypass(let reason):
-                StatusIndicator(ProtectionStatusPolicy.pausedMessage(reason: reason), color: .statusCaution)
+            case .bypass:
+                StatusIndicator(
+                    ProtectionStatusPolicy.pausedMessage(viewModel.protectionStatus.bypassReason),
+                    color: .statusCaution)
             case .unknown:
                 StatusIndicator("Unknown", color: .secondary)
             }
@@ -264,7 +262,7 @@ struct OverviewSection: View {
         if viewModel.persistedStateAvailability == .loaded {
             SettingsDivider()
             SettingsRow("Connection") {
-                Text(HealthRowsPolicy.resolverMode(viewModel.protectionDisplayState, reported: viewModel.resolverMode))
+                Text(viewModel.protectionStatus.healthResolverMode == .reported ? viewModel.resolverMode : "Stopped")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Color.settingsSecondaryText)
             }

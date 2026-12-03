@@ -216,7 +216,7 @@ mod hooks {
     }
 
     pub(super) fn resolver_running() -> bool {
-        crate::dns_is_ready() == 1
+        crate::is_ready_in_process()
     }
 
     pub(super) fn snapshot_raw_code() -> c_int {
@@ -370,7 +370,7 @@ pub(crate) mod hooks {
     pub(super) fn resolver_running() -> bool {
         match config().running_override {
             Some(running) => running,
-            None => crate::dns_is_ready() == 1,
+            None => crate::is_ready_in_process(),
         }
     }
 

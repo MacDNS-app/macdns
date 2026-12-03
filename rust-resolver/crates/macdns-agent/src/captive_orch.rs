@@ -376,6 +376,7 @@ impl AgentEngine {
 
     /// Blocks until every queued FIFO transition task and any already-elapsed
     /// wall-clock approval/retry deadline have finished executing.
+    #[cfg(feature = "test-hooks")]
     pub fn drain_captive_queue(self: &Arc<Self>) {
         self.ensure_captive_worker();
         let mut state = self
@@ -412,6 +413,7 @@ impl AgentEngine {
 
     /// Returns the currently armed wall-clock approval/retry timer deadline
     /// (Unix epoch seconds), if any.
+    #[cfg(feature = "test-hooks")]
     pub fn captive_approval_timer_deadline_unix_secs(&self) -> Option<f64> {
         self.captive_orch
             .queue
@@ -760,7 +762,7 @@ impl AgentEngine {
                 let is_current = snap.accepts_network_callbacks
                     && !snap.is_stopping_services
                     && snap.lifecycle_generation == callback_lifecycle_generation;
-                if is_current && self.host.is_network_connected() {
+                if is_current && self.network_connected() {
                     self.captive_detector()
                         .force_recheck(trigger, callback_lifecycle_generation);
                 }
@@ -927,7 +929,7 @@ impl AgentEngine {
         probe_generation: u64,
         callback_lifecycle_generation: u64,
     ) {
-        if !self.host.is_network_connected() {
+        if !self.network_connected() {
             return;
         }
         if !self.captive_full_bypass_is_authorized() {
@@ -2164,8 +2166,8 @@ mod tests {
     use crate::traits::{
         AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
         BlocklistResolverBackend, CaptiveDetectorBackend, ProxyControlStateReport,
-        ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot,
-        SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
+        ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
+        SessionBlocklistUpdateResult,
     };
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tempfile::TempDir;
@@ -2410,9 +2412,6 @@ mod tests {
         fn flush_cache(&self) -> bool {
             true
         }
-        fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-            None
-        }
         fn start_maintenance_timer(&self) {}
         fn stop_maintenance_timer(&self) {}
     }
@@ -2476,18 +2475,16 @@ mod tests {
         );
         config.captive_protection_restore_retry_interval = Duration::from_secs(15);
 
-        let engine = Arc::new(
-            AgentEngine::new(
-                config,
-                Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
-                Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
-                Arc::clone(&clock) as Arc<dyn AgentClock>,
-                NetworkReadyGate::already_ready(),
-                Arc::new(NoUpdateTransport),
-                None,
-            )
-            .with_captive_detector(detector),
-        );
+        let engine = Arc::new(AgentEngine::new(
+            config,
+            Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+            Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+            Arc::clone(&clock) as Arc<dyn AgentClock>,
+            NetworkReadyGate::already_ready(),
+            Arc::new(NoUpdateTransport),
+            None,
+        ));
+        engine.set_captive_detector(detector);
         engine.set_license_admission(Arc::new(TestLicense::new(true)));
         engine.bootstrap_required_files();
         assert!(engine.start_services(true, None, None, false));

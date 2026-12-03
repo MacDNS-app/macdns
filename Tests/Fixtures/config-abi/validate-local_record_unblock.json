@@ -1,0 +1,137 @@
+{
+  "comment": [
+    "Swift caller: LocalRecordShortcut.unblocking(_:in:). `remove` lists the indexes of the records to remove.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "local_record_unblock",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "removes only the blocking records of that host",
+      "meta": {
+        "op": "local_record_unblock",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000022",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000023",
+            "domain": "ads.example.com",
+            "qtype": "MX",
+            "value": "10 mail.example.com",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000024",
+            "domain": "ADS.example.com",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000025",
+            "domain": "other.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "remove": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "removes blocking records that are off",
+      "meta": {
+        "op": "local_record_unblock",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000026",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": false
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000027",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "10.0.0.1",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "remove": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "another spelling of the host",
+      "meta": {
+        "op": "local_record_unblock",
+        "host": "a.example"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000028",
+            "domain": "Ａ.example",
+            "qtype": "A",
+            "value": "0.0.0.0",
+            "enabled": true
+          },
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000029",
+            "domain": "a.example",
+            "qtype": "AAAA",
+            "value": "::",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "remove": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "nothing to remove",
+      "meta": {
+        "op": "local_record_unblock",
+        "host": "ads.example.com"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000030",
+            "domain": "ads.example.com",
+            "qtype": "A",
+            "value": "0.0.0.1",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "remove": []
+      }
+    }
+  ]
+}

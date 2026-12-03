@@ -17,12 +17,14 @@ use crate::policy_structural::{self, OverrideEntry, Uuid, ValidatedPolicy, ZoneE
 use crate::ui_validation;
 use serde_json::{json, Value};
 
+#[cfg(test)]
 pub(crate) const POLICY_VALIDATE_SEMANTIC: OpSpec =
     with_document("policy_validate_semantic", validate_semantic);
 pub(crate) const POLICY_VALIDATE_SEMANTIC_ENTRIES: OpSpec = with_document(
     "policy_validate_semantic_entries",
     validate_semantic_entries,
 );
+#[cfg(test)]
 pub(crate) const POLICY_BUILD_RUNTIME_SNAPSHOT: OpSpec =
     with_document("policy_build_runtime_snapshot", build_runtime_snapshot);
 pub(crate) const UI_VALIDATE_CNAME_EXCLUSIVITY: OpSpec =
@@ -48,6 +50,7 @@ const fn with_document(
 
 /// `{stage, error}`: structural validation, then the semantic rules, the
 /// order every writer applies.
+#[cfg(test)]
 fn validate_semantic(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &[])?;
     let policy = match policy_structural::validate(document(request)?) {
@@ -101,6 +104,7 @@ fn validate_semantic_entries(request: &OpRequest<'_>) -> Result<Value, OpError> 
 
 /// `{error, document_b64}`: the document the resolver applies. Structural
 /// validation only; the resolver runs the semantic rules when it applies it.
+#[cfg(test)]
 fn build_runtime_snapshot(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &[])?;
     let policy = match policy_structural::validate(document(request)?) {
@@ -127,17 +131,34 @@ fn cname_exclusivity(request: &OpRequest<'_>) -> Result<Value, OpError> {
             Uuid::parse(raw).ok_or_else(|| op_meta::invalid("meta.exclude_id must be a UUID"))
         })
         .transpose()?;
+    let overrides = overrides_document(request)?;
+    Ok(json!({ "error": cname_exclusivity_error(domain, qtype, &overrides, exclude_id) }))
+}
+
+/// `doc1` as `{"dnsOverrides": [...]}` in the structural shape, in document
+/// order. Anything else is a malformed request.
+pub(crate) fn overrides_document(request: &OpRequest<'_>) -> Result<Vec<OverrideEntry>, OpError> {
     let document = document(request)?;
     expect_keys(document, &["dnsOverrides"], "doc1")?;
-    let overrides = policy_structural::validate(document)
-        .map_err(|rejection| doc1_invalid(format!("doc1.dnsOverrides: {rejection}")))?
-        .dns_overrides;
+    policy_structural::validate(document)
+        .map(|policy| policy.dns_overrides)
+        .map_err(|rejection| doc1_invalid(format!("doc1.dnsOverrides: {rejection}")))
+}
+
+/// Why an override of `qtype` at `domain` cannot join the enabled entries of
+/// `overrides` other than `exclude_id`, or `None`.
+pub(crate) fn cname_exclusivity_error(
+    domain: &str,
+    qtype: &str,
+    overrides: &[OverrideEntry],
+    exclude_id: Option<Uuid>,
+) -> Option<String> {
     let considered: Vec<(&OverrideEntry, String)> = overrides
         .iter()
         .filter(|entry| entry.enabled && Some(entry.id) != exclude_id)
         .map(|entry| (entry, ui_validation::comparable_domain(&entry.domain)))
         .collect();
-    Ok(json!({ "error": exclusivity_conflict(domain, qtype, &considered) }))
+    exclusivity_conflict(domain, qtype, &considered)
 }
 
 fn exclusivity_conflict(
@@ -217,7 +238,7 @@ fn override_value(request: &OpRequest<'_>) -> Result<Value, OpError> {
     Ok(json!({ "error": override_value_error(value, qtype).err() }))
 }
 
-fn override_value_error(value: &str, qtype: &str) -> Result<(), String> {
+pub(crate) fn override_value_error(value: &str, qtype: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("Value cannot be empty".to_string());
     }

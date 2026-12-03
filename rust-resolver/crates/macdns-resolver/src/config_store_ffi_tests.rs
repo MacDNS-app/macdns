@@ -121,7 +121,12 @@ fn store_bootstraps_and_reads_state_before_dns_init() {
         "timestamp": 800000000.25,
     })
     .to_string();
-    let load = json!({"op": "load_raw", "state_path": path, "assume_locked": false}).to_string();
+    let load = json!({
+        "op": "load_and_validate_state_file",
+        "state_path": path,
+        "assume_locked": false,
+    })
+    .to_string();
 
     let answer = call_store(bytes(bootstrap.as_bytes()), NONE, NONE).expect("answer");
     assert_eq!(
@@ -149,11 +154,12 @@ fn store_bootstraps_and_reads_state_before_dns_init() {
     assert_eq!(answer["data"]["status"], json!("valid"), "{answer}");
 }
 
-/// Both path-backed reads answer through the export: the Agent's reply and
-/// the App fallback leave `blocklist` out, keep a number beyond `f64` only in
-/// the canonical document, and change nothing on disk.
+/// The App fallback, read through the export, and the Agent's `readFullConfig`
+/// reply, built in-process (`build_full_config_read_wire_json`), leave
+/// `blocklist` out, keep a number beyond `f64` only in the canonical document,
+/// and change nothing on disk.
 #[test]
-fn store_serves_both_reads_through_the_export() {
+fn both_reads_drop_blocklist_and_keep_exact_values() {
     let dir = TempDir::new("reads");
     let state_path = dir.0.join("state.json");
     let path = state_path.to_str().expect("UTF-8 temp path");
@@ -165,21 +171,22 @@ fn store_serves_both_reads_through_the_export() {
             macdns_config::base64::decode(data[field].as_str().expect(field)).expect("base64");
         String::from_utf8(bytes).expect("UTF-8")
     };
-    for (meta, status) in [
-        (
-            json!({"op": "build_full_config_read_response", "state_path": path}),
-            "loaded",
-        ),
-        (
-            json!({"op": "load_and_validate_state_file", "state_path": path, "assume_locked": false}),
-            "valid",
-        ),
-    ] {
-        let meta = meta.to_string();
-        let answer = call_store(bytes(meta.as_bytes()), NONE, NONE).expect("answer");
-        let data = &answer["data"];
-        assert_eq!(data["status"], json!(status), "{answer}");
-        assert_eq!(data["extracted_revision"], json!(5), "{answer}");
+    let meta =
+        json!({"op": "load_and_validate_state_file", "state_path": path, "assume_locked": false})
+            .to_string();
+    let fallback = call_store(bytes(meta.as_bytes()), NONE, NONE).expect("answer")["data"].clone();
+    assert_eq!(fallback["status"], json!("valid"), "{fallback}");
+    let (not_served, wire) = macdns_config::build_full_config_read_wire_json(&state_path);
+    assert_eq!(not_served, None);
+    let wire: Value = serde_json::from_str(&wire).expect("wire JSON");
+    assert_eq!(wire["status"], json!("loaded"), "{wire}");
+    let agent = json!({
+        "extracted_revision": wire["extractedRevision"],
+        "ui_document_b64": wire["configJSON"],
+        "canonical_document_b64": wire["canonicalDocumentBase64"],
+    });
+    for data in [&fallback, &agent] {
+        assert_eq!(data["extracted_revision"], json!(5), "{data}");
         let ui = decoded(data, "ui_document_b64");
         let canonical = decoded(data, "canonical_document_b64");
         assert!(

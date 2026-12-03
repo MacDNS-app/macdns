@@ -12,8 +12,8 @@ pub const PROXY_CONTROL_STATE_TIMEOUT_MS: u64 = 500;
 
 impl AgentEngine {
     /// Captures a consistent [`AgentRuntimeStateSnapshot`] combining lifecycle
-    /// state, proxy-control interception state (with a 500 ms timeout), and
-    /// live resolver stats.
+    /// state, the provider's interception state (with a 500 ms timeout), the
+    /// engine's own proxy-control outage verdict.
     pub fn get_runtime_state(&self) -> AgentRuntimeStateSnapshot {
         let (
             services_running,
@@ -37,17 +37,16 @@ impl AgentEngine {
         let report = self
             .host
             .proxy_control_state_report(PROXY_CONTROL_STATE_TIMEOUT_MS);
-        let resolver_stats = self.resolver.stats_snapshot();
+        let proxy_control_unreachable = self.proxy_control_outage_active();
 
         AgentRuntimeStateSnapshot {
             captive_portal_detected,
             forwarding,
             lifecycle_generation,
-            proxy_control_unreachable: report.unreachable,
+            proxy_control_unreachable: Some(proxy_control_unreachable),
             proxy_interception_reason: report.interception_reason,
             proxy_interception_state: report.interception_state,
             proxy_provider_version: report.provider_version,
-            resolver_stats,
             services_running,
             transition_in_progress,
         }

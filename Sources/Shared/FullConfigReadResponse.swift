@@ -7,7 +7,7 @@ import Foundation
 /// `state.json` could not be served.
 ///
 /// An Agent that reads `state.json` through the configuration core
-/// (`build_full_config_read_response`) also sends `extractedRevision` and
+/// (`build_full_config_read_wire_json`) also sends `extractedRevision` and
 /// `canonicalDocumentBase64`, the document with every number exact. An older
 /// Agent sends neither, and an older App ignores both: each side of the
 /// connection deploys and rolls back on its own.

@@ -3,8 +3,9 @@
 
 //! C-ABI bridge for the `macdns_agent` policy and orchestration crate.
 //!
-//! Exports the pure-JSON policy evaluator (`dns_agent_eval_json` /
-//! `dns_agent_free_json`), the platform HTTP transport hook
+//! Exports the stateless evaluator of the App's pure Agent decisions
+//! (`dns_agent_eval_json`, answers released with `dns_agent_free_json`), the
+//! platform HTTP transport hook
 //! (`dns_agent_set_http_transport_callback`), and the persistent in-process
 //! agent runtime (`dns_agent_create` / `dns_agent_destroy` /
 //! `dns_agent_command_json`). Every export catches panics and returns a
@@ -25,11 +26,13 @@ use macdns_agent::captive_orch::{
 };
 use macdns_agent::engine::{AgentEngine, AgentEngineConfig, DEFAULT_RESOLVER_PORT};
 use macdns_agent::network_ready::NetworkReadyGate;
+use macdns_agent::network_state::NetworkValues;
+use macdns_agent::proxy_control::ProxyControlDropReply;
 use macdns_agent::traits::{
     AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
     BlocklistResolverBackend, CaptiveDetectorBackend, CaptivePortalStatus, CaptiveRecheckTrigger,
     DarwinNotificationKind, EphemeralRoute, NetworkProfileSnapshot, ProxyControlStateReport,
-    ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot, SessionBlocklistApplyResult,
+    ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
     SessionBlocklistUpdateResult, SystemAgentClock,
 };
 #[cfg(any(test, feature = "test-hooks"))]
@@ -244,26 +247,6 @@ fn reply_string(op: &str, reply: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn string_array(value: &Value) -> Option<Vec<String>> {
-    value
-        .as_array()?
-        .iter()
-        .map(|item| item.as_str().map(str::to_owned))
-        .collect()
-}
-
-fn reply_string_array(op: &str, reply: &Value, key: &str) -> Option<Vec<String>> {
-    let Some(value) = reply.get(key) else {
-        log::error!("agent host op {op} reply is missing key {key}");
-        return None;
-    };
-    let parsed = string_array(value);
-    if parsed.is_none() {
-        log::error!("agent host op {op} reply key {key} is not an array of strings");
-    }
-    parsed
-}
-
 fn parse_ensure_directories_reply(reply: &Value) -> Result<(), String> {
     const OP: &str = "ensure_directories_exist";
     if reply_bool(OP, reply, "ok") != Some(false) {
@@ -276,77 +259,38 @@ fn parse_started_reply(reply: &Value) -> bool {
     reply_bool("start_network_monitor", reply, "started").unwrap_or(false)
 }
 
-fn parse_connected_reply(reply: &Value) -> bool {
-    reply_bool("is_network_connected", reply, "connected").unwrap_or(false)
-}
-
 fn parse_proxy_control_state_report(reply: &Value) -> ProxyControlStateReport {
     const OP: &str = "proxy_control_state_report";
     ProxyControlStateReport {
         interception_state: reply_optional_string(OP, reply, "interception_state").flatten(),
         interception_reason: reply_optional_string(OP, reply, "interception_reason").flatten(),
         provider_version: reply_optional_string(OP, reply, "provider_version").flatten(),
-        unreachable: reply_bool(OP, reply, "unreachable"),
     }
 }
 
-fn parse_network_identity_reply(reply: &Value) -> Option<String> {
-    reply_optional_string("current_network_identity", reply, "identity").flatten()
-}
-
-fn parse_dhcp_dns_servers_reply(reply: &Value) -> Vec<String> {
-    reply_string_array("dhcp_dns_servers", reply, "servers").unwrap_or_default()
-}
-
-fn parse_ephemeral_routes_reply(reply: &Value) -> Vec<EphemeralRoute> {
-    const OP: &str = "current_ephemeral_routes";
-    let Some(value) = reply.get("routes") else {
-        log::error!("agent host op {OP} reply is missing key routes");
-        return Vec::new();
-    };
-    let routes: Option<Vec<EphemeralRoute>> = value.as_array().and_then(|items| {
-        items
-            .iter()
-            .map(|item| {
-                Some(EphemeralRoute {
-                    domain: item.get("domain")?.as_str()?.to_owned(),
-                    servers: string_array(item.get("servers")?)?,
-                })
-            })
-            .collect()
-    });
-    routes.unwrap_or_else(|| {
-        log::error!(
-            "agent host op {OP} reply key routes is not an array of {{domain: string, servers: [string]}}"
-        );
-        Vec::new()
-    })
-}
-
-fn parse_network_profile_reply(reply: &Value) -> NetworkProfileSnapshot {
-    const OP: &str = "current_network_profile";
-    let interface_index = match reply.get("interface_index") {
-        Some(value) => value
-            .as_u64()
-            .and_then(|index| u32::try_from(index).ok())
-            .unwrap_or_else(|| {
-                log::error!("agent host op {OP} reply key interface_index is not a u32");
-                0
-            }),
+/// Each requested key the store holds maps to its dictionary, with `CFData`
+/// as `{"$data": "<base64>"}`. A key the store does not hold is absent.
+fn parse_network_values_reply(reply: &Value) -> NetworkValues {
+    const OP: &str = "copy_network_values";
+    let mut values = NetworkValues::default();
+    let entries = match reply.get("values") {
+        Some(Value::Object(entries)) => entries,
+        Some(_) => {
+            log::error!("agent host op {OP} reply key values is not an object");
+            return values;
+        }
         None => {
-            log::error!("agent host op {OP} reply is missing key interface_index");
-            0
+            log::error!("agent host op {OP} reply is missing key values");
+            return values;
         }
     };
-    NetworkProfileSnapshot {
-        // An empty name is the host's way of saying no primary interface.
-        primary_interface: reply_string(OP, reply, "primary_interface")
-            .filter(|name| !name.is_empty()),
-        interface_index,
-        dns_servers: reply_string_array(OP, reply, "dns_servers").unwrap_or_default(),
-        has_ipv4: reply_bool(OP, reply, "has_ipv4").unwrap_or(false),
-        has_ipv6: reply_bool(OP, reply, "has_ipv6").unwrap_or(false),
+    for (key, entry) in entries {
+        match entry {
+            Value::Object(dictionary) => values.insert(key.clone(), dictionary.clone()),
+            _ => log::error!("agent host op {OP} reply value of {key} is not a dictionary"),
+        }
     }
+    values
 }
 
 impl AgentPlatformHost for FfiAgentPlatformHost {
@@ -378,11 +322,6 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
         let _ = self.call_host(json!({ "op": "stop_wake_monitor" }));
     }
 
-    fn is_network_connected(&self) -> bool {
-        self.call_host(json!({ "op": "is_network_connected" }))
-            .is_some_and(|reply| parse_connected_reply(&reply))
-    }
-
     fn proxy_control_ensure_session(&self) {
         let _ = self.call_host(json!({ "op": "proxy_control_ensure_session" }));
     }
@@ -410,6 +349,7 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
             DarwinNotificationKind::CaptivePortalResolved => "captive_portal_resolved",
             DarwinNotificationKind::LicenseStatusChanged => "license_status_changed",
             DarwinNotificationKind::UpdateAvailable => "update_available",
+            DarwinNotificationKind::ProxyControlOutageChanged => "proxy_control_outage_changed",
         };
         let _ = self.call_host(json!({
             "op": "post_darwin_notification",
@@ -417,27 +357,18 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
         }));
     }
 
-    fn current_network_identity(&self) -> Option<String> {
-        self.call_host(json!({ "op": "current_network_identity" }))
-            .and_then(|reply| parse_network_identity_reply(&reply))
-    }
-
-    fn dhcp_dns_servers(&self) -> Vec<String> {
-        self.call_host(json!({ "op": "dhcp_dns_servers" }))
-            .map(|reply| parse_dhcp_dns_servers_reply(&reply))
+    fn copy_network_values(&self, keys: &[String]) -> NetworkValues {
+        self.call_host(json!({ "op": "copy_network_values", "keys": keys }))
+            .map(|reply| parse_network_values_reply(&reply))
             .unwrap_or_default()
     }
 
-    fn current_ephemeral_routes(&self) -> Vec<EphemeralRoute> {
-        self.call_host(json!({ "op": "current_ephemeral_routes" }))
-            .map(|reply| parse_ephemeral_routes_reply(&reply))
-            .unwrap_or_default()
-    }
-
-    fn current_network_profile(&self) -> NetworkProfileSnapshot {
-        self.call_host(json!({ "op": "current_network_profile" }))
-            .map(|reply| parse_network_profile_reply(&reply))
-            .unwrap_or_default()
+    fn interface_index(&self, name: &str) -> u32 {
+        let Ok(name) = CString::new(name) else {
+            return 0;
+        };
+        // SAFETY: `name` is a NUL-terminated string alive for the call.
+        unsafe { libc::if_nametoindex(name.as_ptr()) }
     }
 
     fn emit_notice(&self, message: &str) {
@@ -806,23 +737,6 @@ impl AgentResolverBackend for ResolverBackendImpl {
         true
     }
 
-    fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-        let raw = crate::stats::snapshot();
-        Some(ResolverStatsSnapshot {
-            below_nxdomain_hits: raw.below_nxdomain_hits,
-            blocked: raw.blocked,
-            cache_hits: raw.cache_hits,
-            cache_misses: raw.cache_misses,
-            prefetch_refills: raw.prefetch_refills,
-            queries_total: raw.queries_total,
-            rebinding_filtered: raw.rebinding_filtered,
-            servfail: raw.servfail,
-            stale_served: raw.stale_served,
-            tcp_overload_drops: raw.tcp_overload_drops,
-            udp_overload_drops: raw.udp_overload_drops,
-        })
-    }
-
     fn start_maintenance_timer(&self) {
         crate::dns_start_maintenance_timer_in_process();
     }
@@ -851,15 +765,7 @@ impl AgentResolverBackend for ResolverBackendImpl {
     }
 
     fn apply_network_snapshot(&self, profile: &NetworkProfileSnapshot) -> bool {
-        let payload = json!({
-            "ipv4": profile.has_ipv4,
-            "ipv6": profile.has_ipv6,
-            "interface": profile.primary_interface.as_deref().unwrap_or(""),
-            "interfaceIndex": profile.interface_index,
-            "resolvers": profile.dns_servers,
-        });
-        let raw = payload.to_string();
-        crate::dns_apply_network_snapshot_in_process(Some(&raw))
+        crate::dns_apply_network_snapshot_in_process(Some(&network_snapshot_payload(profile)))
     }
 
     fn enable_forwarding(&self, servers: &[String]) -> bool {
@@ -869,6 +775,18 @@ impl AgentResolverBackend for ResolverBackendImpl {
     fn on_network_change(&self) {
         crate::dns_notify_network_change_in_process();
     }
+}
+
+/// The JSON `network_profile::NetworkSnapshot::from_json` reads.
+fn network_snapshot_payload(profile: &NetworkProfileSnapshot) -> String {
+    json!({
+        "ipv4": profile.has_ipv4,
+        "ipv6": profile.has_ipv6,
+        "interface": profile.primary_interface.as_deref().unwrap_or(""),
+        "interfaceIndex": profile.interface_index,
+        "resolvers": profile.dns_servers,
+    })
+    .to_string()
 }
 
 /// Production captive probe runtime wired directly to `AgentPlatformHost`
@@ -894,10 +812,7 @@ impl AgentCaptiveProbeRuntime {
         };
         #[cfg(test)]
         let test_http_client = match ReqwestHttpProbeClient::new(http_probe_timeout) {
-            Ok(mut client) => {
-                client.set_honor_debug_file(false);
-                Some(client)
-            }
+            Ok(client) => Some(client.with_debug_file(false)),
             Err(error) => {
                 log::error!("agent captive test HTTP probe client init failed: {error}");
                 None
@@ -1595,6 +1510,10 @@ fn opt_u64(obj: &json_codec::JsonObject, key: &str) -> Result<Option<u64>, (&'st
     }
 }
 
+fn required_u64(obj: &json_codec::JsonObject, key: &str) -> Result<u64, (&'static str, String)> {
+    opt_u64(obj, key)?.ok_or_else(|| ("invalid_argument", format!("cmd.{key} is required")))
+}
+
 fn dispatch_command(
     handle: &AgentFfiHandle,
     op: &str,
@@ -1795,12 +1714,19 @@ fn dispatch_command(
             let released = engine.network_ready_gate().mark_ready(reason, None);
             Ok(json!({ "released": released }))
         }
-        "engine_network_status_changed" => {
+        "engine_network_keys_changed" => {
             let engine = handle.engine()?;
-            let is_connected = opt_bool(cmd_obj, "is_connected")?.ok_or_else(|| {
+            let changed_keys = match cmd_obj.get("changed_keys") {
+                Some(RawJsonValue::Array(items)) => items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>(),
+                _ => None,
+            }
+            .ok_or_else(|| {
                 (
                     "invalid_argument",
-                    "cmd.is_connected is required".to_string(),
+                    "cmd.changed_keys must be an array of strings".to_string(),
                 )
             })?;
             let callback_lifecycle_generation = opt_u64(cmd_obj, "callback_lifecycle_generation")?
@@ -1810,26 +1736,56 @@ fn dispatch_command(
                         "cmd.callback_lifecycle_generation is required".to_string(),
                     )
                 })?;
-            engine.network_status_changed(is_connected, callback_lifecycle_generation);
+            engine.network_keys_changed(&changed_keys, callback_lifecycle_generation);
             Ok(json!({ "ok": true }))
         }
-        "engine_network_config_changed" => {
+        "engine_proxy_control_begin" => {
             let engine = handle.engine()?;
-            let is_connected = opt_bool(cmd_obj, "is_connected")?.ok_or_else(|| {
+            if cmd_obj.get("retry_generation").is_none() {
+                return Err((
+                    "invalid_argument",
+                    "cmd.retry_generation is required (null for a fresh connect)".to_string(),
+                ));
+            }
+            let retry_generation = opt_u64(cmd_obj, "retry_generation")?;
+            Ok(json!({ "generation": engine.proxy_control_begin(retry_generation) }))
+        }
+        "engine_proxy_control_is_current" => {
+            let engine = handle.engine()?;
+            let generation = required_u64(cmd_obj, "generation")?;
+            Ok(json!({ "current": engine.proxy_control_is_current(generation) }))
+        }
+        "engine_proxy_control_session_installed" => {
+            handle.engine()?.proxy_control_session_installed();
+            Ok(json!({}))
+        }
+        "engine_proxy_control_dropped" => {
+            let engine = handle.engine()?;
+            let generation = required_u64(cmd_obj, "generation")?;
+            let had_connection = opt_bool(cmd_obj, "had_connection")?.ok_or_else(|| {
                 (
                     "invalid_argument",
-                    "cmd.is_connected is required".to_string(),
+                    "cmd.had_connection is required".to_string(),
                 )
             })?;
-            let callback_lifecycle_generation = opt_u64(cmd_obj, "callback_lifecycle_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.callback_lifecycle_generation is required".to_string(),
-                    )
-                })?;
-            engine.network_config_changed(is_connected, callback_lifecycle_generation);
-            Ok(json!({ "ok": true }))
+            Ok(
+                match engine.proxy_control_dropped(generation, had_connection) {
+                    ProxyControlDropReply::Ignore => {
+                        json!({ "action": "ignore", "retry_generation": null, "retry_delay_ms": null })
+                    }
+                    ProxyControlDropReply::Stop => {
+                        json!({ "action": "stop", "retry_generation": null, "retry_delay_ms": null })
+                    }
+                    ProxyControlDropReply::Retry {
+                        generation,
+                        delay_ms,
+                    } => json!({
+                        "action": "retry",
+                        "retry_generation": generation,
+                        "retry_delay_ms": delay_ms,
+                    }),
+                },
+            )
         }
         "engine_system_did_wake" => {
             let engine = handle.engine()?;
@@ -1857,12 +1813,52 @@ fn dispatch_command(
     }
 }
 
-/// Releases a string returned by `dns_agent_command_json`. NULL is a no-op.
+/// Evaluates one pure Agent decision for the App (`macdns_agent::eval`),
+/// without an agent handle.
+///
+/// `meta_ptr` / `meta_len` carry the UTF-8 JSON `{"op": ...}` request object.
+/// Answers `{"ok": true, "data": ...}` or, for an invalid request,
+/// `{"ok": false, "error": {"code", "message"}}`, as pinned by
+/// `Tests/Fixtures/agent-abi/agent-eval.json`. The caller owns the returned
+/// string and must release it through `dns_agent_free_json`. NULL is returned
+/// only on panic or when the answer contains an interior NUL byte.
+///
+/// # Safety
+/// When `meta_ptr` is non-NULL and `meta_len > 0`, it must be valid for reads
+/// of `meta_len` bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn dns_agent_eval_json(meta_ptr: *const u8, meta_len: usize) -> *mut c_char {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
+        let meta = if meta_ptr.is_null() {
+            None
+        } else if meta_len == 0 {
+            Some(&[][..])
+        } else {
+            // SAFETY: caller contract guarantees `meta_ptr` is valid for reads
+            // of `meta_len` bytes for the duration of this call.
+            Some(unsafe { std::slice::from_raw_parts(meta_ptr, meta_len) })
+        };
+        CString::new(macdns_agent::eval::eval_json_bytes(meta))
+            .map_err(|_| log::error!("dns_agent_eval_json: answer contains a NUL byte"))
+            .ok()
+    }));
+    match result {
+        Ok(Some(answer)) => answer.into_raw(),
+        Ok(None) => std::ptr::null_mut(),
+        Err(_) => {
+            log::error!("dns_agent_eval_json: panic");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Releases a string returned by `dns_agent_command_json` or
+/// `dns_agent_eval_json`. NULL is a no-op.
 ///
 /// # Safety
 /// `ptr` must be NULL or a pointer previously returned by
-/// `dns_agent_command_json` and not yet released. Passing any other value is
-/// undefined behaviour.
+/// `dns_agent_command_json` or `dns_agent_eval_json` and not yet released.
+/// Passing any other value is undefined behaviour.
 #[no_mangle]
 pub unsafe extern "C" fn dns_agent_free_json(ptr: *mut c_char) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -2048,49 +2044,6 @@ mod tests {
     use tempfile::TempDir;
 
     static HTTP_CB_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Every resolver counter reaches its own field of the engine's
-    /// `ResolverStatsSnapshot`. Distinct deltas make a swapped field show up
-    /// as a number mismatch instead of passing on two equal values.
-    #[test]
-    fn stats_snapshot_carries_every_counter_to_its_own_field() {
-        let _state = crate::state::test_lock();
-        let backend = ResolverBackendImpl::new(String::new(), String::new(), None, None);
-        let c = crate::stats::counters();
-        let before = backend
-            .stats_snapshot()
-            .expect("stats answer while stopped");
-        for (counter, delta) in [
-            (&c.queries_total, 1),
-            (&c.cache_hits, 2),
-            (&c.cache_misses, 3),
-            (&c.blocked, 4),
-            (&c.servfail, 5),
-            (&c.prefetch_refills, 6),
-            (&c.stale_served, 7),
-            (&c.rebinding_filtered, 8),
-            (&c.below_nxdomain_hits, 9),
-            (&c.udp_overload_drops, 10),
-            (&c.tcp_overload_drops, 11),
-        ] {
-            crate::stats::add(counter, delta);
-        }
-        let after = backend
-            .stats_snapshot()
-            .expect("stats answer while stopped");
-
-        assert_eq!(after.queries_total - before.queries_total, 1);
-        assert_eq!(after.cache_hits - before.cache_hits, 2);
-        assert_eq!(after.cache_misses - before.cache_misses, 3);
-        assert_eq!(after.blocked - before.blocked, 4);
-        assert_eq!(after.servfail - before.servfail, 5);
-        assert_eq!(after.prefetch_refills - before.prefetch_refills, 6);
-        assert_eq!(after.stale_served - before.stale_served, 7);
-        assert_eq!(after.rebinding_filtered - before.rebinding_filtered, 8);
-        assert_eq!(after.below_nxdomain_hits - before.below_nxdomain_hits, 9);
-        assert_eq!(after.udp_overload_drops - before.udp_overload_drops, 10);
-        assert_eq!(after.tcp_overload_drops - before.tcp_overload_drops, 11);
-    }
 
     fn cmd_call(handle: u64, cmd: &Value, doc: Option<&Value>) -> Value {
         let cmd_bytes = serde_json::to_vec(cmd).unwrap();
@@ -2354,6 +2307,8 @@ mod tests {
             "engine_captive_outcome_confirmed",
             "engine_captive_resolver_prep_requested",
             "engine_captive_bridge_update",
+            "engine_network_status_changed",
+            "engine_network_config_changed",
         ] {
             let reply = cmd_call(handle, &json!({ "op": op }), None);
             assert_eq!(reply["error"]["code"], json!("unknown_op"), "{op}");
@@ -2391,9 +2346,14 @@ mod tests {
                 "interception_state": "intercepting",
                 "interception_reason": null,
                 "provider_version": "1.0.0",
-                "unreachable": false,
             }),
-            Some("current_network_identity") => json!({ "identity": "wifi:test-net" }),
+            Some("copy_network_values") => json!({ "values": {
+                "State:/Network/Global/IPv4": {
+                    "PrimaryInterface": "en0",
+                    "PrimaryService": "wifi",
+                    "Router": "192.168.1.1",
+                },
+            }}),
             _ => json!({}),
         }
         .to_string();
@@ -2473,26 +2433,16 @@ mod tests {
         assert_eq!(approved["ok"], json!(true));
         assert_eq!(approved["data"]["approved"], json!(true));
 
-        // Network and wake commands validate arguments and dispatch cleanly.
-        for cmd in [
-            json!({
-                "op": "engine_network_status_changed",
-                "is_connected": true,
-                "callback_lifecycle_generation": 0,
-            }),
-            json!({
-                "op": "engine_network_config_changed",
-                "is_connected": true,
-                "callback_lifecycle_generation": 0,
-            }),
-            json!({
+        // The wake command validates its arguments and dispatches cleanly.
+        let woke = cmd_call(
+            handle,
+            &json!({
                 "op": "engine_system_did_wake",
                 "callback_lifecycle_generation": 0,
             }),
-        ] {
-            let reply = cmd_call(handle, &cmd, None);
-            assert_eq!(reply["ok"], json!(true), "{cmd}");
-        }
+            None,
+        );
+        assert_eq!(woke["ok"], json!(true));
         let missing_generation = cmd_call(handle, &json!({"op": "engine_system_did_wake"}), None);
         assert_eq!(
             missing_generation["error"]["code"],
@@ -2789,25 +2739,16 @@ mod tests {
             "interception_state": report.interception_state,
             "interception_reason": report.interception_reason,
             "provider_version": report.provider_version,
-            "unreachable": report.unreachable,
         })
     }
 
-    fn project_routes(routes: &[EphemeralRoute]) -> Value {
-        routes
-            .iter()
-            .map(|route| json!({ "domain": route.domain, "servers": route.servers }))
-            .collect()
-    }
-
-    fn project_profile(profile: &NetworkProfileSnapshot) -> Value {
-        json!({
-            "primary_interface": profile.primary_interface,
-            "interface_index": profile.interface_index,
-            "dns_servers": profile.dns_servers,
-            "has_ipv4": profile.has_ipv4,
-            "has_ipv6": profile.has_ipv6,
-        })
+    fn project_values(values: &NetworkValues) -> Value {
+        Value::Object(
+            values
+                .iter()
+                .map(|(key, dictionary)| (key.clone(), Value::Object(dictionary.clone())))
+                .collect(),
+        )
     }
 
     /// What the pure parser makes of `reply`, in the fixture's `expected` form.
@@ -2815,14 +2756,10 @@ mod tests {
         match op {
             "ensure_directories_exist" => project_ensure(parse_ensure_directories_reply(reply)),
             "start_network_monitor" => json!(parse_started_reply(reply)),
-            "is_network_connected" => json!(parse_connected_reply(reply)),
             "proxy_control_state_report" => {
                 project_report(&parse_proxy_control_state_report(reply))
             }
-            "current_network_identity" => json!(parse_network_identity_reply(reply)),
-            "dhcp_dns_servers" => json!(parse_dhcp_dns_servers_reply(reply)),
-            "current_ephemeral_routes" => project_routes(&parse_ephemeral_routes_reply(reply)),
-            "current_network_profile" => project_profile(&parse_network_profile_reply(reply)),
+            "copy_network_values" => project_values(&parse_network_values_reply(reply)),
             other => panic!("{other} has no reply to parse"),
         }
     }
@@ -2849,7 +2786,6 @@ mod tests {
                 host.stop_wake_monitor();
                 Value::Null
             }
-            "is_network_connected" => json!(host.is_network_connected()),
             "proxy_control_ensure_session" => {
                 host.proxy_control_ensure_session();
                 Value::Null
@@ -2870,10 +2806,15 @@ mod tests {
                 host.post_darwin_notification(*kind);
                 Value::Null
             }
-            "current_network_identity" => json!(host.current_network_identity()),
-            "dhcp_dns_servers" => json!(host.dhcp_dns_servers()),
-            "current_ephemeral_routes" => project_routes(&host.current_ephemeral_routes()),
-            "current_network_profile" => project_profile(&host.current_network_profile()),
+            "copy_network_values" => {
+                let keys: Vec<String> = request["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| key.as_str().unwrap().to_owned())
+                    .collect();
+                project_values(&host.copy_network_values(&keys))
+            }
             other => panic!("fixture names unknown host op {other}"),
         }
     }
@@ -2885,17 +2826,11 @@ mod tests {
             "ensure_directories_exist" => {
                 json!({ "ok": false, "error": "ensure_directories_exist failed" })
             }
-            "start_network_monitor" | "is_network_connected" => json!(false),
-            "current_network_identity" => Value::Null,
-            "dhcp_dns_servers" | "current_ephemeral_routes" => json!([]),
-            "proxy_control_state_report" | "current_network_profile" => {
+            "start_network_monitor" => json!(false),
+            "copy_network_values" => json!({}),
+            "proxy_control_state_report" => {
                 let mut fallback = expected.clone();
-                fallback[key] = match key {
-                    "interface_index" => json!(0),
-                    "dns_servers" => json!([]),
-                    "has_ipv4" | "has_ipv6" => json!(false),
-                    _ => Value::Null,
-                };
+                fallback[key] = Value::Null;
                 fallback
             }
             other => panic!("{other} has no reply keys"),
@@ -2950,15 +2885,11 @@ mod tests {
             "stop_network_monitor",
             "start_wake_monitor",
             "stop_wake_monitor",
-            "is_network_connected",
             "proxy_control_ensure_session",
             "proxy_control_disconnect",
             "proxy_control_state_report",
             "post_darwin_notification",
-            "current_network_identity",
-            "dhcp_dns_servers",
-            "current_ephemeral_routes",
-            "current_network_profile",
+            "copy_network_values",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -2999,70 +2930,252 @@ mod tests {
             }
         }
 
-        let nested = [
-            (
-                "dhcp_dns_servers",
-                "servers",
-                json!({ "servers": ["10.0.0.1", 53] }),
-            ),
-            (
-                "current_ephemeral_routes",
-                "routes",
-                json!({ "routes": ["corp.example"] }),
-            ),
-            (
-                "current_ephemeral_routes",
-                "routes",
-                json!({ "routes": [{ "domain": 1, "servers": ["10.0.0.53"] }] }),
-            ),
-            (
-                "current_ephemeral_routes",
-                "routes",
-                json!({ "routes": [{ "domain": "corp.example", "servers": "10.0.0.53" }] }),
-            ),
-            (
-                "current_ephemeral_routes",
-                "routes",
-                json!({ "routes": [{ "domain": "corp.example", "forwardIP": "10.0.0.53" }] }),
-            ),
-        ];
-        for (op, key, reply) in nested {
-            let mut parsed = Value::Null;
-            let lines = crate::log_hooks::capture_logs(|| parsed = parse_projection(op, &reply));
-            assert_eq!(parsed, json!([]), "{op} {reply}");
-            assert_logged_error(&lines, op, key);
-        }
-
-        let profile = json!({
-            "primary_interface": "en0",
-            "dns_servers": ["192.168.1.1"],
-            "has_ipv4": true,
-            "has_ipv6": false,
-        });
-        for index in [json!(4_294_967_296_u64), json!(-1), json!(1.5)] {
-            let mut reply = profile.clone();
-            reply["interface_index"] = index.clone();
-            let mut parsed = NetworkProfileSnapshot::default();
-            let lines = crate::log_hooks::capture_logs(|| {
-                parsed = parse_network_profile_reply(&reply);
-            });
-            assert_eq!(parsed.interface_index, 0, "{index}");
-            assert_eq!(parsed.primary_interface.as_deref(), Some("en0"));
-            assert_logged_error(&lines, "current_network_profile", "interface_index");
-        }
-
-        // The aliases the parser used to accept are gone.
-        let aliased = json!({
-            "interface": "en0",
-            "interfaceIndex": 4,
-            "resolvers": ["192.168.1.1"],
-            "ipv4": true,
-            "ipv6": true,
+        // An entry that is not a dictionary is dropped on its own.
+        let reply = json!({ "values": {
+            "State:/Network/Global/IPv4": { "PrimaryInterface": "en0" },
+            "State:/Network/Global/DNS": ["10.0.0.1"],
+        }});
+        let mut parsed = Value::Null;
+        let lines = crate::log_hooks::capture_logs(|| {
+            parsed = parse_projection("copy_network_values", &reply);
         });
         assert_eq!(
-            parse_network_profile_reply(&aliased),
-            NetworkProfileSnapshot::default()
+            parsed,
+            json!({ "State:/Network/Global/IPv4": { "PrimaryInterface": "en0" } })
         );
+        assert_logged_error(&lines, "copy_network_values", "State:/Network/Global/DNS");
+    }
+
+    /// The shell answers only `copy_network_values`: every network fact the
+    /// engine asks the host for is derived in Rust from the copied dictionaries.
+    #[test]
+    fn every_network_fact_is_read_through_copy_network_values() {
+        let _host_guard = HOST_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(dns_agent_set_host_callback(Some(contract_host_cb)), 1);
+        let host = FfiAgentPlatformHost::new(7, "2.8.0".to_owned());
+        let reply = json!({ "values": {
+            "State:/Network/Global/IPv4": {
+                "PrimaryInterface": "lo0",
+                "PrimaryService": "wifi",
+                "Router": "192.168.1.1",
+            },
+            "State:/Network/Global/DNS": {
+                "ServerAddresses": ["192.168.1.1"],
+                "SearchDomains": ["corp.example"],
+            },
+            "State:/Network/Service/wifi/DNS": { "ServerAddresses": ["192.168.1.1"] },
+        }});
+
+        let (facts, requests) = with_contract_reply(&reply, || {
+            (
+                host.is_network_connected(),
+                host.current_network_identity(),
+                host.dhcp_dns_servers(),
+                host.current_ephemeral_routes(),
+                host.current_network_profile(),
+            )
+        });
+
+        let (connected, identity, dhcp, routes, profile) = facts;
+        assert!(connected);
+        assert!(identity.is_some());
+        assert_eq!(dhcp, vec!["192.168.1.1".to_owned()]);
+        assert_eq!(
+            routes,
+            vec![EphemeralRoute {
+                domain: "corp.example".to_owned(),
+                servers: vec!["192.168.1.1".to_owned()],
+            }]
+        );
+        assert_eq!(profile.primary_interface.as_deref(), Some("lo0"));
+        assert!(profile.interface_index > 0);
+        assert!(!requests.is_empty());
+        for request in &requests {
+            assert_eq!(request["op"], json!("copy_network_values"), "{request}");
+        }
+
+        assert_eq!(dns_agent_set_host_callback(None), 1);
+    }
+
+    #[test]
+    fn interface_index_names_a_real_interface_and_zero_otherwise() {
+        let host = FfiAgentPlatformHost::new(7, "2.8.0".to_owned());
+        assert!(host.interface_index("lo0") > 0);
+        assert_eq!(host.interface_index("macdns-no-such-if"), 0);
+        assert_eq!(host.interface_index("lo\u{0}0"), 0);
+        assert_eq!(host.interface_index(""), 0);
+    }
+
+    #[test]
+    fn engine_network_keys_changed_validates_its_arguments() {
+        let _host_guard = HOST_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists");
+        std::fs::create_dir_all(&blocklists_dir).unwrap();
+        assert_eq!(dns_agent_set_host_callback(Some(mock_host_cb)), 1);
+        let handle = create_handle(&json!({
+            "state_file": dir.path().join("state.json").to_string_lossy(),
+            "blocklists_dir": blocklists_dir.to_string_lossy(),
+            "network_ready_initially_open": false,
+            "test_license_allowed": true,
+        }));
+        assert_ne!(handle, 0);
+
+        let accepted = cmd_call(
+            handle,
+            &json!({
+                "op": "engine_network_keys_changed",
+                "changed_keys": ["State:/Network/Global/IPv4"],
+                "callback_lifecycle_generation": 0,
+            }),
+            None,
+        );
+        assert_eq!(accepted, json!({"ok": true, "data": {"ok": true}}));
+        for bad in [
+            json!({"op": "engine_network_keys_changed", "callback_lifecycle_generation": 0}),
+            json!({"op": "engine_network_keys_changed", "changed_keys": "State:/Network/Global/IPv4", "callback_lifecycle_generation": 0}),
+            json!({"op": "engine_network_keys_changed", "changed_keys": [1], "callback_lifecycle_generation": 0}),
+            json!({"op": "engine_network_keys_changed", "changed_keys": []}),
+        ] {
+            let reply = cmd_call(handle, &bad, None);
+            assert_eq!(reply["error"]["code"], json!("invalid_argument"), "{bad}");
+        }
+
+        assert_eq!(dns_agent_destroy(handle), 1);
+        assert_eq!(dns_agent_set_host_callback(None), 1);
+    }
+
+    #[test]
+    fn engine_proxy_control_commands_carry_the_link_decisions() {
+        let _host_guard = HOST_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists");
+        std::fs::create_dir_all(&blocklists_dir).unwrap();
+        assert_eq!(dns_agent_set_host_callback(Some(mock_host_cb)), 1);
+        let handle = create_handle(&json!({
+            "state_file": dir.path().join("state.json").to_string_lossy(),
+            "blocklists_dir": blocklists_dir.to_string_lossy(),
+            "network_ready_initially_open": false,
+            "test_license_allowed": true,
+        }));
+        assert_ne!(handle, 0);
+        let call = |cmd: Value| cmd_call(handle, &cmd, None);
+
+        let begun = call(json!({"op": "engine_proxy_control_begin", "retry_generation": null}));
+        let generation = begun["data"]["generation"].as_u64().expect("{begun}");
+        assert_eq!(
+            call(json!({"op": "engine_proxy_control_is_current", "generation": generation})),
+            json!({"ok": true, "data": {"current": true}})
+        );
+        // The resolver is stopped, so a drop retires the link.
+        assert_eq!(
+            call(json!({
+                "op": "engine_proxy_control_dropped",
+                "generation": generation,
+                "had_connection": true,
+            })),
+            json!({"ok": true, "data": {"action": "stop", "retry_generation": null, "retry_delay_ms": null}})
+        );
+        assert_eq!(
+            call(
+                json!({"op": "engine_proxy_control_dropped", "generation": generation, "had_connection": true})
+            ),
+            json!({"ok": true, "data": {"action": "ignore", "retry_generation": null, "retry_delay_ms": null}})
+        );
+        assert_eq!(
+            call(json!({"op": "engine_proxy_control_begin", "retry_generation": generation})),
+            json!({"ok": true, "data": {"generation": null}})
+        );
+        assert_eq!(
+            call(json!({"op": "engine_proxy_control_session_installed"})),
+            json!({"ok": true, "data": {}})
+        );
+
+        for bad in [
+            json!({"op": "engine_proxy_control_begin"}),
+            json!({"op": "engine_proxy_control_is_current"}),
+            json!({"op": "engine_proxy_control_dropped", "generation": 1}),
+            json!({"op": "engine_proxy_control_dropped", "had_connection": true}),
+        ] {
+            assert_eq!(
+                call(bad.clone())["error"]["code"],
+                json!("invalid_argument"),
+                "{bad}"
+            );
+        }
+
+        assert_eq!(dns_agent_destroy(handle), 1);
+        assert_eq!(dns_agent_set_host_callback(None), 1);
+    }
+
+    fn eval_call(meta: Option<&[u8]>) -> Value {
+        let (ptr, len) = meta.map_or((std::ptr::null(), 0), |m| (m.as_ptr(), m.len()));
+        // SAFETY: `ptr` is NULL or valid for `len` bytes during the call.
+        let raw = unsafe { dns_agent_eval_json(ptr, len) };
+        assert!(!raw.is_null());
+        // SAFETY: `raw` came from `dns_agent_eval_json` and is freed once below.
+        let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+        unsafe { dns_agent_free_json(raw) };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn dns_agent_eval_json_answers_the_agent_eval_contract_without_a_handle() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../Tests/Fixtures/agent-abi/agent-eval.json"
+        ))
+        .unwrap();
+        for vector in fixture["vectors"].as_array().unwrap() {
+            let meta = vector["meta"].to_string();
+            assert_eq!(
+                eval_call(Some(meta.as_bytes())),
+                json!({"ok": true, "data": vector["baseline"]}),
+                "{}",
+                vector["name"]
+            );
+        }
+        assert_eq!(eval_call(None)["error"]["code"], json!("null_input"));
+        let dangling = std::ptr::NonNull::<u8>::dangling().as_ptr();
+        // SAFETY: a zero length never reads through the pointer.
+        let raw = unsafe { dns_agent_eval_json(dangling, 0) };
+        let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+        unsafe { dns_agent_free_json(raw) };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["error"]["code"],
+            json!("invalid_json")
+        );
+        assert_eq!(
+            eval_call(Some(br#"{"op":"engine_get_runtime_state"}"#))["error"]["code"],
+            json!("unknown_op")
+        );
+    }
+
+    #[test]
+    fn the_network_profile_payload_is_what_the_resolver_reads() {
+        let profile = NetworkProfileSnapshot {
+            primary_interface: Some("en0".to_owned()),
+            interface_index: 11,
+            dns_servers: vec!["172.20.10.1".to_owned(), "fe80::1".to_owned()],
+            has_ipv4: true,
+            has_ipv6: true,
+        };
+        let snapshot =
+            crate::network_profile::NetworkSnapshot::from_json(&network_snapshot_payload(&profile))
+                .expect("the resolver accepts the payload");
+        assert!(snapshot.ipv4 && snapshot.ipv6);
+        assert_eq!(snapshot.interface, "en0");
+        assert_eq!(snapshot.resolvers.len(), 2);
+        assert!(snapshot
+            .resolvers
+            .iter()
+            .any(|addr| matches!(addr, std::net::SocketAddr::V6(v6) if v6.scope_id() == 11)));
+
+        let disconnected = crate::network_profile::NetworkSnapshot::from_json(
+            &network_snapshot_payload(&NetworkProfileSnapshot::default()),
+        )
+        .expect("a disconnected profile is accepted");
+        assert!(!disconnected.ipv4 && !disconnected.ipv6);
+        assert!(disconnected.resolvers.is_empty());
     }
 
     #[test]

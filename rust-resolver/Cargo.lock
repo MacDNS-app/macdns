@@ -1150,6 +1150,7 @@ name = "macdns-agent"
 version = "0.1.0"
 dependencies = [
  "log",
+ "macdns-agent",
  "macdns-captive",
  "macdns-config",
  "macdns-license",
@@ -1188,6 +1189,7 @@ dependencies = [
  "libc",
  "log",
  "macdns-config",
+ "macdns-license",
  "rand 0.10.3",
  "reqwest",
  "ring",

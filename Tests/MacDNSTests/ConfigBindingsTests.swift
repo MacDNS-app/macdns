@@ -129,7 +129,7 @@ final class ConfigBindingsTests: XCTestCase {
 
     func testStoreSharesTheProtocolChecks() throws {
         XCTAssertEqual(try storeProtocolError(meta: Data()).code, .invalidJSON)
-        XCTAssertEqual(try storeProtocolError(meta: Data(#"{"op":"load_raw",}"#.utf8)).code, .invalidJSON)
+        XCTAssertEqual(try storeProtocolError(meta: Data(#"{"op":"load_and_validate_state_file",}"#.utf8)).code, .invalidJSON)
         XCTAssertEqual(try storeProtocolError(meta: Data("[]".utf8)).code, .invalidArgument)
         let nest = String(repeating: "[", count: 16) + String(repeating: "]", count: 16)
         XCTAssertEqual(try storeProtocolError(meta: Data(#"{"op":"x","n":\#(nest)}"#.utf8)).code, .depthExceeded)
@@ -143,7 +143,7 @@ final class ConfigBindingsTests: XCTestCase {
 
     func testStoreHasNoTestSeam() {
         let core = CoreDylib(configAnswer: { _, _, _ in .success(.ok(data: NSNull())) })
-        guard case .failure(.dylibUnavailable) = ConfigBindings.store(meta: Data(#"{"op":"load_raw"}"#.utf8), dylib: core)
+        guard case .failure(.dylibUnavailable) = ConfigBindings.store(meta: Data(#"{"op":"load_and_validate_state_file"}"#.utf8), dylib: core)
         else {
             return XCTFail("a validate seam must never answer a store op")
         }

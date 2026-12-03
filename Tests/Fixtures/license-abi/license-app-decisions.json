@@ -1,0 +1,485 @@
+{
+  "comment": [
+    "Swift caller: LicenseDecisions (Sources/MacDNS/ViewModels/LicenseDecisions.swift), replayed by LicenseDecisionsContractTests.",
+    "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "enable_gate no license info lets the Agent decide",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": null
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate fresh install without license info or Agent reaches Enable",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": false,
+        "license": null
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate unknown license lets the Agent register a trial",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "unknown",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate denied trial still lets the Agent revalidate",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate denied valid license still lets the Agent revalidate",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "valid",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate trialExpired blocks",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "trialExpired",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "enable_gate expired blocks",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "expired",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "enable_gate invalid blocks",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "invalid",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "enable_gate trialExpired without a running Agent lets Enable install it",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": false,
+        "license": {
+          "status": "trialExpired",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate expired without a running Agent lets Enable install it",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": false,
+        "license": {
+          "status": "expired",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate invalid without a running Agent lets Enable install it",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": false,
+        "license": {
+          "status": "invalid",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate allowed license never blocks",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": true
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "enable_gate ignores the expiry, the Agent revalidates",
+      "note": "Only the first-run gate reads the expiry. Enable always asks the Agent.",
+      "meta": {
+        "op": "enable_gate",
+        "agent_installed": true,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": 1700000000.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate active trial continues",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": true,
+          "expires_at_epoch_secs": 1701000000.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate unknown license continues",
+      "note": "The trial request did not settle the license. Enable lets the Agent retry it.",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "unknown",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": null
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate ended trial blocks",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trialExpired",
+          "is_service_allowed": false
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "first_run_enable_gate trial past its expiry blocks without calling Keygen",
+      "note": "Periodic validation stops while protection is off, so a trial that ran out meanwhile is still stored as trial.",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": 1699999940.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "first_run_enable_gate trial expiring exactly now blocks",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": 1700000000.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": true
+      }
+    },
+    {
+      "name": "first_run_enable_gate trial blocked for another reason before its expiry continues",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": 1700086400.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate denied trial without an expiry continues",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": null
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate allowed trial past its expiry continues",
+      "note": "The Agent's verdict wins over the App's clock.",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "trial",
+          "is_service_allowed": true,
+          "expires_at_epoch_secs": 1699999940.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "first_run_enable_gate denied valid license past its expiry continues",
+      "note": "Only a trial ends by its expiry here. A paid license is revalidated by the Agent.",
+      "meta": {
+        "op": "first_run_enable_gate",
+        "now_epoch_secs": 1700000000.0,
+        "license": {
+          "status": "valid",
+          "is_service_allowed": false,
+          "expires_at_epoch_secs": 1699999940.0
+        }
+      },
+      "baseline": {
+        "blocks_enable": false
+      }
+    },
+    {
+      "name": "activation_feedback success",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "success"
+      },
+      "baseline": {
+        "succeeded": true,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback alreadyActivated",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "alreadyActivated"
+      },
+      "baseline": {
+        "succeeded": true,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback error",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "error"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback machineLimit",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "machineLimit"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback invalidKey",
+      "note": "\"Invalid license key\" contains \"valid\". Success never comes from the message text.",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "invalidKey"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback networkError",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "networkError"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "activation_feedback replyTimeout reloads the license",
+      "note": "The Agent may still finish the activation after the App stops waiting.",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "replyTimeout"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": true
+      }
+    },
+    {
+      "name": "activation_feedback noReply",
+      "meta": {
+        "op": "activation_feedback",
+        "outcome": "noReply"
+      },
+      "baseline": {
+        "succeeded": false,
+        "reload_license": false
+      }
+    },
+    {
+      "name": "license_attention expired",
+      "meta": {
+        "op": "license_attention",
+        "status": "expired"
+      },
+      "baseline": {
+        "needs_attention": true
+      }
+    },
+    {
+      "name": "license_attention trialExpired",
+      "meta": {
+        "op": "license_attention",
+        "status": "trialExpired"
+      },
+      "baseline": {
+        "needs_attention": true
+      }
+    },
+    {
+      "name": "license_attention invalid",
+      "meta": {
+        "op": "license_attention",
+        "status": "invalid"
+      },
+      "baseline": {
+        "needs_attention": true
+      }
+    },
+    {
+      "name": "license_attention trial",
+      "meta": {
+        "op": "license_attention",
+        "status": "trial"
+      },
+      "baseline": {
+        "needs_attention": false
+      }
+    },
+    {
+      "name": "license_attention valid",
+      "meta": {
+        "op": "license_attention",
+        "status": "valid"
+      },
+      "baseline": {
+        "needs_attention": false
+      }
+    },
+    {
+      "name": "license_attention unknown",
+      "meta": {
+        "op": "license_attention",
+        "status": "unknown"
+      },
+      "baseline": {
+        "needs_attention": false
+      }
+    },
+    {
+      "name": "license_attention no license",
+      "meta": {
+        "op": "license_attention",
+        "status": null
+      },
+      "baseline": {
+        "needs_attention": false
+      }
+    }
+  ]
+}

@@ -134,36 +134,19 @@ public struct DNSOverride: Identifiable, Codable, Equatable {
 // MARK: - Blocklist Models
 
 public enum BlocklistCategory: String, Codable, CaseIterable, Equatable, Sendable {
-    case adsTracking = "Ads & Tracking"
-    case malwareSecurity = "Malware & Security"
-    case adultContent = "Adult Content"
-    case gambling = "Gambling"
-    case socialMedia = "Social Media"
-    case miscellaneous = "Miscellaneous"
+    case adsTracking = "ads_tracking"
+    case malwareSecurity = "malware_security"
+    case adultContent = "adult"
+    case gambling = "gambling"
+    case socialMedia = "social"
+    case miscellaneous = "misc"
 
-    public var identifier: String {
-        switch self {
-        case .adsTracking: return "ads_tracking"
-        case .malwareSecurity: return "malware_security"
-        case .adultContent: return "adult"
-        case .gambling: return "gambling"
-        case .socialMedia: return "social"
-        case .miscellaneous: return "misc"
-        }
-    }
+    /// The persisted `identifier`, and the tag lookup history records.
+    public var identifier: String { rawValue }
 
-    /// Matches by prefix because the identifier may carry a level suffix, as in
-    /// `ads_tracking_pro`.
-    public static func fromIdentifier(_ identifier: String) -> BlocklistCategory? {
-        switch true {
-        case identifier.hasPrefix("ads_tracking"): return .adsTracking
-        case identifier.hasPrefix("malware_security"): return .malwareSecurity
-        case identifier.hasPrefix("adult"): return .adultContent
-        case identifier.hasPrefix("gambling"): return .gambling
-        case identifier.hasPrefix("social"): return .socialMedia
-        case identifier.hasPrefix("misc"): return .miscellaneous
-        default: return nil
-        }
+    /// The category's name, from the catalog.
+    public var name: String {
+        PolicyMetadata.current.blocklistCatalog.entry(for: self).name
     }
 
     public var description: String {
@@ -184,126 +167,29 @@ public enum BlocklistCategory: String, Codable, CaseIterable, Equatable, Sendabl
     }
 }
 
-public enum CategoryLevel: String, Codable, CaseIterable, Equatable, Sendable {
-    case disabled = "Disabled"
-    case light = "Light"
-    case normal = "Normal"
-    case pro = "Pro"
-    case proPlus = "Pro+"
-    case ultimate = "Ultimate"
+/// The levels a category can offer. Which ones it does, and the list each
+/// selects, come from the catalog (`PolicyMetadata.blocklistCatalog`).
+public enum CategoryLevel: String, CaseIterable, Equatable, Sendable {
+    case disabled
+    case light
+    case normal
+    case pro
+    case proPlus = "pro_plus"
+    case ultimate
 
-    public func isValidFor(category: BlocklistCategory) -> Bool {
-        switch category {
-        case .adsTracking:
-            return true
-        case .malwareSecurity:
-            return self != .proPlus
-        case .gambling, .miscellaneous:
-            return [.disabled, .light, .normal, .pro].contains(self)
-        case .adultContent, .socialMedia:
-            return [.disabled, .light].contains(self)  // Light means enabled.
+    public var label: String {
+        switch self {
+        case .disabled: return "Disabled"
+        case .light: return "Light"
+        case .normal: return "Normal"
+        case .pro: return "Pro"
+        case .proPlus: return "Pro+"
+        case .ultimate: return "Ultimate"
         }
     }
 
     public static func availableLevels(for category: BlocklistCategory) -> [CategoryLevel] {
-        return allCases.filter { $0.isValidFor(category: category) }
-    }
-
-    public func toLevelString(for category: BlocklistCategory) -> (levelStr: String, displayName: String) {
-        switch (category, self) {
-        case (_, .disabled):
-            return ("", "")
-
-        case (.adsTracking, .light):
-            return ("light", "Light")
-        case (.adsTracking, .normal):
-            return ("multi", "Normal")
-        case (.adsTracking, .pro):
-            return ("pro", "Pro")
-        case (.adsTracking, .proPlus):
-            return ("pro.plus", "Pro Plus")
-        case (.adsTracking, .ultimate):
-            return ("ultimate", "Ultimate")
-
-        case (.malwareSecurity, .light):
-            return ("fake", "Light")
-        case (.malwareSecurity, .normal):
-            return ("tif.mini", "Normal")
-        case (.malwareSecurity, .pro):
-            return ("tif.medium", "Pro")
-        case (.malwareSecurity, .ultimate):
-            return ("tif", "Ultimate")
-
-        case (.adultContent, .light):
-            return ("nsfw", "")
-
-        case (.gambling, .light):
-            return ("gambling.mini", "Light")
-        case (.gambling, .normal):
-            return ("gambling.medium", "Normal")
-        case (.gambling, .pro):
-            return ("gambling", "Pro")
-
-        case (.socialMedia, .light):
-            return ("social", "")
-
-        case (.miscellaneous, .light):
-            return ("popupads", "Light")
-        case (.miscellaneous, .normal):
-            return ("urlshortener", "Normal")
-        case (.miscellaneous, .pro):
-            return ("doh", "Pro")
-
-        default:
-            return ("", "")
-        }
-    }
-
-    public static func from(levelString: String, category: BlocklistCategory) -> CategoryLevel {
-        switch (category, levelString) {
-        case (.adsTracking, "light"):
-            return .light
-        case (.adsTracking, "multi"):
-            return .normal
-        case (.adsTracking, "pro"):
-            return .pro
-        case (.adsTracking, "pro.plus"):
-            return .proPlus
-        case (.adsTracking, "ultimate"):
-            return .ultimate
-
-        case (.malwareSecurity, "fake"):
-            return .light
-        case (.malwareSecurity, "tif.mini"):
-            return .normal
-        case (.malwareSecurity, "tif.medium"):
-            return .pro
-        case (.malwareSecurity, "tif"):
-            return .ultimate
-
-        case (.adultContent, "nsfw"):
-            return .light
-
-        case (.gambling, "gambling.mini"):
-            return .light
-        case (.gambling, "gambling.medium"):
-            return .normal
-        case (.gambling, "gambling"):
-            return .pro
-
-        case (.socialMedia, "social"):
-            return .light
-
-        case (.miscellaneous, "popupads"):
-            return .light
-        case (.miscellaneous, "urlshortener"):
-            return .normal
-        case (.miscellaneous, "doh"):
-            return .pro
-
-        default:
-            return .disabled
-        }
+        PolicyMetadata.current.blocklistCatalog.levels(for: category)
     }
 }
 
@@ -321,6 +207,11 @@ public struct CategoryConfig: Codable, Equatable, Sendable {
         self.level = level
         self.action = action
         self.enabled = enabled
+    }
+
+    /// The entry that selects `level`.
+    public init(_ level: BlocklistCatalog.Level) {
+        self.init(name: level.entryName, identifier: level.category.identifier, level: level.listId)
     }
 }
 
@@ -351,13 +242,10 @@ public struct BlocklistSettings: Codable, Equatable, Sendable {
         if let categories = categories {
             self.categories = categories
         } else {
-            self.categories = [
-                CategoryConfig(name: "Ads & Tracking Normal", identifier: "ads_tracking", level: "multi"),
-                CategoryConfig(name: "Malware & Security Pro", identifier: "malware_security", level: "tif.medium"),
-                CategoryConfig(name: "Adult Content", identifier: "adult", level: "nsfw"),
-                CategoryConfig(name: "Gambling Pro", identifier: "gambling", level: "gambling"),
-                CategoryConfig(name: "Miscellaneous Light", identifier: "misc", level: "popupads"),
-            ]
+            let catalog = PolicyMetadata.current.blocklistCatalog
+            self.categories = catalog.categories.compactMap { entry in
+                catalog.level(entry.defaultLevel, of: entry.category).map(CategoryConfig.init)
+            }
         }
     }
 
@@ -365,17 +253,14 @@ public struct BlocklistSettings: Codable, Equatable, Sendable {
         guard let config = categories.first(where: { $0.identifier == category.identifier }) else {
             return .disabled
         }
-
-        return CategoryLevel.from(levelString: config.level, category: category)
+        return PolicyMetadata.current.blocklistCatalog.level(listId: config.level, of: category)
     }
 
+    /// A level the catalog does not offer for `category` leaves it off.
     public mutating func setLevel(_ level: CategoryLevel, for category: BlocklistCategory) {
         categories.removeAll(where: { $0.identifier == category.identifier })
-
-        if level != .disabled {
-            let (levelStr, displayName) = level.toLevelString(for: category)
-            let name = displayName.isEmpty ? category.rawValue : "\(category.rawValue) \(displayName)"
-            categories.append(CategoryConfig(name: name, identifier: category.identifier, level: levelStr))
+        if let entry = PolicyMetadata.current.blocklistCatalog.level(level, of: category) {
+            categories.append(CategoryConfig(entry))
         }
     }
 }
@@ -424,17 +309,6 @@ public enum BlocklistSettingsTransactionPolicy {
         var updated = config
         updated[stateKey] = fragment(for: settings)
         return updated
-    }
-
-    /// Strips the persisted-only blocklist fragment. Callers that compare a
-    /// client snapshot against the authoritative document must use this, the
-    /// same way `timestamp` and `schemaVersion` are kept out of the comparison.
-    public static func configWithoutSettings(
-        _ config: [String: Any]
-    ) -> [String: Any] {
-        var stripped = config
-        stripped.removeValue(forKey: stateKey)
-        return stripped
     }
 }
 

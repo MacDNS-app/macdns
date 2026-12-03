@@ -2,6 +2,8 @@
 
 These fixtures pin the `macdns-config` validation and store ops exposed via `dns_config_validate_json` and `dns_config_store_json` (used by the App directly over FFI and by `macdns-agent` / `macdns-resolver` in-process).
 
+Ten ops have no production caller: `policy_validate_semantic`, `policy_build_runtime_snapshot`, `ui_reserved_tlds`, `load_raw`, `blocklist_read`, `schema_compatibility`, `build_full_config_read_response`, `normalize_full_config`, `validate_history_settings` and `validate_allowlist`. They pin rules that Rust runs in-process, are served only in `cargo test -p macdns-config` (`ops::FIXTURE_VALIDATE_OPS` and `ops::FIXTURE_STORE_OPS`), and both exports answer them `unknown_op`.
+
 | Files | Owner | What they pin |
 | --- | --- | --- |
 | `validate-protocol-*.json` | ABI transport | The envelope and every protocol error (`null_input`, `invalid_utf8`, `payload_too_large`, `depth_exceeded`, `invalid_json`, `unknown_op`, `invalid_argument`). Their `description` field defines their own format. |
@@ -67,33 +69,13 @@ Accepted: `canonical` is the lowercase A-label form without the root dot, with `
 
 The owner roles trim surrounding whitespace before validating, with the same set as `policy_validate_structural` (Darwin's `CharacterSet.whitespacesAndNewlines`, U+200B included). `rdata_target` does not.
 
-### `address_inspect`
-
-| | |
-| --- | --- |
-| `meta` | `value: string` |
-| `data` | `is_ip_address: bool`, `unusable_kind: "unspecified" \| "broadcast" \| "multicast" \| null`, `usable_forward_target: bool` |
-| Swift | `DNSResolverAddressParser.isUsableForwardTarget`, which reads only `usable_forward_target`. The other two fields have no Swift reader and are exercised by the Rust fixture runner |
-
-`unusable_kind` is null both for a usable address and for a value that is not an address. `usable_forward_target` is `is_ip_address && unusable_kind == null`.
-
-### `address_merge_servers`
-
-| | |
-| --- | --- |
-| `meta` | `global_servers: [string] \| null` (the `ServerAddresses` of `Global/DNS`), `option6_b64: string \| null` |
-| `data` | `servers: [string]` |
-| Swift | `DNSResolverAddressParser.serverAddresses(globalDNS:dhcpOption6:)` |
-
-Global servers come first, filtered to usable forward targets, then the option 6 servers, deduplicated across both. `DNSResolverAddressParser` sends `null` when `Global/DNS` has no `ServerAddresses` array of strings.
-
 ### `ui_validate_domain`
 
 | | |
 | --- | --- |
 | `meta` | `domain: string`, `allows_single_label_host: bool` |
 | `data` | `error: string \| null`, `canonical_host: string \| null`, `comparable_domain: string` |
-| Swift | `DomainValidator.validate(_:allowsSingleLabelHost:)`, `comparableDomain(_:)`. `canonical_host` has no Swift reader and is exercised by the Rust fixture runner |
+| Swift | `DomainValidator.validate(_:allowsSingleLabelHost:)` reads `error`. `canonical_host` and `comparable_domain` have no Swift reader and are exercised by the Rust fixture runner |
 
 A domain that starts or ends with whitespace of the `policy_validate_structural` set (U+200B included) is rejected with the invalid-characters message, because the save gate refuses it. U+200B inside the name is left to UTS-46, which deletes it.
 
@@ -139,10 +121,14 @@ This is the UI check, not the save gate. It accepts any value for a type it has 
 | | |
 | --- | --- |
 | `meta` | none besides `op` |
-| `data` | `history_retention_day_choices: [int]`, `history_popular_count_choices: [int]`, `history_popular_day_choices: [int]`, `history_default_enabled: bool`, `history_default_retention_days: int`, `history_default_popular_count: int`, `history_default_popular_days: int`, `doh_provider_ids: [string]`, `doh_default_provider_ids: [string]`, `doh_dispatch_mode_ids: [string]` (indexed by FFI value), `doh_default_dispatch_mode: string` |
-| Swift | `QueryHistorySettings` choices and `default`, `DoHProviderID.defaultProviders` and `DoHDispatchMode.defaultMode`, all read through `PolicyMetadata` (`Sources/Shared/PolicyMetadata.swift`), which checks the provider and mode ids against `DoHProviderID.allCases` and `DoHDispatchMode.allCases` |
+| `data` | `history_retention_day_choices: [int]`, `history_popular_count_choices: [int]`, `history_popular_day_choices: [int]`, `history_default_enabled: bool`, `history_default_retention_days: int`, `history_default_popular_count: int`, `history_default_popular_days: int`, `history_single_lookup_days: int`, `doh_provider_ids: [string]`, `doh_default_provider_ids: [string]`, `doh_dispatch_mode_ids: [string]` (indexed by FFI value), `doh_default_dispatch_mode: string`, `blocklist_categories: [{identifier, name, default_level}]`, `blocklist_levels: [{category, level, list_id, entry_name}]`, `local_record_types: [string]` |
+| Swift | `QueryHistorySettings` choices and `default`, `historySingleLookupDays` (the Queries Log caption and empty note), `DoHProviderID.defaultProviders` and `DoHDispatchMode.defaultMode`, all read through `PolicyMetadata` (`Sources/Shared/PolicyMetadata.swift`), which checks the provider and mode ids against `DoHProviderID.allCases` and `DoHDispatchMode.allCases`. `PolicyMetadata.blocklistCatalog` (`BlocklistCatalog`) checks the category identifiers against `BlocklistCategory.allCases` in order and feeds `CategoryLevel.availableLevels(for:)`, `BlocklistSettings.level(for:)`, `setLevel(_:for:)`, the default `BlocklistSettings` profile and the exact lookup of history tags. `localRecordTypes` feeds `LocalRecordShortcut.recordTypes` and the type pickers of `OverridesPopover` and `OverridesSection` |
 
-Display names stay in Swift. They are presentation, not policy.
+The blocklist catalog has one owner, `macdns_config::blocklist_catalog`, which the Agent (`blocklist_ops.rs`), the scheduler (`blocklist_scheduler`) and the fresh-install profile (`BlocklistFragment::default_profile`) read too. `blocklist_categories` lists the categories in App order. `identifier` is the persisted `identifier` and the tag lookup history records, `name` the persisted name of the category, `default_level` the level of a fresh install. `blocklist_levels` holds one row per level a category offers, in category order and lightest first, flat so `data` stays at depth 3. `level` is one of `light`, `normal`, `pro`, `pro_plus`, `ultimate`, `list_id` the persisted `level` of the category entry, `entry_name` its persisted `name`. Every category also offers `disabled`, which writes no entry and is not listed. A persisted `level` that is not one of the category's `list_id`s reads as `disabled`. Identifiers and list ids are persisted, so none may change.
+
+`history_single_lookup_days` is `HISTORY_SINGLE_LOOKUP_DAYS`, the one constant the history store purges single lookups by and the Agent's Queries zoom rule (`macdns-agent/src/history_view.rs`) reads.
+
+Level labels (`Pro+`), category descriptions and the names of DoH providers and modes stay in Swift. They are presentation, not policy.
 
 ### `canonicalize_doh_providers`
 
@@ -223,12 +209,57 @@ The semantic half of `policy_validate_semantic` without the structural half: `DN
 
 Names compare by `comparable_domain`. The message quotes the existing entry's domain as stored.
 
+### App decisions
+
+These ops make decisions for the App. Their inputs are facts the App observed, their answers codes it maps to its own state and messages. UI timing (retry backoff, spinners) stays in Swift. The Swift row names the caller.
+
+#### `persisted_state_load_decision`
+
+| | |
+| --- | --- |
+| `meta` | `error: "timeout" \| "agent_not_responding" \| "connection_interrupted" \| "agent_state_unreadable" \| "decoding_failed" \| "agent_error"` (the `XPCError` of the Agent load), `can_use_state_file_fallback: bool` (no Agent can run, `AgentStateFileFallbackPolicy`) |
+| `data` | `decision: "retry" \| "use_state_file_fallback" \| "invalid_configuration"`, `unavailable_reason: "timeout" \| "agent_not_responding" \| "connection_interrupted" \| "state_read_failure" \| null` |
+| Swift | `PersistedStateLoadPolicy.decision(for:canUseStateFileFallback:)`, which the persisted-state load in `AppViewModel` calls |
+
+The App reads `state.json` itself only when the Agent did not answer and cannot run. An Agent that answered it could not read the file (`agent_state_unreadable`) owns it, so its load is retried. `unavailable_reason` is the reason the App shows while it retries, and the reason it keeps when the file fallback leaves the state unavailable. It is null only for `invalid_configuration`.
+
+#### `state_file_fallback_outcome`
+
+| | |
+| --- | --- |
+| `meta` | `state_file: "valid" \| "missing" \| "invalid_configuration" \| "io_failure"` (the answer of `load_and_validate_state_file`), `support_directory_exists: bool` |
+| `data` | `outcome: "apply_file" \| "agent_setup_required" \| "invalid_configuration" \| "unavailable"` |
+| Swift | `StateFileFallbackPolicy.outcome(stateFile:supportDirectoryExists:)`, which the state file fallback in `AppViewModel` calls |
+
+A fresh install is a missing file, or an I/O failure while the support directory does not exist (the lock cannot be opened on a pristine Mac). Only Enable may proceed then. Any other I/O failure stays `unavailable` and is never replaced by defaults.
+
+#### `blocklist_settings_load_source`
+
+| | |
+| --- | --- |
+| `meta` | `agent_has_settings: bool`, `file_has_settings: bool \| null` (null until the App has read `state.json`) |
+| `data` | `resolution: "apply_agent" \| "read_file" \| "apply_file" \| "keep_unavailable"` |
+| Swift | `BlocklistSettingsLoadResolution.resolve(agentSettings:fileSettings:)`, which asks twice: without the file, then with it when the answer is `read_file` |
+
+The Agent's settings win, and the file is read only when the op answers `read_file`. When both fail the settings stay unavailable, so in-memory defaults never overwrite the user's categories.
+
+#### Local Record shortcuts
+
+| Op | `meta` | `data` | Swift |
+| --- | --- | --- | --- |
+| `local_record_block` | `host: string` | `status: "available" \| "blocked" \| "unavailable"`, `reason: string \| null`, `enable: [int]`, `add: [{qtype, value}]` | `LocalRecordShortcut.block(for:in:)`, `blocking(_:in:)` |
+| `local_record_unblock` | `host: string` | `remove: [int]` | `LocalRecordShortcut.unblocking(_:in:)` |
+| `local_record_add` | `host: string`, `qtype: string`, `value: string` | `error: string \| null`, `can_add: bool` | `LocalRecordShortcut.addCheck(host:qtype:value:in:)`, `adding(host:qtype:value:to:)` |
+| `local_record_initial_type` | `lookup_type: string \| null` | `qtype: string` | `LocalRecordShortcut.initialType(forLookupType:)` |
+
+The first three take `doc1` as `{"dnsOverrides": [...]}` in the structural shape, as `ui_validate_cname_exclusivity` does, and answer with indexes into that array. Blocking a host writes A `0.0.0.0` and AAAA `::`. A host's records match by `comparable_domain`, so `Ａ.example` and `a.example` are one host. `blocked` means both records are on, decided before the name is checked, so a blocked host can always be unblocked. `available` turns on the records at `enable` and appends `add` for the host, in that order of records: a blocking record that is off is turned on instead of being added twice, unless another spelling of the host has it on already, because the save gate refuses two enabled copies of one record. `enable` and `add` are empty unless `available`. `unavailable` and `local_record_add` give as `reason` and `error` the text the editor's validators return (`ui_validate_domain`, `ui_validate_cname_exclusivity`, `ui_validate_override_value`), never a text of their own. An empty value has no `error` yet, but the name and the type are already checked, and `can_add` is false. `local_record_unblock` removes the blocking records of the host whether on or off and keeps its other records. `local_record_initial_type` answers the looked-up type when it is one of `local_record_types` (case-sensitive), `A` otherwise.
+
 ## Vectors with two columns
 
 Each `approved` vector belongs to one of these classes, and its `note` starts with the class name.
 
 - **Decision 5(a)**, IDNA: the `Ａ.example` owner, the `Ａ.example` CNAME target, the `K.example` owner (U+212A), the `K.example` RDATA target (U+212A) and the `é.xn--4db` owner move to the `idna::domain_to_ascii_strict` result. `Tests/Fixtures/domain-name-conformance.json` carries the same 5 vectors, whose `swift` column equals `rust` because the Swift validators call the Rust port.
-- **Strict addresses**: user input and system configuration parse as Rust `IpAddr::from_str` parses them. IPv4 is four decimal octets without leading zeros (`01.2.3.4`, `010.0.0.1`, `::ffff:01.2.3.4` are rejected), IPv6 has no `%scope` (`fe80::1%en0`, `fe80::1%`), and a string holding NUL is rejected instead of being cut at it. A scoped system resolver in `address_merge_servers` is skipped like any other text that is not an address, so it never reaches the forwarder. The UI keeps its existing messages: `Invalid IPv4 address`, `Invalid IPv6 address`, `Invalid IP address`.
+- **Strict addresses**: user input and system configuration parse as Rust `IpAddr::from_str` parses them. IPv4 is four decimal octets without leading zeros (`01.2.3.4`, `010.0.0.1`, `::ffff:01.2.3.4` are rejected), IPv6 has no `%scope` (`fe80::1%en0`, `fe80::1%`), and a string holding NUL is rejected instead of being cut at it. The UI keeps its existing messages: `Invalid IPv4 address`, `Invalid IPv6 address`, `Invalid IP address`.
 - **Owners follow the resolver**: override owners and forward-zone apexes accept exactly what `domain_name::canonicalize` accepts, with its canonical form. That takes in UTS-46 mappings (`ﬁ`, `①`, `ⅷ`, `ⓐ`, `ǅ`), symbols (`☃.test`), deleted code points (`corp​.example` with U+200B is `corp.example`, so beside `corp.example` it is a duplicate entry) and an A-label beside a Unicode label. It drops names Swift accepted and IDNA refuses: `--` in positions 3 and 4 of a label in a non-ASCII name, and Arabic-Indic digit labels that break the Bidi rule.
 - **RDATA targets follow the resolver**: CNAME, PTR, NS and MX targets apply Swift's target rules intersected with what hickory's `Name::from_str` accepts, with hickory's UTS-46 flags (`Hyphens::Allow`). Mapped code points such as `ﬁ` are accepted. A non-ASCII label separator (`a。example`), a non-ASCII label holding `\` (the label is the text between unescaped dots, so `host\.café.example` is refused like `café\.host.example`, and `host\.east.café.example` stays accepted), a non-ASCII label starting with `_` and a label UTS-46 refuses (U+200C) are rejected. An empty target and `.` stay rejected.
 - **Decision 6**, numbers: the `decision 6 number` vectors in `policy_validate_structural` send `1e16`, `92233720368547758e2`, `0.092233720368547758e20`, `7.1`, `7.10000000000000000` and `2.0000000000000004` in unknown keys.
@@ -244,7 +275,7 @@ These fixtures pin the store ops: the `state.json` persistence engine in `macdns
 | `store-<op>.json` | The `meta`, `doc1`, `doc2` and files each op takes, the `data` it returns and the files it leaves. One file per op, except `full_config_transaction`, which holds sequences. |
 | `../state-golden/<name>.json` | One `state.json` and six runs over it: every reader, the bootstrap and the App and Agent writers. |
 
-`macdns-config` runs every `store-<op>.json` and `state-golden/*.json` fixture in `cargo test -p macdns-config` (`tests/store_fixtures.rs`), using `approved` where present and `baseline` otherwise.
+`macdns-config` runs every `store-<op>.json` and `state-golden/*.json` fixture in `cargo test -p macdns-config` (`src/store_fixture_tests.rs`), using `approved` where present and `baseline` otherwise.
 
 ## Envelope and limits
 
@@ -315,7 +346,7 @@ Every op that takes `state_path` takes `state.json.lock` beside it, unless `assu
 | --- | --- | --- | --- |
 | `load_raw` | `state_path`, `assume_locked: bool` | `status: "missing" \| "valid" \| "invalid" \| "file_too_large" \| "io_failure"`, `document?`, `extracted_revision?`, `reason?` | none (exercised by the Rust fixture runner) |
 | `load_and_validate_state_file` | `state_path`, `assume_locked: bool` | `status: "missing" \| "valid" \| "invalid_configuration" \| "file_too_large" \| "io_failure"`, `extracted_revision?`, `canonical_document?`, `ui_document?`, `blocklist_settings_status?: "valid" \| "missing" \| "malformed"`, `blocklist_settings?`, `reason?` | `StateFileFallbackRead.read` (`Sources/MacDNS/Services/StateFileFallbackRead.swift`) |
-| `build_full_config_read_response` | `state_path` | `status: "loaded" \| "incompatible_schema" \| "invalid" \| "file_too_large" \| "io_failure"`, `extracted_revision?`, `canonical_document?`, `ui_document?`, `version?`, `reason?` | `AgentEngine::read_full_config` (`macdns-agent/src/config_tx.rs`) |
+| `build_full_config_read_response` | `state_path` | `status: "loaded" \| "incompatible_schema" \| "invalid" \| "file_too_large" \| "io_failure"`, `extracted_revision?`, `canonical_document?`, `ui_document?`, `version?`, `reason?` | none (exercised by the Rust fixture runner). It formats the read that the Agent serves through `build_full_config_read_wire_json` (`AgentEngine::read_full_config_wire_json`) |
 
 `load_raw` first judges the schema and the settings on the file's text as `bootstrap_state` does: a malformed `schemaVersion` (`0`, `1.0000000000000001`) or a known key holding a number f64 cannot hold is `invalid`, and a newer schema is `valid`, refused by the Agent itself. It returns the document with keys sorted by byte and every number as the file wrote it. The Agent decodes it with `JSONSerialization`, so it leaves out what Foundation cannot hold: every key, at any depth, that starts with U+FEFF, and every top-level key but `blocklist` whose value holds a number f64 cannot hold. A finite number Foundation refuses is spelled as its f64 in Rust's shortest form (`100000000000000000e128` is `1e145`): an exponent longer than 4 characters with its sign (`1.5e-0000400`), or more than 17 digits whose 128-bit decimal exponent leaves `-128..=127`, or more than 100 digits (`store_read::foundation_reads`). `accepted_document`, `rollback_document` and `ui_document` leave out and spell the same, while the transaction commits and rolls back the documents with every key the file held. A `blocklist` beyond f64 stays, so Foundation refuses the document instead of reading the fragment as missing. The value is exact and the text never grows past the file, so `100000000000000000e127` stays 22 bytes instead of its 145-digit decimal. Compare documents by value, never by text. The same holds for `accepted_document` and `rollback_document` of `prepare_full_config_save`. A file whose UTF-8 text exceeds the 96 MiB of an ABI document is `file_too_large`, kept like any file above 16 MiB.
 
@@ -327,15 +358,23 @@ Every op that takes `state_path` takes `state.json.lock` beside it, unless `assu
 
 | Op | Input | `data` | Production caller |
 | --- | --- | --- | --- |
-| `compare_key_subset` | `meta.keys: [string]`, `doc1`, `doc2` | `equal: bool` | `FullConfigSaveCoordinator.holds` and `overwritesOnlyItsBase` |
+| `compare_key_subset` | `meta.keys: [string]`, `doc1`, `doc2` | `equal: bool` | `FullConfigSaveCoordinator.holds` and `reconcile` |
 | `schema_compatibility` | `doc1` | `compatibility: "current" \| "incompatible" \| "malformed"`, `version: int \| null` | `store_revision::schema_compatibility`, called from `macdns-agent` (`lifecycle.rs`, `captive_orch.rs`) |
 | `revision_extract` | `doc1` | `revision: int` | `ConfigRevisionPolicy.revision(from:)` (Swift) and `store_revision::revision` (`macdns-agent`) |
-| `revision_canonical_payload` | `doc1` | `payload: string`, or `status: "too_large"`, `reason` | none (exercised by the Rust fixture runner) |
 | `normalize_full_config` | `doc1` candidate, optional `doc2` persisted | `status: "normalized" \| "rejected"`, `document`, `reason`, or `status: "too_large"`, `reason` | `normalization::normalize_full_config`, called from `macdns-agent` (`lifecycle.rs`, `captive_orch.rs`) and `macdns-resolver` (`blocklist.rs`) |
 | `validate_history_settings` | `doc1` | `error: string \| null`, `settings: {enabled, retention_days, popular_count, popular_days} \| null` | `config_tx::history_integer_written_as_float`, then `normalization::history_settings` (`macdns-agent`, through `policies::history_settings_outcome` and `lifecycle.rs`) |
 | `validate_allowlist` | `doc1` | `status: "missing" \| "valid" \| "invalid"`, `domains: [{id, domain, enabled}] \| null` | `normalization::allowlist`, called from `macdns-agent` (`allowlist_ops.rs`) and `macdns-resolver` (`blocklist.rs`) |
+| `full_config_rebase` | `meta.{keys: [string], already_rebased: bool, edit_base_provenance, authoritative_provenance}`, optional `doc1` edit base, optional `doc2` authoritative | `decision: "resend" \| "drop_conflict" \| "drop_exhausted"` | `FullConfigSaveCoordinator.rebaseDecision` |
+| `full_config_write_landing` | `meta.{expected_revision: int, authoritative_provenance}`, optional `doc1` snapshot written, optional `doc2` authoritative | `verdict: "landed" \| "not_landed" \| "overtaken"` | `FullConfigSaveCoordinator.landing` |
+| `full_config_changed_keys` | `doc1` edit, `doc2` refused write | `keys: [string]` | `FullConfigSaveCoordinator.changedKeys` |
 
-`compare_key_subset` keeps only `keys` in both documents, drops `configRevision` and `timestamp`, and compares the rest as exact values. `revision_canonical_payload` is exact text: keys sorted by byte, no whitespace, `/` unescaped, numbers as normalized exact decimals (`7.0` is `7`, `1e16` is `10000000000000000`, `1.200` is `1.2`). `schemaVersion` is an exact integer: 1 is current, 2 up to `Int64.max` is incompatible, anything else (0, a real fraction, a value above `Int64.max`) is malformed. `too_large` is an operational status, not a verdict on the document. `normalize_full_config` returns every number they do not change with its source lexeme, and answer `{"status": "too_large", "reason"}` only instead of a result longer than 134,217,728 bytes (128 MiB) of compact JSON. `revision_canonical_payload` writes exact decimals, which can be far longer than the exponents they replace, and answers `too_large` above the 100,663,296 bytes (96 MiB) of an ABI document. Comparisons never build that text: they compare sign, significant digits and exponent. `validate_history_settings` error texts are user-visible and frozen. A history number written with a fraction or an exponent (`30.0`, `3e1`) is the wrong type, the same verdict `CFNumberIsFloatType` gives at the XPC boundary.
+The three save decisions serve the App's save coordinator, which keeps the save state (pending, stalled and refused writes, the revision it holds) in Swift. They compare values as `compare_key_subset` does. A provenance is `"rust_exact"` (read by this crate from the Agent or `state.json`), `"legacy_agent"` (served by an Agent built before this crate read `state.json`: its numbers went through Foundation, so it proves nothing) or `"in_memory"` (a dictionary the App built). An absent document proves nothing either.
+
+- `full_config_rebase` decides an edit that could not be written on the revision the App held: it is sent again at most once, and only when every value it writes (`keys`) still holds, in the authoritative configuration, the value of the edit base. Then the answer is `resend`, or `drop_exhausted` when it was already sent again once. Otherwise, a provenance of `legacy_agent` or an absent document included, it is `drop_conflict`. The App replaces a dropped edit with the authoritative configuration and maps `drop_exhausted` to the outcome of the path that called it.
+- `full_config_write_landing` judges a write the Agent never answered, sent on `expected_revision`. `landed`: the authoritative revision is past it and every value of the snapshot holds; the Agent may have consumed more revisions for state of its own. `not_landed`: the authoritative revision is still `expected_revision`. `overtaken`: anything else, a `legacy_agent` answer and an absent authoritative document included, handled like a conflict.
+- `full_config_changed_keys` lists, in byte order, the keys of the edit whose value differs from the refused write, `configRevision` and `timestamp` excluded. A key only the refused write holds is not an edit.
+
+`compare_key_subset` keeps only `keys` in both documents, drops `configRevision` and `timestamp`, and compares the rest as exact values. `schemaVersion` is an exact integer: 1 is current, 2 up to `Int64.max` is incompatible, anything else (0, a real fraction, a value above `Int64.max`) is malformed. `too_large` is an operational status, not a verdict on the document. `normalize_full_config` returns every number they do not change with its source lexeme, and answer `{"status": "too_large", "reason"}` only instead of a result longer than 134,217,728 bytes (128 MiB) of compact JSON. Comparisons never build exact-decimal text, which can be far longer than the exponents it replaces: they compare sign, significant digits and exponent. `validate_history_settings` error texts are user-visible and frozen. A history number written with a fraction or an exponent (`30.0`, `3e1`) is the wrong type, the same verdict `CFNumberIsFloatType` gives at the XPC boundary.
 
 ### Writes
 
@@ -349,7 +388,7 @@ Every op that takes `state_path` takes `state.json.lock` beside it, unless `assu
 
 `cas_save_app_fallback` returns `status: "written" \| "conflict" \| "incompatible_schema" \| "invalid" \| "invalid_configuration" \| "revision_exhausted" \| "file_too_large" \| "blocklist_too_large" \| "io_failure"`. With `preserve_persisted_blocklist_last_updated`, the value the App sends, a `blocklist` in `doc1` keeps the `last_updated` the file holds, as written, and gets none when the file holds none: only the Agent stamps a refresh (F1D-02). A refusal is recorded as `"refused"` in `baseline`, and `RevisionAwareConfigFileStore.save` maps every status but `written` to nil. Only `cas_save_app_fallback` creates a missing parent directory.
 
-Every writer stamps `schemaVersion` 1 and `timestamp` from `meta.timestamp`, keeps every key it does not replace with its exact value, and writes UTF-8 whatever encoding it read. A number the writer does not change keeps the text the file gave it (`1e16` stays `1e16`, `100000000000000000e127` stays 22 bytes), so a file this build read never grows past 16 MiB on its next write. The values the writer sets (`configRevision`, `timestamp`, the keys of `doc1`) are written as exact decimals. The layout is the pretty one of `JSONSerialization` with `.prettyPrinted` and `.sortedKeys`, or the same value compact with sorted keys when the indentation alone would pass 16 MiB (one line per element turns the 16.1 MB file of 700 000 numbers into about 20 MB). Files compare as values (`{"json": s}`), so neither choice shows in a comparison. `prepare_full_config_save` reads under the `state.json.lock` the caller holds (`AgentEngine::save_full_config` takes `macdns_config::file_lock::acquire`), keeps the persisted `blocklist` whatever the client sent, and builds the rollback document at the consumed revision. `detail` names the limit a `persistence_failure` hit (`"file_too_large"` for the existing file, `"too_large"` for the accepted or rollback document, `"blocklist_too_large"` for the persisted fragment the accepted document carries), null otherwise. Both documents are sized with a `timestamp` of `MAX_TIMESTAMP_BYTES` (32) digits, the widest `meta.timestamp` any writer takes, so the commit and the rollback that follow always fit.
+Every writer stamps `schemaVersion` 1 and `timestamp` from `meta.timestamp`, keeps every key it does not replace with its exact value, and writes UTF-8 whatever encoding it read. A number the writer does not change keeps the text the file gave it (`1e16` stays `1e16`, `100000000000000000e127` stays 22 bytes), so a file this build read never grows past 16 MiB on its next write. The values the writer sets (`configRevision`, `timestamp`, the keys of `doc1`) are written as exact decimals. The layout is the pretty one of `JSONSerialization` with `.prettyPrinted` and `.sortedKeys`, or the same value compact with sorted keys when the indentation alone would pass 16 MiB (one line per element turns the 16.1 MB file of 700 000 numbers into about 20 MB). Files compare as values (`{"json": s}`), so neither choice shows in a comparison. `prepare_full_config_save` refuses, as `invalid_configuration`, a client payload whose history integer (`queryHistoryRetentionDays`, `popularPrefetchCount`, `popularPrefetchDays`) is written with a fraction or an exponent (`30.0`, `3e1`), whatever its value, so the bytes of a raw save get the verdict `CFNumberIsFloatType` gives at the XPC boundary. A persisted `30.0` stays readable and never blocks a save that does not send it. `prepare_full_config_save` reads under the `state.json.lock` the caller holds (`AgentEngine::save_full_config` takes `macdns_config::file_lock::acquire`), keeps the persisted `blocklist` whatever the client sent, and builds the rollback document at the consumed revision. `detail` names the limit a `persistence_failure` hit (`"file_too_large"` for the existing file, `"too_large"` for the accepted or rollback document, `"blocklist_too_large"` for the persisted fragment the accepted document carries), null otherwise. Both documents are sized with a `timestamp` of `MAX_TIMESTAMP_BYTES` (32) digits, the widest `meta.timestamp` any writer takes, so the commit and the rollback that follow always fit.
 
 The transaction stays held after a commit or a rollback, so a commit can still be rolled back, until `discard_full_config_tx`. The caller holds `state.json.lock` from `prepare_full_config_save` until the discard. At most four transactions are held, the oldest dropped first.
 

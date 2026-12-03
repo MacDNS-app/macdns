@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: CaptiveConnectivityPolicy and CaptiveConnectivityConfirmationTracker.",
+    "Rust: CaptiveConnectivityPolicy and CaptiveConnectivityConfirmationTracker (macdns-captive connectivity.rs).",
     "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
   ],
   "baseline_source": "swift",

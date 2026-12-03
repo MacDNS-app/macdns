@@ -1,17 +1,155 @@
 {
   "comment": [
-    "Swift: QueryHistorySettings choices and default, DoHProviderID and DoHDispatchMode.",
+    "Swift: QueryHistorySettings choices and default, DoHProviderID and DoHDispatchMode,",
+    "the blocklist catalog (PolicyMetadata.blocklistCatalog, read by CategoryLevel, BlocklistSettings and the history tag lookup)",
+    "and the Local Record types (PolicyMetadata.localRecordTypes, read by LocalRecordShortcut and the Local Records editors).",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "policy_metadata",
   "baseline_source": "swift",
   "vectors": [
     {
-      "name": "history choices, defaults, DoH providers and dispatch modes",
+      "name": "history choices, defaults, DoH providers and dispatch modes, blocklist catalog, Local Record types",
       "meta": {
         "op": "policy_metadata"
       },
       "baseline": {
+        "blocklist_categories": [
+          {
+            "identifier": "ads_tracking",
+            "name": "Ads & Tracking",
+            "default_level": "normal"
+          },
+          {
+            "identifier": "malware_security",
+            "name": "Malware & Security",
+            "default_level": "pro"
+          },
+          {
+            "identifier": "adult",
+            "name": "Adult Content",
+            "default_level": "light"
+          },
+          {
+            "identifier": "gambling",
+            "name": "Gambling",
+            "default_level": "pro"
+          },
+          {
+            "identifier": "social",
+            "name": "Social Media",
+            "default_level": "disabled"
+          },
+          {
+            "identifier": "misc",
+            "name": "Miscellaneous",
+            "default_level": "light"
+          }
+        ],
+        "blocklist_levels": [
+          {
+            "category": "ads_tracking",
+            "level": "light",
+            "list_id": "light",
+            "entry_name": "Ads & Tracking Light"
+          },
+          {
+            "category": "ads_tracking",
+            "level": "normal",
+            "list_id": "multi",
+            "entry_name": "Ads & Tracking Normal"
+          },
+          {
+            "category": "ads_tracking",
+            "level": "pro",
+            "list_id": "pro",
+            "entry_name": "Ads & Tracking Pro"
+          },
+          {
+            "category": "ads_tracking",
+            "level": "pro_plus",
+            "list_id": "pro.plus",
+            "entry_name": "Ads & Tracking Pro Plus"
+          },
+          {
+            "category": "ads_tracking",
+            "level": "ultimate",
+            "list_id": "ultimate",
+            "entry_name": "Ads & Tracking Ultimate"
+          },
+          {
+            "category": "malware_security",
+            "level": "light",
+            "list_id": "fake",
+            "entry_name": "Malware & Security Light"
+          },
+          {
+            "category": "malware_security",
+            "level": "normal",
+            "list_id": "tif.mini",
+            "entry_name": "Malware & Security Normal"
+          },
+          {
+            "category": "malware_security",
+            "level": "pro",
+            "list_id": "tif.medium",
+            "entry_name": "Malware & Security Pro"
+          },
+          {
+            "category": "malware_security",
+            "level": "ultimate",
+            "list_id": "tif",
+            "entry_name": "Malware & Security Ultimate"
+          },
+          {
+            "category": "adult",
+            "level": "light",
+            "list_id": "nsfw",
+            "entry_name": "Adult Content"
+          },
+          {
+            "category": "gambling",
+            "level": "light",
+            "list_id": "gambling.mini",
+            "entry_name": "Gambling Light"
+          },
+          {
+            "category": "gambling",
+            "level": "normal",
+            "list_id": "gambling.medium",
+            "entry_name": "Gambling Normal"
+          },
+          {
+            "category": "gambling",
+            "level": "pro",
+            "list_id": "gambling",
+            "entry_name": "Gambling Pro"
+          },
+          {
+            "category": "social",
+            "level": "light",
+            "list_id": "social",
+            "entry_name": "Social Media"
+          },
+          {
+            "category": "misc",
+            "level": "light",
+            "list_id": "popupads",
+            "entry_name": "Miscellaneous Light"
+          },
+          {
+            "category": "misc",
+            "level": "normal",
+            "list_id": "urlshortener",
+            "entry_name": "Miscellaneous Normal"
+          },
+          {
+            "category": "misc",
+            "level": "pro",
+            "list_id": "doh",
+            "entry_name": "Miscellaneous Pro"
+          }
+        ],
         "doh_default_dispatch_mode": "staggeredParallel",
         "doh_default_provider_ids": [
           "cloudflare",
@@ -51,6 +189,16 @@
           14,
           30,
           90
+        ],
+        "history_single_lookup_days": 7,
+        "local_record_types": [
+          "A",
+          "AAAA",
+          "CNAME",
+          "MX",
+          "TXT",
+          "PTR",
+          "NS"
         ]
       }
     }

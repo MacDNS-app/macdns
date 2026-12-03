@@ -21,125 +21,7 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Top-level blocklist categories in `BlocklistCategory.allCases` order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BlocklistCategory {
-    AdsTracking,
-    MalwareSecurity,
-    AdultContent,
-    Gambling,
-    SocialMedia,
-    Miscellaneous,
-}
-
-impl BlocklistCategory {
-    pub const ALL: [Self; 6] = [
-        Self::AdsTracking,
-        Self::MalwareSecurity,
-        Self::AdultContent,
-        Self::Gambling,
-        Self::SocialMedia,
-        Self::Miscellaneous,
-    ];
-
-    pub const fn identifier(self) -> &'static str {
-        match self {
-            Self::AdsTracking => "ads_tracking",
-            Self::MalwareSecurity => "malware_security",
-            Self::AdultContent => "adult",
-            Self::Gambling => "gambling",
-            Self::SocialMedia => "social",
-            Self::Miscellaneous => "misc",
-        }
-    }
-
-    pub const fn raw_name(self) -> &'static str {
-        match self {
-            Self::AdsTracking => "Ads & Tracking",
-            Self::MalwareSecurity => "Malware & Security",
-            Self::AdultContent => "Adult Content",
-            Self::Gambling => "Gambling",
-            Self::SocialMedia => "Social Media",
-            Self::Miscellaneous => "Miscellaneous",
-        }
-    }
-}
-
-/// Strength level for a [`BlocklistCategory`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum CategoryLevel {
-    Disabled,
-    Light,
-    Normal,
-    Pro,
-    ProPlus,
-    Ultimate,
-}
-
-impl CategoryLevel {
-    pub fn from_level_string(level_str: &str, category: BlocklistCategory) -> Self {
-        match (category, level_str) {
-            (BlocklistCategory::AdsTracking, "light") => Self::Light,
-            (BlocklistCategory::AdsTracking, "multi") => Self::Normal,
-            (BlocklistCategory::AdsTracking, "pro") => Self::Pro,
-            (BlocklistCategory::AdsTracking, "pro.plus") => Self::ProPlus,
-            (BlocklistCategory::AdsTracking, "ultimate") => Self::Ultimate,
-
-            (BlocklistCategory::MalwareSecurity, "fake") => Self::Light,
-            (BlocklistCategory::MalwareSecurity, "tif.mini") => Self::Normal,
-            (BlocklistCategory::MalwareSecurity, "tif.medium") => Self::Pro,
-            (BlocklistCategory::MalwareSecurity, "tif") => Self::Ultimate,
-
-            (BlocklistCategory::AdultContent, "nsfw") => Self::Light,
-
-            (BlocklistCategory::Gambling, "gambling.mini") => Self::Light,
-            (BlocklistCategory::Gambling, "gambling.medium") => Self::Normal,
-            (BlocklistCategory::Gambling, "gambling") => Self::Pro,
-
-            (BlocklistCategory::SocialMedia, "social") => Self::Light,
-
-            (BlocklistCategory::Miscellaneous, "popupads") => Self::Light,
-            (BlocklistCategory::Miscellaneous, "urlshortener") => Self::Normal,
-            (BlocklistCategory::Miscellaneous, "doh") => Self::Pro,
-
-            _ => Self::Disabled,
-        }
-    }
-
-    pub const fn to_level_string(
-        self,
-        category: BlocklistCategory,
-    ) -> (&'static str, &'static str) {
-        match (category, self) {
-            (_, Self::Disabled) => ("", ""),
-
-            (BlocklistCategory::AdsTracking, Self::Light) => ("light", "Light"),
-            (BlocklistCategory::AdsTracking, Self::Normal) => ("multi", "Normal"),
-            (BlocklistCategory::AdsTracking, Self::Pro) => ("pro", "Pro"),
-            (BlocklistCategory::AdsTracking, Self::ProPlus) => ("pro.plus", "Pro Plus"),
-            (BlocklistCategory::AdsTracking, Self::Ultimate) => ("ultimate", "Ultimate"),
-
-            (BlocklistCategory::MalwareSecurity, Self::Light) => ("fake", "Light"),
-            (BlocklistCategory::MalwareSecurity, Self::Normal) => ("tif.mini", "Normal"),
-            (BlocklistCategory::MalwareSecurity, Self::Pro) => ("tif.medium", "Pro"),
-            (BlocklistCategory::MalwareSecurity, Self::Ultimate) => ("tif", "Ultimate"),
-
-            (BlocklistCategory::AdultContent, Self::Light) => ("nsfw", ""),
-
-            (BlocklistCategory::Gambling, Self::Light) => ("gambling.mini", "Light"),
-            (BlocklistCategory::Gambling, Self::Normal) => ("gambling.medium", "Normal"),
-            (BlocklistCategory::Gambling, Self::Pro) => ("gambling", "Pro"),
-
-            (BlocklistCategory::SocialMedia, Self::Light) => ("social", ""),
-
-            (BlocklistCategory::Miscellaneous, Self::Light) => ("popupads", "Light"),
-            (BlocklistCategory::Miscellaneous, Self::Normal) => ("urlshortener", "Normal"),
-            (BlocklistCategory::Miscellaneous, Self::Pro) => ("doh", "Pro"),
-
-            _ => ("", ""),
-        }
-    }
-}
+use macdns_config::blocklist_catalog::{Category as BlocklistCategory, Level as CategoryLevel};
 
 /// One category entry in [`BlocklistSettings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,20 +47,16 @@ impl CategoryConfig {
             enabled: true,
         }
     }
+}
 
-    pub fn with_action(
-        name: impl Into<String>,
-        identifier: impl Into<String>,
-        level: impl Into<String>,
-        action: impl Into<String>,
-        enabled: bool,
-    ) -> Self {
+impl From<ConfigBlocklistCategory> for CategoryConfig {
+    fn from(c: ConfigBlocklistCategory) -> Self {
         Self {
-            name: name.into(),
-            identifier: identifier.into(),
-            level: level.into(),
-            action: action.into(),
-            enabled,
+            name: c.name,
+            identifier: c.identifier,
+            level: c.level,
+            action: c.action,
+            enabled: c.enabled,
         }
     }
 }
@@ -206,13 +84,7 @@ impl BlocklistSettings {
             categories: fragment
                 .categories
                 .into_iter()
-                .map(|c| CategoryConfig {
-                    name: c.name,
-                    identifier: c.identifier,
-                    level: c.level,
-                    action: c.action,
-                    enabled: c.enabled,
-                })
+                .map(CategoryConfig::from)
                 .collect(),
             db_base_path: db_base_path.into(),
             last_updated: fragment.last_updated,
@@ -238,29 +110,12 @@ impl BlocklistSettings {
     }
 
     pub fn level(&self, category: BlocklistCategory) -> CategoryLevel {
-        match self
-            .categories
+        self.categories
             .iter()
             .find(|c| c.identifier == category.identifier())
-        {
-            Some(cfg) => CategoryLevel::from_level_string(&cfg.level, category),
-            None => CategoryLevel::Disabled,
-        }
-    }
-
-    pub fn set_level(&mut self, level: CategoryLevel, category: BlocklistCategory) {
-        self.categories
-            .retain(|c| c.identifier != category.identifier());
-        if level != CategoryLevel::Disabled {
-            let (level_str, display_name) = level.to_level_string(category);
-            let name = if display_name.is_empty() {
-                category.raw_name().to_owned()
-            } else {
-                format!("{} {display_name}", category.raw_name())
-            };
-            self.categories
-                .push(CategoryConfig::new(name, category.identifier(), level_str));
-        }
+            .map_or(CategoryLevel::Disabled, |cfg| {
+                category.level_for_list_id(&cfg.level)
+            })
     }
 
     /// Compares settings equality ignoring `last_updated`.
@@ -301,11 +156,6 @@ pub fn changed_categories(
         .into_iter()
         .filter(|&category| old.level(category) != new.level(category))
         .collect()
-}
-
-/// Whether a settings transition requires a database refresh when the resolver is running.
-pub fn needs_refresh_when_running(old: &BlocklistSettings, new: &BlocklistSettings) -> bool {
-    new.enabled && (!old.enabled || !changed_categories(old, new).is_empty())
 }
 
 /// Compares two [`BlocklistSettings`] values ignoring `last_updated`.
@@ -1311,16 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn new_categories_use_null_blocking_after_changing_level() {
-        let mut settings = BlocklistSettings::default_profile("/unused");
-        assert!(settings.categories.iter().all(|c| c.action == "null"));
-
-        settings.set_level(CategoryLevel::Pro, BlocklistCategory::AdsTracking);
-
-        assert!(settings.categories.iter().all(|c| c.action == "null"));
-    }
-
-    #[test]
     fn bootstrap_normalizes_nxdomain_actions_idempotently_without_changing_other_settings() {
         let env = TestEnv::new();
         let mut legacy = ads_settings(&env.blocklists_dir);
@@ -1328,9 +1168,10 @@ mod tests {
         legacy.categories[0].action = "nxdomain".to_owned();
         legacy.categories[0].enabled = false;
         for action in ["NXDOMAIN", "localhost", "192.0.2.1", "2001:db8::1", "null"] {
-            legacy.categories.push(CategoryConfig::with_action(
-                action, action, "multi", action, true,
-            ));
+            legacy.categories.push(CategoryConfig {
+                action: action.to_owned(),
+                ..CategoryConfig::new(action, action, "multi")
+            });
         }
         legacy.last_updated = Some(unix_to_cf(1_000.0));
 
@@ -2035,6 +1876,76 @@ mod tests {
         assert_eq!(resolver.refreshes.load(Ordering::SeqCst), 0);
     }
 
+    /// With the resolver running, an edit downloads lists only when it
+    /// enables blocking or changes a category level while enabled.
+    #[test]
+    fn running_resolver_refreshes_only_on_enable_or_level_change_while_enabled() {
+        let dir = TempDir::new().unwrap();
+        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
+        let multi = enabled_level(&blocklists_dir, "multi");
+        let multi_disabled = BlocklistSettings {
+            enabled: false,
+            ..multi.clone()
+        };
+        let pro = enabled_level(&blocklists_dir, "pro");
+        let pro_disabled = BlocklistSettings {
+            enabled: false,
+            ..pro.clone()
+        };
+        let cases = [
+            ("same levels while enabled", &multi, &multi, None),
+            ("level change while enabled", &multi, &pro, Some(false)),
+            (
+                "enable with the same levels",
+                &multi_disabled,
+                &multi,
+                Some(true),
+            ),
+            ("disable with a level change", &multi, &pro_disabled, None),
+        ];
+
+        for (name, old, new, expected_first_enable) in cases {
+            let case_dir = TempDir::new().unwrap();
+            let store = Arc::new(StateFileBlocklistSettingsStore::new(
+                case_dir.path().join("state.json"),
+                case_dir.path().join("blocklist_settings.json"),
+                blocklists_dir.clone(),
+                Arc::new(SystemAgentClock),
+            ));
+            store.bootstrap_settings();
+            assert!(
+                matches!(
+                    store.mutate(None, LastUpdatedPolicy::PreservePersisted, &|_| Some(
+                        old.clone()
+                    )),
+                    BlocklistSettingsMutation::Replaced(_)
+                ),
+                "{name}: seed"
+            );
+            let orch = BlocklistOrchestrator::new(
+                Arc::new(RunningResolver::new(SessionBlocklistUpdateResult::Changed))
+                    as Arc<dyn BlocklistResolverBackend>,
+                Arc::clone(&store) as Arc<dyn BlocklistSettingsStore>,
+                blocklists_dir.clone(),
+                NetworkReadyGate::new(),
+            );
+
+            let staged = orch.stage_settings_update(new.clone(), true);
+
+            match expected_first_enable {
+                Some(first) => assert!(
+                    matches!(
+                        staged,
+                        StagedBlocklistUpdate::NeedsRefresh { is_first_enable, .. }
+                            if is_first_enable == first
+                    ),
+                    "{name}: {staged:?}"
+                ),
+                None => assert_eq!(staged, StagedBlocklistUpdate::Completed, "{name}"),
+            }
+        }
+    }
+
     // === 9 cases ported from AgentConfigurationSafetyTests / Fatia30 / Fatia0 ===
 
     struct ConfigurableBlocklistResolver {
@@ -2294,7 +2205,16 @@ mod tests {
             NetworkReadyGate::already_ready(),
         ));
         let mut edited = baseline.clone();
-        edited.set_level(CategoryLevel::Ultimate, BlocklistCategory::AdsTracking);
+        edited
+            .categories
+            .retain(|c| c.identifier != BlocklistCategory::AdsTracking.identifier());
+        edited.categories.extend(
+            ConfigBlocklistCategory::selecting(
+                BlocklistCategory::AdsTracking,
+                CategoryLevel::Ultimate,
+            )
+            .map(CategoryConfig::from),
+        );
 
         // Hold `state.json.lock` exclusively on this thread while spawning the edit.
         let lock_guard = file_lock::acquire(&state_file).expect("acquire state.json.lock");

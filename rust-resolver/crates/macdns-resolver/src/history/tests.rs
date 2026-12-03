@@ -1120,6 +1120,23 @@ fn history_extreme_utc_offsets_are_caller_errors() {
     }
 }
 
+/// The App's Show More stops at the most one request may ask for, so the
+/// resolver accepts exactly that many.
+#[test]
+fn history_limit_accepts_up_to_the_app_request_cap() {
+    let dir = TempDir::new().unwrap();
+    let path = seeded(&dir, &[]);
+    let v = view(&path);
+    let cap = macdns_agent::history_view::MAX_REQUEST_LIMIT;
+    let log = |limit: i64| {
+        format!(r#"{{"kind":"log","result":"all","query":"","limit":{limit},"beforeId":null}}"#)
+    };
+    ok(&v, &log(cap));
+    let request = log(cap + 1);
+    let response = ask(&v, &request);
+    assert_eq!(response["status"], "error", "{request} -> {response}");
+}
+
 #[test]
 fn history_first_seen_excludes_names_known_before_the_range() {
     let dir = TempDir::new().unwrap();

@@ -6,6 +6,9 @@ import XCTest
 @testable import MacDNS
 @testable import Shared
 
+/// What the App passes to the core after reading, or failing to read, the
+/// Agent's runtime snapshot. The core's reading of it is replayed in
+/// `AgentOpContractTests`.
 final class RuntimeStatePresentationPolicyTests: XCTestCase {
     private func runtimeState(
         forwarding: Bool = false,
@@ -21,63 +24,47 @@ final class RuntimeStatePresentationPolicyTests: XCTestCase {
         )
     }
 
-    func testXPCFailureInvalidatesPreviouslyInterceptingState() {
-        let intercepting = RuntimeStatePresentationPolicy.presentation(
-            for: runtimeState()
-        )
-        XCTAssertEqual(intercepting.providerState, .intercepting)
-
-        let unreadable = RuntimeStatePresentationPolicy.unavailable
-
-        XCTAssertEqual(unreadable.providerState, .unknown)
-        XCTAssertFalse(unreadable.forwarding)
-        XCTAssertEqual(unreadable.resolverMode, "Protection state unknown")
-
-        // The provider view is invalidated without inferring that the resolver
-        // stopped: servicesRunning is not part of this presentation at all.
-        let displayed = ProtectionDisplayState(
-            isEnabled: true,
-            servicesRunning: true,
-            dnsProxyEnabled: true,
-            providerState: unreadable.providerState,
-            forwarding: unreadable.forwarding
-        )
-        XCTAssertTrue(displayed.servicesRunning)
-        XCTAssertNotEqual(displayed.providerState, .intercepting)
-        XCTAssertNotEqual(displayed.statusPolicy.statusMessage, "Active")
-    }
-
-    func testBypassPresentationCarriesReason() {
+    /// The snapshot reaches the core as reported, a value from a newer
+    /// extension included, so only the core decides what it means.
+    func testSnapshotIsPassedAsReported() {
         let presentation = RuntimeStatePresentationPolicy.presentation(
             for: runtimeState(
+                forwarding: true,
                 proxyInterceptionState: "bypass",
-                proxyInterceptionReason: "resolverNotReady"
+                proxyInterceptionReason: "fromANewerExtension"
             )
         )
 
-        XCTAssertEqual(presentation.providerState, .bypass(reason: "resolverNotReady"))
-        XCTAssertEqual(presentation.resolverMode, "Paused: getting ready")
-    }
-
-    func testMissingInterceptionStateIsUnknownNotIntercepting() {
-        let presentation = RuntimeStatePresentationPolicy.presentation(
-            for: runtimeState(proxyInterceptionState: nil)
-        )
-
-        XCTAssertEqual(presentation.providerState, .unknown)
-        XCTAssertEqual(presentation.resolverMode, "Protection state unknown")
-    }
-
-    func testForwardingInterceptionIsReportedAsForwardingMode() {
-        let presentation = RuntimeStatePresentationPolicy.presentation(
-            for: runtimeState(forwarding: true)
-        )
-
-        XCTAssertEqual(presentation.providerState, .intercepting)
-        XCTAssertTrue(presentation.forwarding)
         XCTAssertEqual(
-            presentation.resolverMode,
-            "This network's DNS"
+            presentation.provider,
+            ProtectionStatusInput.ProviderReport(
+                interceptionState: "bypass", interceptionReason: "fromANewerExtension", forwarding: true)
         )
+        XCTAssertNil(presentation.resolverModeOverride)
+    }
+
+    /// AGENTS.md: unknown is never guessed as intercepting. A snapshot the App
+    /// could not read passes no interception state and no forwarding.
+    func testXPCFailureInvalidatesPreviouslyInterceptingState() {
+        let unreadable = RuntimeStatePresentationPolicy.unavailable
+
+        XCTAssertNil(unreadable.provider.interceptionState)
+        XCTAssertNil(unreadable.provider.interceptionReason)
+        XCTAssertFalse(unreadable.provider.forwarding)
+        XCTAssertNil(unreadable.resolverModeOverride)
+    }
+
+    func testExhaustedTransitionIsPresentedAsUnknown() {
+        let presentation = RuntimeStatePresentationPolicy.transitioning
+
+        XCTAssertEqual(presentation.provider, .unreadable)
+        XCTAssertEqual(presentation.resolverModeOverride, "Starting or stopping")
+    }
+
+    func testCaptiveBypassNamesTheSignInPause() {
+        let presentation = RuntimeStatePresentationPolicy.captiveBypass
+
+        XCTAssertEqual(presentation.provider, .unreadable)
+        XCTAssertEqual(presentation.resolverModeOverride, "Paused for Wi-Fi sign-in")
     }
 }

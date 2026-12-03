@@ -22,42 +22,6 @@ final class QueriesPeriodTests: XCTestCase {
         }
     }
 
-    func testAnHourOf24HOrOfAZoomedDayZoomsIntoThatHour() {
-        let hour = today + 9 * 3600
-        let periods = [
-            QueriesPeriod(range: .day),
-            QueriesPeriod(range: .month, zoom: QueryHistoryZoom(span: .day, start: today)),
-        ]
-        for period in periods {
-            XCTAssertEqual(period.zoom(into: hour, now: now), QueryHistoryZoom(span: .hour, start: hour))
-        }
-    }
-
-    func testFiveMinuteBarsHaveNoFinerView() {
-        let hour = today + 12 * 3600
-        XCTAssertNil(QueriesPeriod(range: .hour).zoom(into: hour, now: now))
-        XCTAssertNil(
-            QueriesPeriod(range: .day, zoom: QueryHistoryZoom(span: .hour, start: hour)).zoom(into: hour, now: now))
-    }
-
-    func testABarThatHasNotStartedHasNothingToShow() {
-        let zoomedToday = QueriesPeriod(range: .week, zoom: QueryHistoryZoom(span: .day, start: today))
-        XCTAssertNil(zoomedToday.zoom(into: today + 13 * 3600, now: now))
-    }
-
-    /// Five-minute buckets come from single lookups, which are kept for 7 days.
-    func testAnHourOlderThanTheSingleLookupsHasNoFiveMinuteView() {
-        let oldDay = today - 10 * day
-        let zoomedOldDay = QueriesPeriod(range: .month, zoom: QueryHistoryZoom(span: .day, start: oldDay))
-        XCTAssertNil(zoomedOldDay.zoom(into: oldDay + 9 * 3600, now: now))
-
-        let lastKeptHour = today + 13 * 3600 - 7 * day
-        let zoomedWeekAgo = QueriesPeriod(range: .month, zoom: QueryHistoryZoom(span: .day, start: today - 7 * day))
-        XCTAssertEqual(
-            zoomedWeekAgo.zoom(into: lastKeptHour, now: now), QueryHistoryZoom(span: .hour, start: lastKeptHour))
-        XCTAssertNil(zoomedWeekAgo.zoom(into: lastKeptHour - 3600, now: now))
-    }
-
     func testTheRequestAndTheBucketsFollowTheZoom() {
         let unzoomed = QueriesPeriod(range: .month)
         XCTAssertEqual(unzoomed.request, .last(.month))

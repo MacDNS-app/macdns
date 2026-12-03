@@ -1,0 +1,1424 @@
+{
+  "comment": [
+    "Contract of dns_agent_eval_json: the pure Agent decisions the App asks for (protection status and the Queries page period and paging rules).",
+    "Rust (macdns-agent tests/agent_eval_fixture.rs) replays every vector through the export's dispatcher. Swift AgentOpContractTests replays it through AgentOp.",
+    "Rust owners: macdns-agent src/protection_status.rs and src/history_view.rs. The App keeps only the words and icons for each answer."
+  ],
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "every layer on is active",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "active",
+        "bypass_reason": null,
+        "protection_active": true,
+        "tone": "active",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "an enabled proxy in bypass is never active",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "resolverNotReady"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "resolver_not_ready",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "an unknown provider is never active",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": null,
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "provider_unknown",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "unknown",
+        "health_interception": "unknown",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      },
+      "note": "The snapshot carried no interception state, or none was readable."
+    },
+    {
+      "name": "forwarding is degraded although intercepting",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": true,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "degraded_forwarding",
+        "bypass_reason": null,
+        "protection_active": true,
+        "tone": "degraded",
+        "resolver_mode": "forwarding",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "protection off is ready",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": false,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "ready",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a resolver not running yet is starting",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": false,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "starting",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "stopped"
+      }
+    },
+    {
+      "name": "the DNS Proxy off is inactive",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": false,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "dns_proxy_inactive",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "off",
+        "health_system_extension": "installed",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a captive-portal bypass",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": true,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "captive_bypass",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a captive-portal bypass outranks a stopped resolver",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": false,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": false,
+        "captive_portal_detected": true,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "captive_bypass",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "off",
+        "health_system_extension": "installed",
+        "health_resolver_mode": "stopped"
+      }
+    },
+    {
+      "name": "an interception state from a newer extension is unknown",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "paused",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "provider_unknown",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "unknown",
+        "health_interception": "unknown",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason starting",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "starting"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "starting",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason agentUnavailable",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "agentUnavailable"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "agent_unavailable",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason sessionUnavailable",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "sessionUnavailable"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "session_unavailable",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason resolverNotReady",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "resolverNotReady"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "resolver_not_ready",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason probeFailed",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "probeFailed"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "probe_failed",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason dnsDestinationsUnavailable",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "dnsDestinationsUnavailable"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "dns_destinations_unavailable",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "bypass reason stopping",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "stopping"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "stopping",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a bypass without a reason reads as unknown",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "unknown",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a bypass reason from a newer extension reads as unknown",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "fromANewerExtension"
+      },
+      "baseline": {
+        "status": "provider_bypass",
+        "bypass_reason": "unknown",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "bypass",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a bypass with the DNS Proxy off keeps its reason for the resolver mode",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": false,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "captive"
+      },
+      "baseline": {
+        "status": "dns_proxy_inactive",
+        "bypass_reason": "unknown",
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "paused",
+        "health_interception": "off",
+        "health_system_extension": "installed",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "loading configuration waits",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "loading",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "active",
+        "bypass_reason": null,
+        "protection_active": true,
+        "tone": "waiting",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "an unavailable configuration waits",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": false,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "unavailable",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "ready",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "waiting",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "an invalid configuration is a configuration error",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "invalid_configuration",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "active",
+        "bypass_reason": null,
+        "protection_active": true,
+        "tone": "configuration_error",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "agent setup required is inactive, not waiting",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": false,
+        "dns_proxy_enabled": true,
+        "extension_active": true,
+        "availability": "agent_setup_required",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "ready",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "extension_active",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "protection turned off leaves the last snapshot behind",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": false,
+        "dns_proxy_enabled": false,
+        "extension_active": true,
+        "availability": "loaded",
+        "services_running": false,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "ready",
+        "bypass_reason": null,
+        "protection_active": false,
+        "tone": "inactive",
+        "resolver_mode": "encrypted",
+        "health_interception": "off",
+        "health_system_extension": "installed",
+        "health_resolver_mode": "stopped"
+      },
+      "note": "With the DNS Proxy off macOS sends the provider nothing, so the row must not say intercepting."
+    },
+    {
+      "name": "an inactive system extension",
+      "meta": {
+        "op": "protection_status",
+        "is_enabled": true,
+        "dns_proxy_enabled": true,
+        "extension_active": false,
+        "availability": "loaded",
+        "services_running": true,
+        "captive_portal_detected": false,
+        "forwarding": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "status": "active",
+        "bypass_reason": null,
+        "protection_active": true,
+        "tone": "active",
+        "resolver_mode": "encrypted",
+        "health_interception": "intercepting",
+        "health_system_extension": "inactive",
+        "health_resolver_mode": "reported"
+      }
+    },
+    {
+      "name": "a day of 7D zooms into that day",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "7d",
+        "zoom": null,
+        "bucket_start": 1762214400,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "24h",
+          "start": 1762214400
+        }
+      },
+      "note": "now is 2025-11-07 12:17:05 UTC"
+    },
+    {
+      "name": "a day of 30D zooms into that day",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "30d",
+        "zoom": null,
+        "bucket_start": 1762214400,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "24h",
+          "start": 1762214400
+        }
+      }
+    },
+    {
+      "name": "an hour of 24H zooms into that hour",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "24h",
+        "zoom": null,
+        "bucket_start": 1762506000,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "1h",
+          "start": 1762506000
+        }
+      }
+    },
+    {
+      "name": "an hour of a zoomed day zooms into that hour",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "30d",
+        "zoom": {
+          "span": "24h",
+          "start": 1762473600
+        },
+        "bucket_start": 1762506000,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "1h",
+          "start": 1762506000
+        }
+      }
+    },
+    {
+      "name": "a five-minute bar of 1H has no finer view",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "1h",
+        "zoom": null,
+        "bucket_start": 1762516800,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": null
+      }
+    },
+    {
+      "name": "a five-minute bar of a zoomed hour has no finer view",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "24h",
+        "zoom": {
+          "span": "1h",
+          "start": 1762516800
+        },
+        "bucket_start": 1762516800,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": null
+      }
+    },
+    {
+      "name": "a bar that has not started has nothing to show",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "7d",
+        "zoom": {
+          "span": "24h",
+          "start": 1762473600
+        },
+        "bucket_start": 1762520400,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": null
+      }
+    },
+    {
+      "name": "an hour older than the single lookups has no five-minute view",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "30d",
+        "zoom": {
+          "span": "24h",
+          "start": 1761609600
+        },
+        "bucket_start": 1761642000,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": null
+      }
+    },
+    {
+      "name": "the oldest hour still holding single lookups zooms in",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "30d",
+        "zoom": {
+          "span": "24h",
+          "start": 1761868800
+        },
+        "bucket_start": 1761915600,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "1h",
+          "start": 1761915600
+        }
+      },
+      "note": "Single lookups are kept 7 days (RAW_RETENTION_DAYS in the resolver)."
+    },
+    {
+      "name": "the hour before it does not",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "30d",
+        "zoom": {
+          "span": "24h",
+          "start": 1761868800
+        },
+        "bucket_start": 1761912000,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": null
+      }
+    },
+    {
+      "name": "a bar starting exactly now zooms in",
+      "meta": {
+        "op": "history_zoom_into",
+        "range": "7d",
+        "zoom": null,
+        "bucket_start": 1762517825,
+        "now": 1762517825
+      },
+      "baseline": {
+        "zoom": {
+          "span": "24h",
+          "start": 1762517825
+        }
+      }
+    },
+    {
+      "name": "the unzoomed log never names expired lookups",
+      "meta": {
+        "op": "history_single_lookups_expired",
+        "zoom": null,
+        "now": 1762517825
+      },
+      "baseline": {
+        "expired": false
+      }
+    },
+    {
+      "name": "a zoomed day starting when single lookups are still kept has not expired",
+      "meta": {
+        "op": "history_single_lookups_expired",
+        "zoom": {
+          "span": "24h",
+          "start": 1761913025
+        },
+        "now": 1762517825
+      },
+      "baseline": {
+        "expired": false
+      },
+      "note": "start is exactly now minus 7 days"
+    },
+    {
+      "name": "a zoomed day starting before single lookups are kept has expired",
+      "meta": {
+        "op": "history_single_lookups_expired",
+        "zoom": {
+          "span": "24h",
+          "start": 1761913024
+        },
+        "now": 1762517825
+      },
+      "baseline": {
+        "expired": true
+      }
+    },
+    {
+      "name": "a zoomed hour inside the kept days has not expired",
+      "meta": {
+        "op": "history_single_lookups_expired",
+        "zoom": {
+          "span": "1h",
+          "start": 1762514225
+        },
+        "now": 1762517825
+      },
+      "baseline": {
+        "expired": false
+      }
+    },
+    {
+      "name": "a zoomed hour before the kept days has expired",
+      "meta": {
+        "op": "history_single_lookups_expired",
+        "zoom": {
+          "span": "1h",
+          "start": 1761909425
+        },
+        "now": 1762517825
+      },
+      "baseline": {
+        "expired": true
+      }
+    },
+    {
+      "name": "an unzoomed period keeps its range",
+      "meta": {
+        "op": "history_bucket_range",
+        "range": "30d",
+        "zoom": null
+      },
+      "baseline": {
+        "bucket_range": "30d"
+      }
+    },
+    {
+      "name": "a zoomed day has hourly buckets",
+      "meta": {
+        "op": "history_bucket_range",
+        "range": "30d",
+        "zoom": {
+          "span": "24h",
+          "start": 1762473600
+        }
+      },
+      "baseline": {
+        "bucket_range": "24h"
+      }
+    },
+    {
+      "name": "a zoomed hour has five-minute buckets",
+      "meta": {
+        "op": "history_bucket_range",
+        "range": "24h",
+        "zoom": {
+          "span": "1h",
+          "start": 1762473600
+        }
+      },
+      "baseline": {
+        "bucket_range": "1h"
+      }
+    },
+    {
+      "name": "show more adds fifty",
+      "meta": {
+        "op": "history_next_host_limit",
+        "shown": 10,
+        "total_hosts": 5000
+      },
+      "baseline": {
+        "limit": 60
+      }
+    },
+    {
+      "name": "show more adds fifty while hosts remain",
+      "meta": {
+        "op": "history_next_host_limit",
+        "shown": 10,
+        "total_hosts": 35
+      },
+      "baseline": {
+        "limit": 60
+      }
+    },
+    {
+      "name": "show more stops at the request cap",
+      "meta": {
+        "op": "history_next_host_limit",
+        "shown": 960,
+        "total_hosts": 5000
+      },
+      "baseline": {
+        "limit": 1000
+      }
+    },
+    {
+      "name": "every host is shown",
+      "meta": {
+        "op": "history_next_host_limit",
+        "shown": 35,
+        "total_hosts": 35
+      },
+      "baseline": {
+        "limit": null
+      }
+    },
+    {
+      "name": "the request cap is reached",
+      "meta": {
+        "op": "history_next_host_limit",
+        "shown": 1000,
+        "total_hosts": 1284
+      },
+      "baseline": {
+        "limit": null
+      }
+    },
+    {
+      "name": "newer lookups go on top of the loaded log",
+      "meta": {
+        "op": "history_merge_newest_log",
+        "newest_ids": [
+          10,
+          9,
+          8,
+          7
+        ],
+        "loaded_newest_id": 8
+      },
+      "baseline": {
+        "prepend_count": 2
+      }
+    },
+    {
+      "name": "a refresh without new lookups keeps the loaded log",
+      "meta": {
+        "op": "history_merge_newest_log",
+        "newest_ids": [
+          8,
+          7,
+          6
+        ],
+        "loaded_newest_id": 8
+      },
+      "baseline": {
+        "prepend_count": 0
+      }
+    },
+    {
+      "name": "a newest page that does not reach the loaded log is not merged",
+      "meta": {
+        "op": "history_merge_newest_log",
+        "newest_ids": [
+          12,
+          11,
+          10
+        ],
+        "loaded_newest_id": 8
+      },
+      "baseline": {
+        "prepend_count": null
+      }
+    },
+    {
+      "name": "an empty newest page is not merged",
+      "meta": {
+        "op": "history_merge_newest_log",
+        "newest_ids": [],
+        "loaded_newest_id": 8
+      },
+      "baseline": {
+        "prepend_count": null
+      }
+    },
+    {
+      "name": "the newest page fills an empty log",
+      "meta": {
+        "op": "history_merge_newest_log",
+        "newest_ids": [
+          3,
+          2
+        ],
+        "loaded_newest_id": null
+      },
+      "baseline": {
+        "prepend_count": 2
+      }
+    },
+    {
+      "name": "an automatic refresh adds newer lookups over older pages of the same filters",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "blocked",
+          "query": "ads",
+          "zoom": null
+        },
+        "current": {
+          "result": "blocked",
+          "query": "ads",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": true
+      }
+    },
+    {
+      "name": "a changed result filter reloads the first page",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "blocked",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "a changed query reloads the first page",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "ads",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "zooming in reloads the log from the top",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "24h",
+            "start": 0
+          }
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "resetting the zoom reloads the log from the top",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "24h",
+            "start": 0
+          }
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "only the first page loaded reloads it",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 200,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "a manual refresh reloads the first page",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": false,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "nothing loaded yet reloads the first page",
+      "meta": {
+        "op": "history_adds_newer_log",
+        "is_automatic": true,
+        "loaded_count": 400,
+        "page_size": 200,
+        "loaded_with": null,
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "adds_newer": false
+      }
+    },
+    {
+      "name": "older lookups are asked with the filters the list came from",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "blocked",
+          "query": "ads",
+          "zoom": null
+        },
+        "current": {
+          "result": "blocked",
+          "query": "ads",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "request": {
+          "result": "blocked",
+          "query": "ads",
+          "zoom": null,
+          "limit": 200,
+          "before_id": 42
+        }
+      }
+    },
+    {
+      "name": "older lookups wait while the result filter differs",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "blocked",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "request": null
+      }
+    },
+    {
+      "name": "older lookups wait while the query differs",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "ads",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "request": null
+      }
+    },
+    {
+      "name": "older lookups wait while nothing is loaded",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": null,
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "request": null
+      }
+    },
+    {
+      "name": "older lookups of a zoomed period stay in it",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "1h",
+            "start": 1762506000
+          }
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "1h",
+            "start": 1762506000
+          }
+        }
+      },
+      "baseline": {
+        "request": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "1h",
+            "start": 1762506000
+          },
+          "limit": 200,
+          "before_id": 42
+        }
+      }
+    },
+    {
+      "name": "older lookups wait after zooming in",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "24h",
+            "start": 0
+          }
+        }
+      },
+      "baseline": {
+        "request": null
+      }
+    },
+    {
+      "name": "older lookups wait after resetting the zoom",
+      "meta": {
+        "op": "history_older_log_request",
+        "before_id": 42,
+        "page_size": 200,
+        "loaded_with": {
+          "result": "all",
+          "query": "",
+          "zoom": {
+            "span": "24h",
+            "start": 0
+          }
+        },
+        "current": {
+          "result": "all",
+          "query": "",
+          "zoom": null
+        }
+      },
+      "baseline": {
+        "request": null
+      }
+    }
+  ]
+}

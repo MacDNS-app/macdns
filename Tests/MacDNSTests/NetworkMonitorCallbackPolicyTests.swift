@@ -5,170 +5,91 @@ import XCTest
 
 @testable import MacDNSAgent
 
-/// Records every configuration read so the test can prove none of them happen
-/// while the SCDynamicStore callback is still on the stack.
-private final class RecordingConfigurationReader: NetworkConfigurationReading {
-    private let lock = NSLock()
-    private var reads: [String] = []
-    private let onRead: (String) -> Void
-    private let values: [String: [String: Any]]
-
-    init(
-        values: [String: [String: Any]] = [:],
-        onRead: @escaping (String) -> Void
-    ) {
-        self.values = values
-        self.onRead = onRead
-    }
-
-    var readCount: Int {
-        lock.withLock { reads.count }
-    }
-
-    var readKeys: [String] {
-        lock.withLock { reads }
-    }
-
-    func copyValue(forKey key: String) -> [String: Any]? {
-        lock.withLock { reads.append(key) }
-        onRead(key)
-        return values[key]
-    }
-}
-
 private final class RecordingNetworkMonitorDelegate: NetworkMonitorDelegate {
-    private let lock = NSLock()
-    private(set) var configurations: [(Bool, UInt64)] = []
-    var onConfiguration: (() -> Void)?
-
-    func networkStatusChanged(
-        isConnected: Bool,
-        callbackLifecycleGeneration: UInt64
-    ) {}
-
-    func networkConfigurationChanged(
-        isConnected: Bool,
-        callbackLifecycleGeneration: UInt64
-    ) {
-        lock.withLock {
-            configurations.append((isConnected, callbackLifecycleGeneration))
-        }
-        onConfiguration?()
+    struct Change: Equatable {
+        let keys: [String]
+        let generation: UInt64
+        let onCallbackStack: Bool
     }
 
-    var recordedConfigurations: [(Bool, UInt64)] {
-        lock.withLock { configurations }
+    private let lock = NSLock()
+    private var changes: [Change] = []
+    private let callbackMarker: String
+    var onChange: (() -> Void)?
+
+    init(callbackMarker: String) {
+        self.callbackMarker = callbackMarker
+    }
+
+    func networkKeysChanged(changedKeys: [String], callbackLifecycleGeneration: UInt64) {
+        let onCallbackStack = Thread.current.threadDictionary[callbackMarker] != nil
+        lock.withLock {
+            changes.append(
+                Change(keys: changedKeys, generation: callbackLifecycleGeneration, onCallbackStack: onCallbackStack)
+            )
+        }
+        onChange?()
+    }
+
+    var recorded: [Change] {
+        lock.withLock { changes }
     }
 }
 
+/// The SCDynamicStore callback only enqueues. A later turn forwards the batch
+/// of keys and the lifecycle it was captured in, and Rust decides what it
+/// means (`macdns-agent/src/network_monitor.rs`).
 final class NetworkMonitorCallbackPolicyTests: XCTestCase {
-    func testConfigurationCallbackDoesNotReadOnItsSynchronousCallStack() {
-        let deferredReads = expectation(description: "configuration read on a later queue turn")
-        deferredReads.expectedFulfillmentCount = 2
-        let callbackMarker = "NetworkMonitorCallbackPolicyTests.\(UUID().uuidString)"
-        let reader = RecordingConfigurationReader { _ in
-            XCTAssertNil(
-                Thread.current.threadDictionary[callbackMarker],
-                "SCDynamicStore must not be read on the callback's synchronous call stack"
-            )
-            deferredReads.fulfill()
-        }
-        let monitor = NetworkMonitor(reader: reader, callbackLifecycleGeneration: 7)
+    private let callbackMarker = "NetworkMonitorCallbackPolicyTests.\(UUID().uuidString)"
+
+    func testTheCallbackForwardsItsKeysOnALaterTurnNeverOnItsOwnStack() {
+        let monitor = NetworkMonitor(callbackLifecycleGeneration: 7)
+        let delegate = RecordingNetworkMonitorDelegate(callbackMarker: callbackMarker)
+        let forwarded = expectation(description: "keys forwarded")
+        delegate.onChange = { forwarded.fulfill() }
+        monitor.delegate = delegate
         defer { monitor.stop() }
 
+        let keys = ["State:/Network/Global/IPv4", "State:/Network/Interface"]
         do {
             Thread.current.threadDictionary[callbackMarker] = true
             defer { Thread.current.threadDictionary.removeObject(forKey: callbackMarker) }
-            monitor.enqueueConfigurationChange(
-                changedKeys: [NetworkReachabilitySnapshot.ipv4GlobalKey]
-            )
+            monitor.enqueueConfigurationChange(changedKeys: keys)
+            XCTAssertEqual(delegate.recorded, [], "nothing is sent on the callback's stack")
         }
 
-        wait(for: [deferredReads], timeout: 2.0)
-
-        XCTAssertEqual(
-            reader.readKeys,
-            [
-                NetworkReachabilitySnapshot.ipv4GlobalKey,
-                NetworkReachabilitySnapshot.ipv6GlobalKey,
-            ]
-        )
+        wait(for: [forwarded], timeout: 2.0)
+        XCTAssertEqual(delegate.recorded, [.init(keys: keys, generation: 7, onCallbackStack: false)])
     }
 
-    func testIrrelevantConfigurationKeysAreIgnoredInTheDeferredTurn() {
-        let reader = RecordingConfigurationReader { _ in
-            XCTFail("Unrelated configuration keys must not trigger a read")
-        }
-        let monitor = NetworkMonitor(reader: reader, callbackLifecycleGeneration: 7)
+    func testAChangeCarriesTheLifecycleItWasCapturedIn() {
+        let monitor = NetworkMonitor(callbackLifecycleGeneration: 7)
+        let delegate = RecordingNetworkMonitorDelegate(callbackMarker: callbackMarker)
+        let forwarded = expectation(description: "both batches forwarded")
+        forwarded.expectedFulfillmentCount = 2
+        delegate.onChange = { forwarded.fulfill() }
+        monitor.delegate = delegate
         defer { monitor.stop() }
 
-        monitor.enqueueConfigurationChange(changedKeys: ["State:/Network/Interface"])
+        monitor.enqueueConfigurationChange(changedKeys: ["State:/Network/Global/IPv4"])
+        XCTAssertTrue(monitor.start(callbackLifecycleGeneration: 8))
+        monitor.enqueueConfigurationChange(changedKeys: ["State:/Network/Global/DNS"])
+
+        wait(for: [forwarded], timeout: 2.0)
+        XCTAssertEqual(delegate.recorded.map(\.generation), [7, 8])
+    }
+
+    func testAStoppedMonitorForwardsNothing() {
+        let monitor = NetworkMonitor(callbackLifecycleGeneration: 7)
+        let delegate = RecordingNetworkMonitorDelegate(callbackMarker: callbackMarker)
+        monitor.delegate = delegate
+
+        monitor.stop()
+        monitor.enqueueConfigurationChange(changedKeys: ["State:/Network/Global/IPv4"])
 
         let drained = expectation(description: "queued work finished")
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { drained.fulfill() }
         wait(for: [drained], timeout: 2.0)
-
-        XCTAssertEqual(reader.readCount, 0)
-    }
-
-    func testRebindCancelsConfigurationCallbackFromPreviousLifecycle() {
-        let reader = RecordingConfigurationReader(
-            values: [
-                NetworkReachabilitySnapshot.ipv4GlobalKey: [
-                    "PrimaryInterface": "en0",
-                    "PrimaryService": "wifi",
-                ]
-            ]
-        ) { _ in }
-        let monitor = NetworkMonitor(
-            reader: reader,
-            callbackLifecycleGeneration: 7,
-            debounceDelay: 0.05
-        )
-        let delegate = RecordingNetworkMonitorDelegate()
-        monitor.delegate = delegate
-        defer { monitor.stop() }
-
-        monitor.enqueueConfigurationChange(
-            changedKeys: [NetworkReachabilitySnapshot.ipv4GlobalKey]
-        )
-        XCTAssertTrue(monitor.start(callbackLifecycleGeneration: 8))
-
-        let staleWindow = expectation(description: "stale callback window elapsed")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            staleWindow.fulfill()
-        }
-        wait(for: [staleWindow], timeout: 1.0)
-        XCTAssertTrue(delegate.recordedConfigurations.isEmpty)
-    }
-
-    func testConfigurationCallbackCarriesStoredReachability() {
-        let reader = RecordingConfigurationReader(
-            values: [
-                NetworkReachabilitySnapshot.ipv4GlobalKey: [
-                    "PrimaryInterface": "en0",
-                    "PrimaryService": "wifi",
-                ]
-            ]
-        ) { _ in }
-        let monitor = NetworkMonitor(
-            reader: reader,
-            callbackLifecycleGeneration: 9
-        )
-        let delegate = RecordingNetworkMonitorDelegate()
-        let delivered = expectation(description: "configuration delivered")
-        delegate.onConfiguration = { delivered.fulfill() }
-        monitor.delegate = delegate
-        defer { monitor.stop() }
-
-        monitor.enqueueConfigurationChange(
-            changedKeys: [NetworkReachabilitySnapshot.ipv4GlobalKey]
-        )
-
-        wait(for: [delivered], timeout: 1.0)
-        XCTAssertEqual(delegate.recordedConfigurations.count, 1)
-        XCTAssertEqual(delegate.recordedConfigurations.first?.0, true)
-        XCTAssertEqual(delegate.recordedConfigurations.first?.1, 9)
-        XCTAssertTrue(monitor.isConnected)
+        XCTAssertEqual(delegate.recorded, [])
     }
 }

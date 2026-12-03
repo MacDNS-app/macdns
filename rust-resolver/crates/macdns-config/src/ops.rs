@@ -67,36 +67,34 @@ pub struct OpSpec {
 /// lists the names that belong here.
 pub const VALIDATE_OPS: &[OpSpec] = &[
     crate::ops_domain::DOMAIN_CANONICALIZE,
-    crate::ops_domain::ADDRESS_INSPECT,
-    crate::ops_domain::ADDRESS_MERGE_SERVERS,
     crate::policy_structural::POLICY_VALIDATE_STRUCTURAL,
-    crate::ops_policy::POLICY_VALIDATE_SEMANTIC,
     crate::ops_policy::POLICY_VALIDATE_SEMANTIC_ENTRIES,
-    crate::ops_policy::POLICY_BUILD_RUNTIME_SNAPSHOT,
     crate::ops_policy::UI_VALIDATE_CNAME_EXCLUSIVITY,
     crate::ops_policy::UI_VALIDATE_OVERRIDE_VALUE,
     crate::ops_ui::UI_VALIDATE_DOMAIN,
     crate::ops_ui::UI_VALIDATE_IP,
     crate::ops_ui::UI_PUBLIC_TLD_WARNING,
-    crate::ops_ui::UI_RESERVED_TLDS,
     crate::ops_ui::POLICY_METADATA,
     crate::ops_ui::CANONICALIZE_DOH_PROVIDERS,
+    crate::ops_app::PERSISTED_STATE_LOAD_DECISION,
+    crate::ops_app::STATE_FILE_FALLBACK_OUTCOME,
+    crate::ops_app::BLOCKLIST_SETTINGS_LOAD_SOURCE,
+    crate::ops_app::LOCAL_RECORD_BLOCK,
+    crate::ops_app::LOCAL_RECORD_UNBLOCK,
+    crate::ops_app::LOCAL_RECORD_ADD,
+    crate::ops_app::LOCAL_RECORD_INITIAL_TYPE,
 ];
 
 /// The ops `dns_config_store_json` answers. Section 2.3 of the Wave 1 plan
 /// lists the names that belong here.
 pub const STORE_OPS: &[OpSpec] = &[
     crate::store_revision::REVISION_EXTRACT,
-    crate::store_revision::REVISION_CANONICAL_PAYLOAD,
     crate::store_revision::COMPARE_KEY_SUBSET,
-    crate::store_revision::SCHEMA_COMPATIBILITY,
-    crate::store_normalization::NORMALIZE_FULL_CONFIG,
-    crate::store_normalization::VALIDATE_HISTORY_SETTINGS,
-    crate::store_normalization::VALIDATE_ALLOWLIST,
-    crate::store_recovery::LOAD_RAW,
+    crate::save_decision::FULL_CONFIG_REBASE,
+    crate::save_decision::FULL_CONFIG_WRITE_LANDING,
+    crate::save_decision::FULL_CONFIG_CHANGED_KEYS,
     crate::store_recovery::BOOTSTRAP_STATE,
     crate::store_read::LOAD_AND_VALIDATE_STATE_FILE,
-    crate::store_read::BUILD_FULL_CONFIG_READ_RESPONSE,
     crate::store_write::CAS_SAVE_APP_FALLBACK,
     crate::store_write::PREPARE_FULL_CONFIG_SAVE,
     crate::store_write::COMMIT_FULL_CONFIG_WRITE,
@@ -104,8 +102,34 @@ pub const STORE_OPS: &[OpSpec] = &[
     crate::store_write::DISCARD_FULL_CONFIG_TX,
     crate::blocklist::BLOCKLIST_BOOTSTRAP,
     crate::blocklist::BLOCKLIST_MUTATE,
+];
+
+/// Validate ops only the fixture runners call. `cargo test` serves them so
+/// the vectors under `Tests/Fixtures/config-abi/` keep pinning the rules they
+/// expose, and `dns_config_validate_json` answers them `unknown_op`.
+#[cfg(test)]
+pub(crate) const FIXTURE_VALIDATE_OPS: &[OpSpec] = &[
+    crate::ops_policy::POLICY_VALIDATE_SEMANTIC,
+    crate::ops_policy::POLICY_BUILD_RUNTIME_SNAPSHOT,
+    crate::ops_ui::UI_RESERVED_TLDS,
+];
+#[cfg(not(test))]
+pub(crate) const FIXTURE_VALIDATE_OPS: &[OpSpec] = &[];
+
+/// Store ops only the fixture runners call, served like
+/// `FIXTURE_VALIDATE_OPS`.
+#[cfg(test)]
+pub(crate) const FIXTURE_STORE_OPS: &[OpSpec] = &[
+    crate::store_read::BUILD_FULL_CONFIG_READ_RESPONSE,
+    crate::store_revision::SCHEMA_COMPATIBILITY,
+    crate::store_normalization::NORMALIZE_FULL_CONFIG,
+    crate::store_normalization::VALIDATE_HISTORY_SETTINGS,
+    crate::store_normalization::VALIDATE_ALLOWLIST,
+    crate::store_recovery::LOAD_RAW,
     crate::blocklist::BLOCKLIST_READ,
 ];
+#[cfg(not(test))]
+pub(crate) const FIXTURE_STORE_OPS: &[OpSpec] = &[];
 
 /// The `data` of a store op that understood its request and could not carry
 /// it out: `{"status": <status>, "reason": <reason>}`. `status` is the op's

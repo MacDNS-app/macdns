@@ -1,0 +1,178 @@
+{
+  "comment": [
+    "Swift caller: LocalRecordShortcut.addCheck(host:qtype:value:in:) and adding(host:qtype:value:to:). `can_add` is true when the value is not empty and has no error.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "local_record_add",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "a valid record",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": "10.0.0.9"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "can_add": true
+      }
+    },
+    {
+      "name": "an empty value has no error yet",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": ""
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "can_add": false
+      }
+    },
+    {
+      "name": "a value that does not fit the type",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": "::1"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)",
+        "can_add": false
+      }
+    },
+    {
+      "name": "a value that is not an address",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": "nope"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "IPv4 must have 4 octets (e.g., 192.168.1.1)",
+        "can_add": false
+      }
+    },
+    {
+      "name": "a second record of the same type",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": "10.0.0.10"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000031",
+            "domain": "api.example.com",
+            "qtype": "A",
+            "value": "10.0.0.9",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: 'api.example.com' already has a A override",
+        "can_add": false
+      }
+    },
+    {
+      "name": "a conflict is reported before the value is typed",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "A",
+        "value": ""
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000032",
+            "domain": "api.example.com",
+            "qtype": "A",
+            "value": "10.0.0.9",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "error": "Cannot add A: 'api.example.com' already has a A override",
+        "can_add": false
+      }
+    },
+    {
+      "name": "an IPv6 record",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "AAAA",
+        "value": "fd00::9"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": null,
+        "can_add": true
+      }
+    },
+    {
+      "name": "a name Local Records do not accept",
+      "meta": {
+        "op": "local_record_add",
+        "host": "bad..example.com",
+        "qtype": "A",
+        "value": "10.0.0.1"
+      },
+      "doc1": {
+        "dnsOverrides": []
+      },
+      "baseline": {
+        "error": "*",
+        "can_add": false
+      }
+    },
+    {
+      "name": "a CNAME beside another type",
+      "meta": {
+        "op": "local_record_add",
+        "host": "api.example.com",
+        "qtype": "CNAME",
+        "value": "target.example.net"
+      },
+      "doc1": {
+        "dnsOverrides": [
+          {
+            "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000033",
+            "domain": "api.example.com",
+            "qtype": "A",
+            "value": "10.0.0.9",
+            "enabled": true
+          }
+        ]
+      },
+      "baseline": {
+        "error": "CNAME cannot coexist with A records",
+        "can_add": false
+      }
+    }
+  ]
+}

@@ -14,6 +14,7 @@
 use super::store::{self, cache_key, stored_name};
 use super::LiveCacheStats;
 use crate::cache::CacheKey;
+use macdns_agent::history_view::MAX_REQUEST_LIMIT;
 use rusqlite::{named_params, Connection, Row};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -21,7 +22,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const MAX_LIMIT: u32 = 1000;
 const MAX_UTC_OFFSET_SECS: i64 = 18 * 3600;
 const MAX_NAME_LEN: usize = 255;
 const FIRST_SEEN_LIMIT: u32 = 20;
@@ -447,9 +447,9 @@ fn validate(request: &Request) -> Result<(), Failure> {
             "utcOffsetSecs must be within ±{MAX_UTC_OFFSET_SECS}"
         )));
     }
-    if limit.is_some_and(|l| l == 0 || l > MAX_LIMIT) {
+    if limit.is_some_and(|l| l == 0 || i64::from(l) > MAX_REQUEST_LIMIT) {
         return Err(Failure::Caller(format!(
-            "limit must be between 1 and {MAX_LIMIT}"
+            "limit must be between 1 and {MAX_REQUEST_LIMIT}"
         )));
     }
     if text.is_some_and(|t| t.len() > MAX_NAME_LEN) {

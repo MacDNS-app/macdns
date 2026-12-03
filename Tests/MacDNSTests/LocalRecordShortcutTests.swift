@@ -6,6 +6,9 @@ import XCTest
 
 @testable import MacDNS
 
+/// How the App applies the core's Local Record answers: the indexes it turns
+/// on or removes, and the records it appends with new IDs. The decisions are
+/// replayed in `macdns-config` (`validate-local_record_*.json`).
 final class LocalRecordShortcutTests: XCTestCase {
     private func record(_ domain: String, _ qtype: String, _ value: String, enabled: Bool = true) -> DNSOverride {
         DNSOverride(domain: domain, value: value, qtype: qtype, enabled: enabled)
@@ -15,68 +18,22 @@ final class LocalRecordShortcutTests: XCTestCase {
         overrides.map { "\($0.domain) \($0.qtype) \($0.value) \($0.enabled ? "on" : "off")" }
     }
 
-    // MARK: - Block
+    func testBlockTurnsOnTheRecordAtItsIndexAndAppendsTheMissingOneWithANewID() throws {
+        let existing = [
+            record("nas.lan", "A", "10.0.0.5"),
+            record("ads.example.com", "A", "0.0.0.0", enabled: false),
+        ]
 
-    func testBlockAddsAnAddressRecordForEachFamily() throws {
-        let existing = [record("nas.lan", "A", "10.0.0.5")]
-
-        XCTAssertEqual(LocalRecordShortcut.block(for: "ads.example.com", in: existing), .available)
         let blocked = try XCTUnwrap(LocalRecordShortcut.blocking("ads.example.com", in: existing))
 
         XCTAssertEqual(
             summary(blocked),
             ["nas.lan A 10.0.0.5 on", "ads.example.com A 0.0.0.0 on", "ads.example.com AAAA :: on"])
-        XCTAssertEqual(LocalRecordShortcut.block(for: "ads.example.com", in: blocked), .blocked)
+        XCTAssertEqual(blocked.prefix(2).map(\.id), existing.map(\.id), "existing records keep their IDs")
+        XCTAssertFalse(existing.map(\.id).contains(blocked[2].id))
     }
 
-    func testBlockedHostMatchesWhateverTheCaseOfTheRecords() {
-        let existing = [record("Ads.Example.com", "A", "0.0.0.0"), record("ADS.EXAMPLE.COM", "AAAA", "::")]
-
-        XCTAssertEqual(LocalRecordShortcut.block(for: "ads.example.com", in: existing), .blocked)
-    }
-
-    func testBlockTurnsBackOnARecordThatIsOffInsteadOfAddingASecondOne() throws {
-        let existing = [record("ads.example.com", "A", "0.0.0.0", enabled: false)]
-
-        let blocked = try XCTUnwrap(LocalRecordShortcut.blocking("ads.example.com", in: existing))
-
-        XCTAssertEqual(summary(blocked), ["ads.example.com A 0.0.0.0 on", "ads.example.com AAAA :: on"])
-    }
-
-    func testBlockAddsOnlyTheRecordThatIsMissing() throws {
-        let existing = [record("ads.example.com", "A", "0.0.0.0")]
-
-        XCTAssertEqual(LocalRecordShortcut.block(for: "ads.example.com", in: existing), .available)
-        let blocked = try XCTUnwrap(LocalRecordShortcut.blocking("ads.example.com", in: existing))
-
-        XCTAssertEqual(summary(blocked), ["ads.example.com A 0.0.0.0 on", "ads.example.com AAAA :: on"])
-    }
-
-    func testBlockIsUnavailableWhenTheHostAlreadyHasItsOwnAddress() {
-        let existing = [record("ads.example.com", "A", "10.0.0.7")]
-
-        XCTAssertEqual(
-            LocalRecordShortcut.block(for: "ads.example.com", in: existing),
-            .unavailable(reason: "Cannot add A: 'ads.example.com' already has a A override"))
-        XCTAssertNil(LocalRecordShortcut.blocking("ads.example.com", in: existing))
-    }
-
-    func testBlockIsUnavailableUnderACNAMERecord() {
-        let existing = [record("ads.example.com", "CNAME", "elsewhere.example.net")]
-
-        XCTAssertEqual(
-            LocalRecordShortcut.block(for: "ads.example.com", in: existing),
-            .unavailable(reason: "Cannot add A: CNAME already exists for this domain"))
-    }
-
-    func testBlockIsUnavailableForANameLocalRecordsDoNotAccept() {
-        guard case .unavailable = LocalRecordShortcut.block(for: "bad..example.com", in: []) else {
-            return XCTFail("an empty label is not a valid Local Record name")
-        }
-        XCTAssertNil(LocalRecordShortcut.blocking("bad..example.com", in: []))
-    }
-
-    func testUnblockRemovesOnlyTheBlockingRecordsOfThatHost() {
+    func testUnblockRemovesTheIndexesTheCoreNamesAndKeepsTheRest() throws {
         let existing = [
             record("ads.example.com", "A", "0.0.0.0"),
             record("ads.example.com", "MX", "10 mail.example.com"),
@@ -84,50 +41,19 @@ final class LocalRecordShortcutTests: XCTestCase {
             record("other.example.com", "A", "0.0.0.0"),
         ]
 
-        let unblocked = LocalRecordShortcut.unblocking("ads.example.com", in: existing)
+        let unblocked = try XCTUnwrap(LocalRecordShortcut.unblocking("ads.example.com", in: existing))
 
-        XCTAssertEqual(
-            summary(unblocked), ["ads.example.com MX 10 mail.example.com on", "other.example.com A 0.0.0.0 on"])
+        XCTAssertEqual(unblocked.map(\.id), [existing[1].id, existing[3].id])
     }
 
-    // MARK: - Add Local Record
+    func testAddingAppendsAnEnabledRecordWithANewID() throws {
+        let existing = [record("nas.lan", "A", "10.0.0.5")]
 
-    func testValidRecordHasNoError() {
-        XCTAssertNil(LocalRecordShortcut.addError(host: "api.example.com", qtype: "A", value: "10.0.0.9", in: []))
-    }
-
-    func testEmptyValueHasNoErrorYet() {
-        XCTAssertNil(LocalRecordShortcut.addError(host: "api.example.com", qtype: "A", value: "", in: []))
-    }
-
-    func testValueThatDoesNotFitTheTypeIsRejected() {
-        XCTAssertNotNil(LocalRecordShortcut.addError(host: "api.example.com", qtype: "A", value: "::1", in: []))
-    }
-
-    func testSecondRecordOfTheSameTypeIsRejected() {
-        let existing = [record("api.example.com", "A", "10.0.0.9")]
-
-        XCTAssertEqual(
-            LocalRecordShortcut.addError(host: "api.example.com", qtype: "A", value: "10.0.0.10", in: existing),
-            "Cannot add A: 'api.example.com' already has a A override")
-    }
-
-    func testAddingAppendsAnEnabledRecordForTheHost() throws {
         let added = try XCTUnwrap(
-            LocalRecordShortcut.adding(host: "api.example.com", qtype: "AAAA", value: "fd00::9", to: []))
+            LocalRecordShortcut.adding(host: "api.example.com", qtype: "AAAA", value: "fd00::9", to: existing))
 
-        XCTAssertEqual(summary(added), ["api.example.com AAAA fd00::9 on"])
-    }
-
-    func testAddingRefusesARecordWithAnError() {
-        XCTAssertNil(LocalRecordShortcut.adding(host: "api.example.com", qtype: "A", value: "", to: []))
-        XCTAssertNil(LocalRecordShortcut.adding(host: "api.example.com", qtype: "A", value: "nope", to: []))
-    }
-
-    func testRecordTypeStartsAtTheLookupTypeWhenLocalRecordsSupportIt() {
-        XCTAssertEqual(LocalRecordShortcut.initialType(forLookupType: "AAAA"), "AAAA")
-        XCTAssertEqual(LocalRecordShortcut.initialType(forLookupType: "MX"), "MX")
-        XCTAssertEqual(LocalRecordShortcut.initialType(forLookupType: "HTTPS"), "A")
-        XCTAssertEqual(LocalRecordShortcut.initialType(forLookupType: nil), "A")
+        XCTAssertEqual(summary(added), ["nas.lan A 10.0.0.5 on", "api.example.com AAAA fd00::9 on"])
+        XCTAssertNotEqual(added[1].id, existing[0].id)
+        XCTAssertNil(LocalRecordShortcut.adding(host: "api.example.com", qtype: "A", value: "", to: existing))
     }
 }

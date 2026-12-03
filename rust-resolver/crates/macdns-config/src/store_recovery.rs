@@ -16,6 +16,7 @@
 //! unusable. A newer schema, a file above 16 MiB, an I/O failure and a lock
 //! that cannot be taken all leave it exactly as it was.
 
+#[cfg(test)]
 use crate::abi::MAX_DOC_BYTES;
 use crate::file_lock::{self, StateLockGuard};
 use crate::json_codec::{self, JsonObject, RawJsonValue, RawNumber};
@@ -24,6 +25,7 @@ use crate::op_meta;
 use crate::ops::{DocUse, OpError, OpRequest, OpSpec};
 use crate::policy_structural;
 use crate::state_file::{self, StateRead, MAX_STATE_FILE_BYTES};
+#[cfg(test)]
 use crate::store_read;
 use crate::store_revision::{self, SchemaCompatibility};
 use serde_json::{json, Value};
@@ -213,6 +215,7 @@ fn decision_data(recovery: &Recovery) -> Value {
 
 // ---- load_raw ----------------------------------------------------------------
 
+#[cfg(test)]
 pub(crate) const LOAD_RAW: OpSpec = OpSpec {
     name: "load_raw",
     doc1: DocUse::Unused,
@@ -220,6 +223,7 @@ pub(crate) const LOAD_RAW: OpSpec = OpSpec {
     run: run_load_raw,
 };
 
+#[cfg(test)]
 fn run_load_raw(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &["state_path", "assume_locked"])?;
     let path = state_path(request.meta)?;
@@ -262,6 +266,7 @@ fn run_load_raw(request: &OpRequest<'_>) -> Result<Value, OpError> {
     })
 }
 
+#[cfg(test)]
 fn status(status: &str, reason: &str) -> Value {
     json!({"status": status, "reason": reason})
 }

@@ -615,7 +615,7 @@
     },
     {
       "name": "production budget 30 with interleaved reconfirmations",
-      "note": "Mirrors CaptivePortalPollingPolicyTests.testPersistentCaptiveReachesPollingTimeout.",
+      "note": "A persistent captive portal reaches the polling timeout.",
       "meta": {
         "op": "polling_phase_sequence",
         "max_attempts": 30

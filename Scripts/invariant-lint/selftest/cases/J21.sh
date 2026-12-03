@@ -2,14 +2,15 @@
 #
 # The shared fixture's lib.rs calls `catch_ffi_panic` without defining it and
 # hands no owned C string across the boundary, so it carries neither of J21's
-# subjects. Each case lays them down first: the helper, an owned-C-string
-# producer with its matching free function, and the Swift binding that releases
-# it in a `defer`. They live here rather than in the shared fixture so this case
+# subjects. Each case lays them down first: the panic helper, an owned-C-string
+# producer with its matching free function, its Swift binding, and
+# `CoreJSONExport`, the one Swift helper every binding goes through. They live here rather than in the shared fixture so this case
 # owns the shapes it asserts on, and so no other case has to stay compatible
 # with them.
 
 RUSTLIB=rust-resolver/crates/macdns-resolver/src/lib.rs
 RESOLVER=Sources/MacDNSAgent/Services/ResolverModule.swift
+HELPER=Sources/Shared/CoreJSONExport.swift
 
 # j21_add_rust — appends a heredoc of Rust to the fixture crate.
 j21_add_rust() {
@@ -60,48 +61,51 @@ RUST
     put "$RESOLVER" 'import Foundation'
     cat >>"$W/$RESOLVER" <<'SWIFT'
 
-/// Stand-in for the agent's dlopen/dlsym bridge to libmacdns_resolver.dylib.
+/// Stand-in for the agent's binding of an export through the shared helper.
 final class ResolverModule {
     typealias DnsAllowlistListFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
-    typealias DnsAllowlistFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 
-    private var handle: UnsafeMutableRawPointer?
-    private var fnAllowlistList: DnsAllowlistListFn?
-    private var fnAllowlistFreeJson: DnsAllowlistFreeJsonFn?
+    func listAllowedDomains(dylib: CoreDylib) -> Result<Data, ConfigBindingsError> {
+        CoreSymbols.bind(from: dylib) { core throws(ConfigBindingsError) in
+            try CoreJSONExport<DnsAllowlistListFn>(
+                call: core.sym("dns_allowlist_list"),
+                release: core.sym("dns_allowlist_free_json")
+            )
+        }
+        .flatMap { $0.callAndRelease { $0() } }
+    }
+}
+SWIFT
+    mkdir -p "$(dirname "$W/$HELPER")"
+    cat >"$W/$HELPER" <<'SWIFT'
+import Foundation
 
-    private func bind() {
-        fnAllowlistList = sym("dns_allowlist_list")
-        fnAllowlistFreeJson = sym("dns_allowlist_free_json")
+public typealias CoreJSONFreeFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
+
+/// Releases the export's answer in a `defer` on every path.
+public struct CoreJSONExport<Call> {
+    private let call: Call
+    private let release: CoreJSONFreeFn
+
+    public init(call: Call, release: CoreJSONFreeFn) {
+        self.call = call
+        self.release = release
     }
 
-    func listAllowedDomains() -> [String] {
-        guard let list = fnAllowlistList, let freeJson = fnAllowlistFreeJson else {
-            return []
+    public func callAndRelease(_ invoke: (Call) -> UnsafeMutablePointer<CChar>?) -> Result<Data, ConfigBindingsError> {
+        guard let answer = invoke(call) else {
+            return .failure(.noAnswer)
         }
-        guard let ptr = list() else {
-            return []
-        }
-        defer { freeJson(ptr) }
-        let json = String(cString: ptr)
-        guard let data = json.data(using: .utf8) else {
-            return []
-        }
-        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
-    }
-
-    private func sym<T>(_ name: String) -> T? {
-        guard let handle, let raw = dlsym(handle, name) else { return nil }
-        return unsafeBitCast(raw, to: T.self)
+        defer { release(answer) }
+        return .success(Data(bytes: answer, count: strlen(answer)))
     }
 }
 SWIFT
 }
 
-# j21_duplicate_binding <rel> — add a separate binding and its release site.
+# j21_duplicate_binding <rel> — add a separate binding of the same export.
 j21_duplicate_binding() {
     sed -e 's/ResolverModule/OtherResolverModule/g' \
-        -e 's/fnAllowlistList/fnOtherList/g' \
-        -e 's/fnAllowlistFreeJson/fnOtherFreeJson/g' \
         "$W/$RESOLVER" >"$WORK/other-binding.swift"
     mkdir -p "$(dirname "$W/$1")"
     cat "$WORK/other-binding.swift" >>"$W/$1"
@@ -282,122 +286,46 @@ j21_begin "J21 catches a producer that does not declare its reclaimer"
 swap "$RUSTLIB" 'must release it through' '/// The caller owns the pointer.'
 expect J21 fail "does not name the dns_*_free_* function"
 
-# --- Swift release site ------------------------------------------------------
+# --- Swift bindings ----------------------------------------------------------
 
-j21_begin "J21 catches a Swift call site with no defer"
-drop "$RESOLVER" 'defer { freeJson(ptr) }'
-expect J21 fail "without a \`defer\` releasing the result"
+j21_begin "J21 rejects a producer kept as a property"
+add "$RESOLVER" 'final class Leak { private var fnList: DnsAllowlistListFn?; func bind() { fnList = sym("dns_allowlist_list") } }'
+expect J21 fail "fnList is bound as a property; bind dns_allowlist_list through CoreJSONExport"
 
-j21_begin "J21 rejects a free invocation written only in a string"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { print("freeJson(ptr)") }'
-expect J21 fail "without a \`defer\` releasing the result"
+j21_begin "J21 rejects a free function kept as a property"
+add "$RESOLVER" 'final class Leak { private var fnFree: CoreJSONFreeFn?; func bind() { fnFree = sym("dns_allowlist_free_json") } }'
+expect J21 fail "fnFree is bound as a property; bind dns_allowlist_list through CoreJSONExport"
 
-j21_begin "J21 rejects a free alias mentioned without invoking it"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { _ = freeJson }'
-expect J21 fail "without a \`defer\` releasing the result"
+j21_begin "J21 rejects a typed let property binding"
+add "$RESOLVER" 'let fnList: DnsAllowlistListFn? = sym("dns_allowlist_list")'
+expect J21 fail "fnList is bound as a property"
 
-j21_begin "J21 rejects a matching free called with a different pointer"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { freeJson(otherPtr) }'
-expect J21 fail "without a \`defer\` releasing the result"
-
-j21_begin "J21 rejects a second producer result without its own release"
-swap "$RESOLVER" 'let json = String(cString: ptr)' '        let otherPtr = list()'
-expect J21 fail "without a \`defer\` releasing the result"
-
-j21_begin "J21 accepts multiple results with their own matching releases"
-swap "$RESOLVER" 'let json = String(cString: ptr)' '        let otherPtr = list(); defer { freeJson(otherPtr) }'
-expect J21 ok
-
-j21_begin "J21 rejects a shadowed free alias it cannot resolve"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { let freeJson = unrelatedFree; freeJson(ptr) }'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a typed shadow of a free alias"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { let freeJson: DnsAllowlistFreeJsonFn = unrelatedFree; freeJson(ptr) }'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a typed shadow of a producer result"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { let ptr: UnsafeMutablePointer<CChar> = unrelatedPointer; freeJson(ptr) }'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a typed variable shadow of a free alias"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { var freeJson: DnsAllowlistFreeJsonFn = unrelatedFree; freeJson(ptr) }'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a free property shadowed by a function parameter"
-swap "$RESOLVER" 'func listAllowedDomains()' '    func listAllowedDomains(fnAllowlistFreeJson: DnsAllowlistFreeJsonFn) -> [String] {'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a free alias shadowed by a closure parameter"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        defer { unrelated.forEach { freeJson in freeJson(ptr) } }'
-expect J21 fail "alias is shadowed or reassigned"
-
-j21_begin "J21 rejects a nested function scope it cannot resolve"
-swap "$RESOLVER" 'let json = String(cString: ptr)' '        func nested() { let otherPtr = list() }'
-expect J21 fail "nested function scope"
-
-j21_begin "J21 accepts multiple valid bindings in one file"
+j21_begin "J21 accepts multiple helper bindings in one file"
 j21_duplicate_binding "$RESOLVER"
 expect J21 ok
-
-j21_begin "J21 checks a second producer binding in the same file"
-j21_duplicate_binding "$RESOLVER"
-swap_after "$RESOLVER" 'final class OtherResolverModule' 'defer { freeJson(ptr) }' '        defer { }'
-expect J21 fail "without a \`defer\` releasing the result"
-
-j21_begin "J21 rejects a second binding with its symbol on the next line"
-j21_duplicate_binding "$RESOLVER"
-cp "$W/$RESOLVER" "$WORK/before"
-awk 'index($0, "fnOtherList = sym(") {
-    print "        fnOtherList = sym("
-    print "            \"dns_allowlist_list\")"
-    next
-} { print }' "$WORK/before" >"$W/$RESOLVER"
-_changed "$RESOLVER" 'fnOtherList = sym('
-expect J21 fail "unsupported sym binding"
-
-j21_begin "J21 rejects a second binding with its opening parenthesis on the next line"
-j21_duplicate_binding "$RESOLVER"
-cp "$W/$RESOLVER" "$WORK/before"
-awk 'index($0, "fnOtherList = sym(") {
-    print "        fnOtherList = sym"
-    print "            (\"dns_allowlist_list\")"
-    next
-} { print }' "$WORK/before" >"$W/$RESOLVER"
-_changed "$RESOLVER" 'fnOtherList = sym('
-expect J21 fail "unsupported sym binding"
 
 OTHER_RESOLVER=Sources/MacDNSAgent/Services/ZDuplicateBinding.swift
 
-j21_begin "J21 accepts valid bindings in separate files"
+j21_begin "J21 accepts helper bindings in separate files"
 j21_duplicate_binding "$OTHER_RESOLVER"
 expect J21 ok
 
-j21_begin "J21 checks a second producer binding in a separate file"
+j21_begin "J21 checks a second helper binding in a separate file"
 j21_duplicate_binding "$OTHER_RESOLVER"
-drop "$OTHER_RESOLVER" 'defer { freeJson(ptr) }'
+swap "$OTHER_RESOLVER" 'release: core.sym(' '                release: core.sym("dns_unrelated_release")'
 expect J21 fail "ZDuplicateBinding.swift:"
 
-j21_begin "J21 rejects ambiguous bindings that reuse a property name"
-add "$RESOLVER" 'fnAllowlistFreeJson = sym("dns_unrelated_release")'
-expect J21 fail "unsupported ambiguous sym binding"
-
-j21_begin "J21 does not accept a commented-out second free binding"
-j21_duplicate_binding "$OTHER_RESOLVER"
-swap "$OTHER_RESOLVER" 'fnOtherFreeJson = sym(' '        // fnOtherFreeJson = sym("dns_allowlist_free_json")'
-expect J21 fail "are not both bound as sym() properties here"
-
-j21_begin "J21 catches a pointer released by free() instead of its free function"
-swap "$RESOLVER" 'defer { freeJson(ptr) }' '        free(ptr)'
-expect J21 fail "instead of dns_allowlist_free_json"
+j21_begin "J21 does not accept a commented-out release"
+swap "$RESOLVER" 'release: core.sym(' '                // release: core.sym("dns_allowlist_free_json")'
+expect J21 fail "binds dns_allowlist_list without release"
 
 # --- positive anchors --------------------------------------------------------
 #
 # A rule that passes because its subject disappeared is a rule nobody is running.
 
 j21_begin "J21 fails when Swift stops calling the producer"
-swap "$RESOLVER" 'guard let list = fnAllowlistList' '        guard let list = fnAllowlistUnused, let freeJson = fnAllowlistFreeJson else {'
-expect J21 fail "has lost its anchor"
+unlink "$RESOLVER"
+expect J21 fail "dns_allowlist_list returns an owned C string but no CoreJSONExport binding calls it"
 
 j21_begin "J21 fails when the owned-C-string hand-off disappears"
 swap "$RUSTLIB" 'Ok(Some(cs)) => cs.into_raw(),' '        Ok(Some(_cs)) => std::ptr::null_mut(),'
@@ -636,9 +564,12 @@ pub extern "C" fn dns_unsafe_wrong_sentinel() -> c_int {
 RUST
 expect J21 fail "dns_unsafe_wrong_sentinel: panic path yields"
 
-# --- ConfigBindings Swift pattern --------------------------------------------
+# --- an Agent binding kept as properties -------------------------------------
+#
+# The shape the Agent used before it moved onto CoreJSONExport: the export and
+# its free function held as struct properties and called through a receiver.
 
-CONFIG_BRIDGE=Sources/Shared/ConfigBridge.swift
+CONFIG_BRIDGE=Sources/MacDNSAgent/Services/ConfigBridge.swift
 
 j21_add_config_ffi() {
     j21_add_rust <<'RUST'
@@ -719,40 +650,118 @@ enum ConfigBridge {
 SWIFT
 }
 
-j21_begin "J21 accepts ConfigBindings with valid direct and aliased defer"
+j21_begin "J21 rejects an Agent binding kept as properties"
 j21_add_config_ffi
+expect J21 fail "fnConfigValidateJson is bound as a property; bind dns_config_validate_json through CoreJSONExport"
+
+# --- CoreJSONExport ----------------------------------------------------------
+
+SHARED_BINDINGS=Sources/Shared/ConfigBindings.swift
+
+# j21_add_helper_binding — the config producer bound through the helper.
+j21_add_helper_binding() {
+    j21_add_config_ffi
+    rm -f "$W/$CONFIG_BRIDGE"
+    cat >"$W/$SHARED_BINDINGS" <<'SWIFT'
+import Foundation
+
+enum ConfigBindings {
+    typealias DnsConfigValidateJsonFn = @convention(c) () -> UnsafeMutablePointer<CChar>?
+
+    static func validate(dylib: CoreDylib) -> Result<Data, ConfigBindingsError> {
+        CoreSymbols.bind(from: dylib) { core throws(ConfigBindingsError) in
+            try CoreJSONExport<DnsConfigValidateJsonFn>(
+                call: core.sym("dns_config_validate_json"),
+                release: core.sym("dns_config_free_json")
+            )
+        }
+        .flatMap { $0.callAndRelease { $0() } }
+    }
+}
+SWIFT
+}
+
+j21_begin "J21 accepts a Shared binding through CoreJSONExport"
+j21_add_helper_binding
 expect J21 ok
 
-j21_begin "J21 catches ConfigBindings with missing defer"
-j21_add_config_ffi
-drop "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }'
-expect J21 fail "without a \`defer\` releasing the result"
+j21_begin "J21 accepts a CoreJSONExport binding on one line"
+j21_add_helper_binding
+cp "$W/$SHARED_BINDINGS" "$WORK/before"
+awk 'index($0, "call: core.sym(") { print "            call: core.sym(\"dns_config_validate_json\"), release: core.sym(\"dns_config_free_json\")"; next }
+     index($0, "release: core.sym(") { next }
+     { print }' "$WORK/before" >"$W/$SHARED_BINDINGS"
+_changed "$SHARED_BINDINGS" 'release: core.sym('
+expect J21 ok
 
-j21_begin "J21 catches ConfigBindings with defer passing wrong pointer"
+j21_begin "J21 rejects a Shared binding kept as a property"
 j21_add_config_ffi
-swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        defer { bindings.fnConfigFreeJson(otherPtr) }'
-expect J21 fail "without a \`defer\` releasing the result"
+mkdir -p "$W/Sources/Shared"
+mv "$W/$CONFIG_BRIDGE" "$W/$SHARED_BINDINGS"
+expect J21 fail "ConfigBindings.swift"
 
-j21_begin "J21 catches ConfigBindings releasing with free() instead of dns_config_free_json"
-j21_add_config_ffi
-swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        free(ptr)'
-expect J21 fail "instead of dns_config_free_json"
+j21_begin "J21 rejects a CoreJSONExport releasing through another free function"
+j21_add_helper_binding
+swap "$SHARED_BINDINGS" 'release: core.sym(' '                release: core.sym("dns_allowlist_free_json")'
+expect J21 fail "releases dns_config_validate_json through dns_allowlist_free_json instead of dns_config_free_json"
 
-j21_begin "J21 catches ConfigBindings with shadowed bindings receiver in defer"
-j21_add_config_ffi
-swap "$CONFIG_BRIDGE" 'defer { bindings.fnConfigFreeJson(ptr) }' '        defer { let bindings = otherBindings; bindings.fnConfigFreeJson(ptr) }'
-expect J21 fail "alias is shadowed or reassigned"
+j21_begin "J21 rejects a CoreJSONExport without its free function"
+j21_add_helper_binding
+drop "$SHARED_BINDINGS" 'release: core.sym('
+expect J21 fail "binds dns_config_validate_json without release"
 
-j21_begin "J21 rejects multi-line let sym binding in ConfigBindings"
-j21_add_config_ffi
-cp "$W/$CONFIG_BRIDGE" "$WORK/before"
-awk 'index($0, "let fnConfigValidateJson:") {
-    print "            let fnConfigValidateJson: DnsConfigValidateJsonFn = sym("
-    print "                \"dns_config_validate_json\"),"
+j21_begin "J21 rejects a producer bound outside CoreJSONExport"
+j21_add_helper_binding
+add "$SHARED_BINDINGS" 'let raw: DnsConfigValidateJsonFn = try core.sym("dns_config_validate_json")'
+expect J21 fail "unsupported sym binding for dns_config_validate_json"
+
+j21_begin "J21 rejects a CoreJSONExport symbol on the next line"
+j21_add_helper_binding
+cp "$W/$SHARED_BINDINGS" "$WORK/before"
+awk 'index($0, "call: core.sym(") {
+    print "                call: core.sym("
+    print "                    \"dns_config_validate_json\"),"
     next
-} { print }' "$WORK/before" >"$W/$CONFIG_BRIDGE"
-_changed "$CONFIG_BRIDGE" 'let fnConfigValidateJson:'
-expect J21 fail "unsupported sym binding"
+} { print }' "$WORK/before" >"$W/$SHARED_BINDINGS"
+_changed "$SHARED_BINDINGS" 'call: core.sym("dns_config_validate_json"),'
+expect J21 fail "with the literal on the same line"
+
+j21_begin "J21 rejects a callAndRelease closure that does more than forward"
+j21_add_helper_binding
+swap "$SHARED_BINDINGS" '.flatMap { $0.callAndRelease' '        .flatMap { $0.callAndRelease { fn in _ = fn(); return fn() } }'
+expect J21 fail "callAndRelease must be called as"
+
+j21_begin "J21 fails when CoreJSONExport no longer releases in a defer"
+drop "$HELPER" 'defer { release(answer) }'
+expect J21 fail "does not release the export's result"
+
+j21_begin "J21 fails when a statement separates the NULL check from the release"
+swap "$HELPER" 'defer { release(answer) }' '        let length = strlen(answer)\n        defer { release(answer) }'
+expect J21 fail "the statement after the NULL check of invoke(call) must be"
+
+j21_begin "J21 fails when CoreJSONExport releases twice"
+swap "$HELPER" 'return .success(Data(' '        release(answer); return .success(Data(bytes: answer, count: strlen(answer)))'
+expect J21 fail "outside the shapes this rule proves"
+
+j21_begin "J21 fails when CoreJSONExport exposes its export"
+swap "$HELPER" 'private let call: Call' '    let call: Call'
+expect J21 fail "must hold its export and free function as"
+
+j21_begin "J21 fails when the helper file reaches the export elsewhere"
+add "$HELPER" 'extension CoreJSONExport { func leak() -> Call { call } }'
+expect J21 fail "outside the shapes this rule proves"
+
+j21_begin "J21 fails when CoreJSONExport frees with free()"
+swap "$HELPER" 'defer { release(answer) }' '        defer { free(answer) }'
+expect J21 fail "free()/deallocate()"
+
+j21_begin "J21 fails when CoreJSONExport is renamed"
+swap "$HELPER" 'struct CoreJSONExport<Call>' 'struct ExportCall<Call> {'
+expect J21 fail "the J21 helper rule has lost its subject"
+
+j21_begin "J21 fails when the CoreJSONExport file is gone"
+unlink "$HELPER"
+expect J21 fail "expected file is missing"
 
 # --- engine ------------------------------------------------------------------
 #

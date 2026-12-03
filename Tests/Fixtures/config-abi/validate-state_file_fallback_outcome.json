@@ -1,0 +1,101 @@
+{
+  "comment": [
+    "Swift caller: StateFileFallbackPolicy.outcome(stateFile:supportDirectoryExists:).",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "state_file_fallback_outcome",
+  "baseline_source": "swift",
+  "vectors": [
+    {
+      "name": "valid, support directory present",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "valid",
+        "support_directory_exists": true
+      },
+      "baseline": {
+        "outcome": "apply_file"
+      }
+    },
+    {
+      "name": "valid, support directory absent",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "valid",
+        "support_directory_exists": false
+      },
+      "baseline": {
+        "outcome": "apply_file"
+      }
+    },
+    {
+      "name": "missing, support directory present",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "missing",
+        "support_directory_exists": true
+      },
+      "baseline": {
+        "outcome": "agent_setup_required"
+      },
+      "note": "A fresh install: the Agent bootstraps state.json on its first launch."
+    },
+    {
+      "name": "missing, support directory absent",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "missing",
+        "support_directory_exists": false
+      },
+      "baseline": {
+        "outcome": "agent_setup_required"
+      }
+    },
+    {
+      "name": "io_failure, support directory absent",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "io_failure",
+        "support_directory_exists": false
+      },
+      "baseline": {
+        "outcome": "agent_setup_required"
+      },
+      "note": "On a pristine Mac the support directory does not exist, so the lock cannot be opened."
+    },
+    {
+      "name": "io_failure, support directory present",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "io_failure",
+        "support_directory_exists": true
+      },
+      "baseline": {
+        "outcome": "unavailable"
+      },
+      "note": "Any other I/O failure stays unavailable and is never replaced by defaults."
+    },
+    {
+      "name": "invalid_configuration, support directory present",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "invalid_configuration",
+        "support_directory_exists": true
+      },
+      "baseline": {
+        "outcome": "invalid_configuration"
+      }
+    },
+    {
+      "name": "invalid_configuration, support directory absent",
+      "meta": {
+        "op": "state_file_fallback_outcome",
+        "state_file": "invalid_configuration",
+        "support_directory_exists": false
+      },
+      "baseline": {
+        "outcome": "invalid_configuration"
+      }
+    }
+  ]
+}

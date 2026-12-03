@@ -15,8 +15,7 @@ use macdns_agent::traits::{
     AllowlistResolverBackend, BlocklistResolverBackend, CaptiveDetectorBackend,
     CaptivePortalStatus, CaptiveRecheckTrigger, DarwinNotificationKind, EphemeralRoute,
     LicenseAdmission, NetworkProfileSnapshot, ProxyControlStateReport, ResolverLifecycleState,
-    ResolverOptions, ResolverStatsSnapshot, SessionBlocklistApplyResult,
-    SessionBlocklistUpdateResult,
+    ResolverOptions, SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
 };
 use macdns_captive::connectivity::{
     CaptiveConnectivityOutcome, CaptiveHttpProbeEvidence, DirectDoHProbeEvidence,
@@ -257,10 +256,6 @@ impl AgentResolverBackend for MockResolver {
         self.flush_cache_calls.fetch_add(1, Ordering::SeqCst);
         self.record("resolver.flush_cache");
         true
-    }
-
-    fn stats_snapshot(&self) -> Option<ResolverStatsSnapshot> {
-        None
     }
 
     fn start_maintenance_timer(&self) {}

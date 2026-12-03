@@ -73,6 +73,55 @@ final class AgentBindingsContractTests: XCTestCase {
         }
     }
 
+    /// The network and proxy-control commands the shell sends answer in the
+    /// shape it reads, and the commands they replaced are gone.
+    func testTheShellsNetworkAndProxyControlCommandsAnswerInTheShapeItReads() throws {
+        let handle = try makeEngineHandle()
+        defer { AgentBindings.destroy(handle: handle) }
+
+        let keys = AgentBindings.commandObject(
+            handle: handle,
+            cmd: ["op": "engine_network_keys_changed", "changed_keys": ["State:/Network/Global/IPv4"], "callback_lifecycle_generation": 0]
+        )
+        XCTAssertEqual(keys?["ok"] as? Bool, true)
+
+        let begun = AgentBindings.commandObject(handle: handle, cmd: ["op": "engine_proxy_control_begin", "retry_generation": NSNull()])
+        let generation = try XCTUnwrap((begun?["generation"] as? NSNumber)?.uint64Value)
+        XCTAssertNotEqual(generation, 0)
+        XCTAssertNil(
+            AgentBindings.commandObject(handle: handle, cmd: ["op": "engine_proxy_control_begin", "retry_generation": generation + 1])?["generation"]
+                as? NSNumber,
+            "a retry that no longer owns the link claims nothing"
+        )
+        XCTAssertEqual(
+            AgentBindings.commandObject(handle: handle, cmd: ["op": "engine_proxy_control_is_current", "generation": generation])?["current"] as? Bool,
+            true
+        )
+        XCTAssertNotNil(AgentBindings.commandObject(handle: handle, cmd: ["op": "engine_proxy_control_session_installed"]))
+
+        let dropped = try XCTUnwrap(
+            AgentBindings.commandObject(
+                handle: handle,
+                cmd: ["op": "engine_proxy_control_dropped", "generation": generation, "had_connection": true]
+            )
+        )
+        XCTAssertEqual(dropped["action"] as? String, "stop", "a stopped resolver keeps no link")
+        XCTAssertTrue(dropped["retry_generation"] is NSNull)
+        XCTAssertTrue(dropped["retry_delay_ms"] is NSNull)
+        XCTAssertEqual(
+            AgentBindings.commandObject(handle: handle, cmd: ["op": "engine_proxy_control_is_current", "generation": generation])?["current"] as? Bool,
+            false
+        )
+
+        for op in ["engine_network_status_changed", "engine_network_config_changed"] {
+            guard case .success(.protocolError(let code, _)) = command(handle, ["op": op]) else {
+                XCTFail("\(op) must be an error envelope")
+                continue
+            }
+            XCTAssertEqual(code, "unknown_op", op)
+        }
+    }
+
     func testAnEnvelopeOutsideTheContractIsMalformed() {
         for (label, text) in [
             ("ok is not a boolean", #"{"ok":1,"data":{}}"#),
@@ -82,7 +131,7 @@ final class AgentBindingsContractTests: XCTestCase {
             ("extra key", #"{"ok":true,"data":{},"more":1}"#),
             ("not an object", "[]"),
         ] {
-            guard case .failure(.malformedEnvelope) = AgentBindings.decodeEnvelope(Data(text.utf8)) else {
+            guard case .failure(.malformedEnvelope) = CoreEvalEnvelope.decode(Data(text.utf8)) else {
                 XCTFail("\(label): must not decode as an answer")
                 continue
             }
@@ -111,7 +160,7 @@ final class AgentBindingsContractTests: XCTestCase {
         return AgentBindings.create(config: try JSONSerialization.data(withJSONObject: config))
     }
 
-    private func command(_ handle: UInt64, _ cmd: [String: Any]) -> Result<AgentEnvelope, ConfigBindingsError> {
+    private func command(_ handle: UInt64, _ cmd: [String: Any]) -> Result<CoreEvalEnvelope, ConfigBindingsError> {
         guard let data = try? JSONSerialization.data(withJSONObject: cmd) else {
             return .failure(.noAnswer)
         }

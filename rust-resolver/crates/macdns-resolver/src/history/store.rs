@@ -7,6 +7,7 @@
 use super::LookupEvent;
 use crate::cache::CacheKey;
 use hickory_proto::rr::RecordType;
+use macdns_config::policy_metadata::HISTORY_SINGLE_LOOKUP_DAYS;
 use rusqlite::{named_params, params, Connection, ErrorCode, OpenFlags};
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -14,9 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(super) const SCHEMA_VERSION: i64 = 1;
-/// Raw rows feed the Log and the 1h/24h ranges. They are kept for a fixed
-/// week, never longer than the aggregates.
-const RAW_RETENTION_DAYS: u32 = 7;
 const PURGE_BATCH_ROWS: i64 = 10_000;
 const WRITER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const READER_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -226,9 +224,10 @@ pub(super) fn cutoff(now: i64, retention_days: u32) -> i64 {
     now - i64::from(retention_days) * 86_400
 }
 
-/// The oldest time `lookups` keeps.
+/// The oldest time `lookups` keeps. Raw rows feed the Log and the 1h/24h
+/// ranges, and are never kept longer than the aggregates.
 pub(super) fn raw_cutoff(now: i64, retention_days: u32) -> i64 {
-    cutoff(now, RAW_RETENTION_DAYS.min(retention_days))
+    cutoff(now, HISTORY_SINGLE_LOOKUP_DAYS.min(retention_days))
 }
 
 pub(super) fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {

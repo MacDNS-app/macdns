@@ -10,9 +10,7 @@
 use crate::allowlist_ops::{self, AllowlistClassification, AllowlistEntry};
 use crate::engine::AgentEngine;
 use crate::policies::{self, HistorySettingsOutcome, IncompleteRollbackOutcome};
-use crate::traits::{
-    FullConfigReadResponse, FullConfigSaveRejectionReason, FullConfigSaveResponse, ResolverOptions,
-};
+use crate::traits::{FullConfigSaveRejectionReason, FullConfigSaveResponse, ResolverOptions};
 use macdns_config::abi::{self as config_abi, AbiPart};
 use macdns_config::base64;
 use macdns_config::file_lock;
@@ -81,28 +79,11 @@ pub(crate) fn validate_dns_policy(document: &JsonObject) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns the first integer lookup-history key whose JSON number was written
-/// with a fraction or exponent (e.g. `30.0`, `3e1`).
-pub fn history_integer_written_as_float(document: &JsonObject) -> Option<&'static str> {
-    for key in [
-        normalization::HISTORY_RETENTION_DAYS_KEY,
-        normalization::HISTORY_POPULAR_COUNT_KEY,
-        normalization::HISTORY_POPULAR_DAYS_KEY,
-    ] {
-        if let Some(RawJsonValue::Number(num)) = document.get(key) {
-            if num.as_str().contains(['.', 'e', 'E']) {
-                return Some(key);
-            }
-        }
-    }
-    None
-}
-
 /// Admission check for a client `saveFullConfig` payload before preparing the
 /// save against `state.json`.
 pub fn full_config_admission_failure(payload_bytes: &[u8]) -> Result<JsonObject, String> {
     let document = parse_json_object(payload_bytes)?;
-    if let Some(key) = history_integer_written_as_float(&document) {
+    if let Some(key) = normalization::history_integer_written_as_float(&document) {
         return Err(HistoryError::WrongType { key }.to_string());
     }
     validate_dns_policy(&document)?;
@@ -165,81 +146,6 @@ impl TransactionWriteOp {
 }
 
 impl AgentEngine {
-    /// Serves `readFullConfig` via `macdns-config`'s `build_full_config_read_response`.
-    pub fn read_full_config(&self) -> FullConfigReadResponse {
-        let meta = json!({
-            "op": "build_full_config_read_response",
-            "state_path": self.state_file_str,
-        })
-        .to_string();
-        let raw = match config_abi::store_json(
-            AbiPart::Bytes(meta.as_bytes()),
-            AbiPart::Absent,
-            AbiPart::Absent,
-        ) {
-            Ok(raw) => raw,
-            Err(err) => {
-                log::error!("Configuration read failed in config core: {err}");
-                return FullConfigReadResponse::io_failure();
-            }
-        };
-        let envelope: Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(err) => {
-                log::error!("Configuration read returned malformed JSON: {err}");
-                return FullConfigReadResponse::io_failure();
-            }
-        };
-        if envelope["ok"] != json!(true) {
-            let msg = envelope["error"]["message"]
-                .as_str()
-                .unwrap_or("unknown protocol error");
-            log::error!("Configuration read protocol failure: {msg}");
-            return FullConfigReadResponse::io_failure();
-        }
-        let data = &envelope["data"];
-        let status = data["status"].as_str();
-        if status != Some("loaded") {
-            let reason = data["reason"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    data["version"]
-                        .as_i64()
-                        .map(|v| format!("schema version {v}"))
-                        .unwrap_or_else(|| "unknown".to_owned())
-                });
-            log::error!(
-                "Configuration not served to the App: {}: {reason}",
-                status.unwrap_or("no status")
-            );
-        }
-        match status {
-            Some("loaded") => {
-                let Some(revision) = data["extracted_revision"].as_i64() else {
-                    log::error!("build_full_config_read_response missing extracted_revision");
-                    return FullConfigReadResponse::io_failure();
-                };
-                let Some(ui_b64) = data["ui_document_b64"].as_str() else {
-                    log::error!("build_full_config_read_response missing ui_document_b64");
-                    return FullConfigReadResponse::io_failure();
-                };
-                let Some(config_json) = base64::decode(ui_b64) else {
-                    log::error!("build_full_config_read_response returned invalid ui_document_b64");
-                    return FullConfigReadResponse::io_failure();
-                };
-                let Some(canonical) = data["canonical_document_b64"].as_str() else {
-                    log::error!("build_full_config_read_response missing canonical_document_b64");
-                    return FullConfigReadResponse::io_failure();
-                };
-                FullConfigReadResponse::loaded(config_json, revision, canonical.to_owned())
-            }
-            Some("incompatible_schema") => FullConfigReadResponse::incompatible_schema(),
-            Some("invalid") => FullConfigReadResponse::invalid(),
-            _ => FullConfigReadResponse::io_failure(),
-        }
-    }
-
     /// Reads `state.json` via `macdns_config::build_full_config_read_wire_json`
     /// and returns the exact wire JSON for `Shared.FullConfigReadResponse` in a
     /// single pass without intermediate JSON serialization or base64 round-trips.

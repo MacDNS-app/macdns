@@ -18,10 +18,13 @@ public struct PolicyMetadata: Equatable {
     public let historyPopularCountChoices: [Int]
     public let historyPopularDayChoices: [Int]
     public let historyDefault: QueryHistorySettings
+    /// Days the resolver keeps single lookups, and so five-minute detail.
+    public let historySingleLookupDays: Int
     public let dohDefaultProviders: [DoHProviderID]
-    /// Indexed by the value `dns_configure` takes.
-    public let dohDispatchModes: [DoHDispatchMode]
     public let dohDefaultDispatchMode: DoHDispatchMode
+    public let blocklistCatalog: BlocklistCatalog
+    /// The record types Local Records accept, in the order the editors offer them.
+    public let localRecordTypes: [String]
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: PolicyMetadata?
@@ -74,9 +77,11 @@ public struct PolicyMetadata: Equatable {
                     popularCount: try ConfigOp.integer(data, "history_default_popular_count", op: op).get(),
                     popularDays: try ConfigOp.integer(data, "history_default_popular_days", op: op).get()
                 ),
+                historySingleLookupDays: try ConfigOp.integer(data, "history_single_lookup_days", op: op).get(),
                 dohDefaultProviders: defaultProviders,
-                dohDispatchModes: try modeIDs.map { try mode($0, op: op) },
-                dohDefaultDispatchMode: defaultMode
+                dohDefaultDispatchMode: defaultMode,
+                blocklistCatalog: try BlocklistCatalog.decode(data, op: op),
+                localRecordTypes: try ConfigOp.strings(data, "local_record_types", op: op).get()
             )
         }
         .mapError { $0 as? ConfigOpError ?? .malformedExchange(op: op) }
@@ -86,9 +91,94 @@ public struct PolicyMetadata: Equatable {
         guard let provider = DoHProviderID(rawValue: raw) else { throw ConfigOpError.malformedExchange(op: op) }
         return provider
     }
+}
 
-    private static func mode(_ raw: String, op: String) throws -> DoHDispatchMode {
-        guard let mode = DoHDispatchMode(rawValue: raw) else { throw ConfigOpError.malformedExchange(op: op) }
-        return mode
+/// The blocklist catalog (`macdns_config::blocklist_catalog`): each category's
+/// persisted name and fresh-install level, and the list each level selects.
+/// Level labels and category descriptions are UI text and stay in Swift.
+public struct BlocklistCatalog: Equatable, Sendable {
+    public struct Category: Equatable, Sendable {
+        public let category: BlocklistCategory
+        public let name: String
+        public let defaultLevel: CategoryLevel
+    }
+
+    /// One level a category offers. `disabled` is offered by every category
+    /// and is not listed: it writes no entry.
+    public struct Level: Equatable, Sendable {
+        public let category: BlocklistCategory
+        public let level: CategoryLevel
+        /// The persisted `level` of the category entry.
+        public let listId: String
+        /// The persisted `name` of the category entry.
+        public let entryName: String
+    }
+
+    /// In App order, exactly `BlocklistCategory.allCases`.
+    public let categories: [Category]
+    /// In category order, lightest first.
+    public let levels: [Level]
+
+    static func decode(_ data: [String: Any], op: String) throws -> BlocklistCatalog {
+        guard let rawCategories = data["blocklist_categories"] as? [[String: Any]],
+            let rawLevels = data["blocklist_levels"] as? [[String: Any]]
+        else { throw ConfigOpError.malformedExchange(op: op) }
+        let categories = try rawCategories.map { entry in
+            Category(
+                category: try choice(entry["identifier"], op: op),
+                name: try text(entry["name"], op: op),
+                defaultLevel: try choice(entry["default_level"], op: op)
+            )
+        }
+        let levels = try rawLevels.map { entry in
+            Level(
+                category: try choice(entry["category"], op: op),
+                level: try choice(entry["level"], op: op),
+                listId: try text(entry["list_id"], op: op),
+                entryName: try text(entry["entry_name"], op: op)
+            )
+        }
+        // The core and this build must name the same categories in the same
+        // order, or a setting one side writes is one the other cannot show.
+        guard categories.map(\.category) == BlocklistCategory.allCases,
+            levels.allSatisfy({ $0.level != .disabled && !$0.listId.isEmpty })
+        else { throw ConfigOpError.malformedExchange(op: op) }
+        return BlocklistCatalog(categories: categories, levels: levels)
+    }
+
+    private static func choice<T: RawRepresentable>(_ value: Any?, op: String) throws -> T where T.RawValue == String {
+        guard let raw = value as? String, let parsed = T(rawValue: raw) else {
+            throw ConfigOpError.malformedExchange(op: op)
+        }
+        return parsed
+    }
+
+    private static func text(_ value: Any?, op: String) throws -> String {
+        guard let text = value as? String else { throw ConfigOpError.malformedExchange(op: op) }
+        return text
+    }
+
+    /// Never missing: `decode` rejects a catalog that does not list every category.
+    public func entry(for category: BlocklistCategory) -> Category {
+        categories.first { $0.category == category }!
+    }
+
+    /// Every level `category` offers, `disabled` first.
+    public func levels(for category: BlocklistCategory) -> [CategoryLevel] {
+        [.disabled] + levels.filter { $0.category == category }.map(\.level)
+    }
+
+    public func level(_ level: CategoryLevel, of category: BlocklistCategory) -> Level? {
+        levels.first { $0.category == category && $0.level == level }
+    }
+
+    /// The level a persisted list id selects. Anything else reads as `disabled`.
+    public func level(listId: String, of category: BlocklistCategory) -> CategoryLevel {
+        levels.first { $0.category == category && $0.listId == listId }?.level ?? .disabled
+    }
+
+    /// The category a history tag names, matched exactly, or `nil`.
+    public func category(tag: String) -> BlocklistCategory? {
+        categories.first { $0.category.identifier == tag }?.category
     }
 }

@@ -11,12 +11,12 @@ final class ConfigOpTests: XCTestCase {
     func testUnreachableDylibIsAFailureNotAVerdict() {
         let missing = CoreDylibError.libraryNotFound(path: "/nonexistent", message: "no dylib in this test")
         let dylib = CoreDylib(pathProvider: { .failure(missing) })
-        let result = ConfigOp.run(["op": "ui_reserved_tlds"], dylib: dylib)
+        let result = ConfigOp.run(["op": "policy_metadata"], dylib: dylib)
         XCTAssertEqual(result.failure, .core(.dylibUnavailable(missing)))
     }
 
     func testRefusedRequestIsAProtocolFailure() {
-        guard case .protocolError(let error) = ConfigOp.run(["op": "ui_reserved_tlds", "extra": 1]).failure else {
+        guard case .protocolError(let error) = ConfigOp.run(["op": "policy_metadata", "extra": 1]).failure else {
             return XCTFail("an extra meta field must be refused")
         }
         XCTAssertEqual(error.code, .invalidArgument)
@@ -25,8 +25,8 @@ final class ConfigOpTests: XCTestCase {
 
     func testPolicyMetadataMatchesTheSwiftCases() throws {
         let metadata = try PolicyMetadata.load().get()
-        XCTAssertEqual(Set(metadata.dohDispatchModes), Set(DoHDispatchMode.allCases))
         XCTAssertTrue(metadata.historyRetentionDayChoices.contains(metadata.historyDefault.retentionDays))
+        XCTAssertEqual(metadata.historySingleLookupDays, 7)
     }
 }
 

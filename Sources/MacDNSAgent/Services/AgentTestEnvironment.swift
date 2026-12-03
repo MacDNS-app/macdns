@@ -10,7 +10,6 @@ protocol AgentProxyControlHandling: AnyObject {
     func ensureSessionInstalled()
     func disconnect()
     func currentProviderStateReport(timeout: TimeInterval) -> ProxyControlStateReport?
-    var persistentOutageActive: Bool { get }
 }
 
 protocol AgentReadinessNotifying: AnyObject {
@@ -20,13 +19,12 @@ protocol AgentReadinessNotifying: AnyObject {
 protocol AgentNetworkAndWakeMonitoring: AnyObject {
     var networkDelegate: NetworkMonitorDelegate? { get set }
     var wakeDelegate: SystemWakeMonitorDelegate? { get set }
-    var isConnected: Bool { get }
     func startNetworkMonitor(callbackLifecycleGeneration: UInt64) -> Bool
     func stopNetworkMonitor()
     func startWakeMonitor(callbackLifecycleGeneration: UInt64)
     func stopWakeMonitor()
-    func currentNetworkIdentity() -> String?
-    func dhcpDNSServers() -> [String]
+    /// The raw `SCDynamicStore` dictionaries under `keys`.
+    func copyNetworkValues(forKeys keys: [String]) -> [String: Any]
 }
 
 final class LiveAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
@@ -38,10 +36,6 @@ final class LiveAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     var wakeDelegate: SystemWakeMonitorDelegate? {
         get { SystemWakeMonitor.shared.delegate }
         set { SystemWakeMonitor.shared.delegate = newValue }
-    }
-
-    var isConnected: Bool {
-        NetworkMonitor.shared.isConnected
     }
 
     func startNetworkMonitor(callbackLifecycleGeneration: UInt64) -> Bool {
@@ -64,12 +58,8 @@ final class LiveAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
         SystemWakeMonitor.shared.stop()
     }
 
-    func currentNetworkIdentity() -> String? {
-        NetworkMonitor.currentNetworkIdentity()
-    }
-
-    func dhcpDNSServers() -> [String] {
-        NetworkMonitor.getDHCPDNSServers()
+    func copyNetworkValues(forKeys keys: [String]) -> [String: Any] {
+        NetworkValuesReader.copyValues(forKeys: keys)
     }
 }
 
@@ -105,9 +95,7 @@ struct AgentTestEnvironment {
     let armNetworkReadyTimeoutFallback: Bool
     let appcastFeedURL: String?
     let currentBundleVersion: String?
-    let networkProfileProvider: () -> NetworkProfileSnapshot
     let readinessNotifier: AgentReadinessNotifying?
-    let ephemeralRoutesProvider: () -> EphemeralSearchDomainRoutes
     let networkAndWakeMonitor: AgentNetworkAndWakeMonitoring
 
     func ensureDirectoriesExist() throws {
@@ -142,9 +130,7 @@ struct AgentTestEnvironment {
             armNetworkReadyTimeoutFallback: true,
             appcastFeedURL: nil,
             currentBundleVersion: nil,
-            networkProfileProvider: { NetworkMonitor.currentProfileSnapshot() },
             readinessNotifier: nil,
-            ephemeralRoutesProvider: { NetworkMonitor.currentSearchDomainRoutes() },
             networkAndWakeMonitor: LiveAgentNetworkAndWakeMonitor()
         )
     }

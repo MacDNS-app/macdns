@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import Darwin
 import Foundation
 
 /// Codes of the configuration ABI's `{"ok": false}` envelope. Each one means
@@ -31,7 +30,7 @@ public struct ConfigProtocolError: Error, Equatable, Sendable {
 }
 
 /// A decoded answer of `dns_config_validate_json` or `dns_config_store_json`.
-public enum ConfigEnvelope {
+enum ConfigEnvelope {
     /// The op ran. `data` is the op's result as `JSONSerialization` decodes
     /// it. A configuration that fails validation is reported inside `data`.
     case ok(data: Any)
@@ -63,59 +62,37 @@ public enum ConfigBindingsError: Error, Equatable, LocalizedError, Sendable {
 
 /// Function pointers into `libmacdns_resolver.dylib` for the configuration ABI.
 ///
-/// Loads through `CoreDylib`, which has no side effects, so the App and the
-/// Agent can both use the core without starting the resolver. The exports
-/// work while the resolver is stopped. Every answer is released through
-/// `dns_config_free_json` in a `defer`.
-public struct ConfigBindings {
-    typealias DnsConfigValidateJsonFn =
+/// The exports work while the resolver is stopped. Each answer is released
+/// through `dns_config_free_json` by `CoreJSONExport`.
+struct ConfigBindings {
+    typealias DnsConfigJsonFn =
         @convention(c) (
             UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int
         ) -> UnsafeMutablePointer<CChar>?
-    typealias DnsConfigStoreJsonFn = DnsConfigValidateJsonFn
-    typealias DnsConfigFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
 
-    let fnConfigValidateJson: DnsConfigValidateJsonFn
-    let fnConfigStoreJson: DnsConfigStoreJsonFn
-    let fnConfigFreeJson: DnsConfigFreeJsonFn
+    private let validateExport: CoreJSONExport<DnsConfigJsonFn>
+    private let storeExport: CoreJSONExport<DnsConfigJsonFn>
 
-    /// Resolves the bindings. A failed load is never cached, so a later call
-    /// succeeds once `CoreDylib` can load the dylib.
-    static func load(from dylib: CoreDylib) -> Result<ConfigBindings, ConfigBindingsError> {
-        let handle: UnsafeMutableRawPointer
-        switch dylib.ensureLoaded() {
-        case .success(let loaded):
-            handle = loaded
-        case .failure(let error):
-            return .failure(.dylibUnavailable(error))
-        }
-        func sym<T>(_ name: String) -> T? {
-            guard let pointer = dlsym(handle, name) else { return nil }
-            return unsafeBitCast(pointer, to: T.self)
-        }
-        guard let fnConfigValidateJson: DnsConfigValidateJsonFn = sym("dns_config_validate_json") else {
-            return .failure(.symbolMissing("dns_config_validate_json"))
-        }
-        guard let fnConfigStoreJson: DnsConfigStoreJsonFn = sym("dns_config_store_json") else {
-            return .failure(.symbolMissing("dns_config_store_json"))
-        }
-        guard let fnConfigFreeJson: DnsConfigFreeJsonFn = sym("dns_config_free_json") else {
-            return .failure(.symbolMissing("dns_config_free_json"))
-        }
-        return .success(
+    private static func load(from dylib: CoreDylib) -> Result<ConfigBindings, ConfigBindingsError> {
+        CoreSymbols.bind(from: dylib) { core throws(ConfigBindingsError) in
             ConfigBindings(
-                fnConfigValidateJson: fnConfigValidateJson,
-                fnConfigStoreJson: fnConfigStoreJson,
-                fnConfigFreeJson: fnConfigFreeJson
+                validateExport: try CoreJSONExport(
+                    call: core.sym("dns_config_validate_json"),
+                    release: core.sym("dns_config_free_json")
+                ),
+                storeExport: try CoreJSONExport(
+                    call: core.sym("dns_config_store_json"),
+                    release: core.sym("dns_config_free_json")
+                )
             )
-        )
+        }
     }
 
     /// Runs one validation op. `meta` is the `{"op": ...}` control object,
     /// `doc1` and `doc2` the documents the op reads, `nil` when unused. An
     /// empty `Data` is sent as a present, empty part, which the ABI rejects as
     /// `invalid_json`.
-    public static func validate(
+    static func validate(
         meta: Data,
         doc1: Data? = nil,
         doc2: Data? = nil,
@@ -124,39 +101,14 @@ public struct ConfigBindings {
         if let configAnswer = dylib.configAnswer {
             return configAnswer(meta, doc1, doc2)
         }
-        switch load(from: dylib) {
-        case .success(let bindings):
-            return bindings.validate(meta: meta, doc1: doc1, doc2: doc2)
-        case .failure(let error):
-            return .failure(error)
-        }
-    }
-
-    func validate(meta: Data, doc1: Data?, doc2: Data?) -> Result<ConfigEnvelope, ConfigBindingsError> {
-        let answer: Data? = Self.withPart(meta) { metaPtr, metaLen in
-            Self.withPart(doc1) { doc1Ptr, doc1Len in
-                Self.withPart(doc2) { doc2Ptr, doc2Len in
-                    guard
-                        let ptr = fnConfigValidateJson(metaPtr, metaLen, doc1Ptr, doc1Len, doc2Ptr, doc2Len)
-                    else {
-                        return nil
-                    }
-                    defer { fnConfigFreeJson(ptr) }
-                    return Data(bytes: ptr, count: strlen(ptr))
-                }
-            }
-        }
-        guard let answer else {
-            return .failure(.noAnswer)
-        }
-        return Self.decodeEnvelope(answer)
+        return load(from: dylib).flatMap { $0.validateExport.run(meta: meta, doc1: doc1, doc2: doc2) }
     }
 
     /// Runs one store op. Same parts and envelopes as `validate`. A lock,
     /// I/O or size failure is an outcome inside `.ok(data:)`, never an error
     /// here. A test core answers through its `storeAnswer`, and one built
     /// without it answers `.dylibUnavailable`.
-    public static func store(
+    static func store(
         meta: Data,
         doc1: Data? = nil,
         doc2: Data? = nil,
@@ -165,47 +117,7 @@ public struct ConfigBindings {
         if let storeAnswer = dylib.storeAnswer {
             return storeAnswer(meta, doc1, doc2)
         }
-        switch load(from: dylib) {
-        case .success(let bindings):
-            return bindings.store(meta: meta, doc1: doc1, doc2: doc2)
-        case .failure(let error):
-            return .failure(error)
-        }
-    }
-
-    func store(meta: Data, doc1: Data?, doc2: Data?) -> Result<ConfigEnvelope, ConfigBindingsError> {
-        let answer: Data? = Self.withPart(meta) { metaPtr, metaLen in
-            Self.withPart(doc1) { doc1Ptr, doc1Len in
-                Self.withPart(doc2) { doc2Ptr, doc2Len in
-                    guard
-                        let ptr = fnConfigStoreJson(metaPtr, metaLen, doc1Ptr, doc1Len, doc2Ptr, doc2Len)
-                    else {
-                        return nil
-                    }
-                    defer { fnConfigFreeJson(ptr) }
-                    return Data(bytes: ptr, count: strlen(ptr))
-                }
-            }
-        }
-        guard let answer else {
-            return .failure(.noAnswer)
-        }
-        return Self.decodeEnvelope(answer)
-    }
-
-    /// Passes `data` as `(pointer, length)`: `nil` as `(NULL, 0)`, an empty
-    /// `Data` as a non-NULL pointer with length 0.
-    private static func withPart<R>(_ data: Data?, _ body: (UnsafePointer<UInt8>?, Int) -> R) -> R {
-        guard let data else {
-            return body(nil, 0)
-        }
-        if data.isEmpty {
-            var placeholder: UInt8 = 0
-            return withUnsafePointer(to: &placeholder) { body($0, 0) }
-        }
-        return data.withUnsafeBytes { raw in
-            body(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
-        }
+        return load(from: dylib).flatMap { $0.storeExport.run(meta: meta, doc1: doc1, doc2: doc2) }
     }
 
     /// Decodes an envelope, rejecting any shape outside the contract instead
@@ -238,5 +150,18 @@ public struct ConfigBindings {
             return .failure(.malformedEnvelope("unknown error part \(rawPart)"))
         }
         return .success(.protocolError(ConfigProtocolError(code: code, part: part, message: message)))
+    }
+}
+
+extension CoreJSONExport where Call == ConfigBindings.DnsConfigJsonFn {
+    fileprivate func run(meta: Data, doc1: Data?, doc2: Data?) -> Result<ConfigEnvelope, ConfigBindingsError> {
+        withCoreJSONPart(meta) { metaPtr, metaLen in
+            withCoreJSONPart(doc1) { doc1Ptr, doc1Len in
+                withCoreJSONPart(doc2) { doc2Ptr, doc2Len in
+                    callAndRelease { $0(metaPtr, metaLen, doc1Ptr, doc1Len, doc2Ptr, doc2Len) }
+                }
+            }
+        }
+        .flatMap(ConfigBindings.decodeEnvelope)
     }
 }

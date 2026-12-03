@@ -1,15 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import Darwin
 import Foundation
 import Shared
-
-/// A decoded answer of `dns_agent_command_json`.
-enum AgentEnvelope {
-    case ok(data: Any)
-    case protocolError(code: String, message: String)
-}
 
 private enum AgentHostRegistry {
     private static let lock = NSLock()
@@ -77,7 +70,8 @@ private let agentHttpTransportCallback: AgentBindings.PlatformHttpTransportCallb
 /// Function pointers into `libmacdns_resolver.dylib` for the `macdns-agent` ABI.
 ///
 /// Loads strictly through `CoreDylib` (never opens a second dylib handle).
-/// Every returned C string is freed through `dns_agent_free_json` in a `defer`.
+/// `dns_agent_command_json` is reached only through `CoreJSONExport`, which
+/// releases every answer through `dns_agent_free_json`.
 struct AgentBindings {
     typealias PlatformHttpReplySinkFn =
         @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int) -> Void
@@ -101,7 +95,6 @@ struct AgentBindings {
             AgentHostReplySinkFn
         ) -> Void
 
-    typealias DnsAgentFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
     typealias DnsAgentSetHttpTransportFn = @convention(c) (PlatformHttpTransportCallbackFn?) -> Int32
     typealias DnsAgentSetHostCallbackFn = @convention(c) (AgentHostCallbackFn?) -> Int32
     typealias DnsAgentCreateFn = @convention(c) (UnsafePointer<UInt8>?, Int) -> UInt64
@@ -115,12 +108,11 @@ struct AgentBindings {
             Int
         ) -> UnsafeMutablePointer<CChar>?
 
-    let fnAgentFreeJson: DnsAgentFreeJsonFn
     let fnAgentSetHttpTransport: DnsAgentSetHttpTransportFn
     let fnAgentSetHostCallback: DnsAgentSetHostCallbackFn
     let fnAgentCreate: DnsAgentCreateFn
     let fnAgentDestroy: DnsAgentDestroyFn
-    let fnAgentCommandJson: DnsAgentCommandJsonFn
+    let commandExport: CoreJSONExport<DnsAgentCommandJsonFn>
 
     private static let httpTransportLock = NSLock()
     private static var httpTransportRegistered = false
@@ -128,58 +120,18 @@ struct AgentBindings {
     private static var hostCallbackRegistered = false
 
     static func load(from dylib: CoreDylib) -> Result<AgentBindings, ConfigBindingsError> {
-        let handle: UnsafeMutableRawPointer
-        switch dylib.ensureLoaded() {
-        case .success(let loaded):
-            handle = loaded
-        case .failure(let error):
-            return .failure(.dylibUnavailable(error))
-        }
-        func sym<T>(_ name: String) -> T? {
-            guard let pointer = dlsym(handle, name) else { return nil }
-            return unsafeBitCast(pointer, to: T.self)
-        }
-        let fnAgentFreeJson: DnsAgentFreeJsonFn?
-        fnAgentFreeJson = sym("dns_agent_free_json")
-        let fnAgentSetHttpTransport: DnsAgentSetHttpTransportFn?
-        fnAgentSetHttpTransport = sym("dns_agent_set_http_transport_callback")
-        let fnAgentSetHostCallback: DnsAgentSetHostCallbackFn?
-        fnAgentSetHostCallback = sym("dns_agent_set_host_callback")
-        let fnAgentCreate: DnsAgentCreateFn?
-        fnAgentCreate = sym("dns_agent_create")
-        let fnAgentDestroy: DnsAgentDestroyFn?
-        fnAgentDestroy = sym("dns_agent_destroy")
-        let fnAgentCommandJson: DnsAgentCommandJsonFn?
-        fnAgentCommandJson = sym("dns_agent_command_json")
-
-        guard let freeFn = fnAgentFreeJson else {
-            return .failure(.symbolMissing("dns_agent_free_json"))
-        }
-        guard let setTransportFn = fnAgentSetHttpTransport else {
-            return .failure(.symbolMissing("dns_agent_set_http_transport_callback"))
-        }
-        guard let setHostFn = fnAgentSetHostCallback else {
-            return .failure(.symbolMissing("dns_agent_set_host_callback"))
-        }
-        guard let createFn = fnAgentCreate else {
-            return .failure(.symbolMissing("dns_agent_create"))
-        }
-        guard let destroyFn = fnAgentDestroy else {
-            return .failure(.symbolMissing("dns_agent_destroy"))
-        }
-        guard let commandFn = fnAgentCommandJson else {
-            return .failure(.symbolMissing("dns_agent_command_json"))
-        }
-        return .success(
+        CoreSymbols.bind(from: dylib) { core throws(ConfigBindingsError) in
             AgentBindings(
-                fnAgentFreeJson: freeFn,
-                fnAgentSetHttpTransport: setTransportFn,
-                fnAgentSetHostCallback: setHostFn,
-                fnAgentCreate: createFn,
-                fnAgentDestroy: destroyFn,
-                fnAgentCommandJson: commandFn
+                fnAgentSetHttpTransport: try core.sym("dns_agent_set_http_transport_callback"),
+                fnAgentSetHostCallback: try core.sym("dns_agent_set_host_callback"),
+                fnAgentCreate: try core.sym("dns_agent_create"),
+                fnAgentDestroy: try core.sym("dns_agent_destroy"),
+                commandExport: try CoreJSONExport(
+                    call: core.sym("dns_agent_command_json"),
+                    release: core.sym("dns_agent_free_json")
+                )
             )
-        )
+        }
     }
 
     @discardableResult
@@ -229,7 +181,7 @@ struct AgentBindings {
         }
         _ = ensureHttpTransportRegistered(dylib: dylib)
         _ = ensureHostCallbackRegistered(dylib: dylib)
-        return Self.withPart(config) { configPtr, configLen in
+        return withCoreJSONPart(config) { configPtr, configLen in
             bindings.fnAgentCreate(configPtr, configLen)
         }
     }
@@ -245,32 +197,30 @@ struct AgentBindings {
         return bindings.fnAgentDestroy(handle) == 1
     }
 
+    /// The raw answer of one engine command. `doc` is `nil` when the command
+    /// reads no document.
+    private static func answer(
+        handle: UInt64,
+        cmd: Data,
+        doc: Data?,
+        dylib: CoreDylib
+    ) -> Result<Data, ConfigBindingsError> {
+        load(from: dylib).flatMap { bindings in
+            withCoreJSONPart(cmd) { cmdPtr, cmdLen in
+                withCoreJSONPart(doc) { docPtr, docLen in
+                    bindings.commandExport.callAndRelease { $0(handle, cmdPtr, cmdLen, docPtr, docLen) }
+                }
+            }
+        }
+    }
+
     static func command(
         handle: UInt64,
         cmd: Data,
         doc: Data? = nil,
         dylib: CoreDylib = .shared
-    ) -> Result<AgentEnvelope, ConfigBindingsError> {
-        let loadResult = load(from: dylib)
-        guard case .success(let bindings) = loadResult else {
-            if case .failure(let error) = loadResult {
-                return .failure(error)
-            }
-            return .failure(.noAnswer)
-        }
-        let answer: Data? = Self.withPart(cmd) { cmdPtr, cmdLen in
-            Self.withOptionalPart(doc) { docPtr, docLen in
-                guard let ptr = bindings.fnAgentCommandJson(handle, cmdPtr, cmdLen, docPtr, docLen) else {
-                    return nil
-                }
-                defer { bindings.fnAgentFreeJson(ptr) }
-                return Data(bytes: ptr, count: strlen(ptr))
-            }
-        }
-        guard let answer else {
-            return .failure(.noAnswer)
-        }
-        return Self.decodeEnvelope(answer)
+    ) -> Result<CoreEvalEnvelope, ConfigBindingsError> {
+        answer(handle: handle, cmd: cmd, doc: doc, dylib: dylib).flatMap(CoreEvalEnvelope.decode)
     }
 
     // MARK: - Typed Convenience Helpers
@@ -305,35 +255,19 @@ struct AgentBindings {
         guard handle != 0,
             JSONSerialization.isValidJSONObject(cmd),
             let cmdData = try? JSONSerialization.data(withJSONObject: cmd),
-            case .success(let bindings) = load(from: dylib)
+            case .success(let raw) = answer(handle: handle, cmd: cmdData, doc: doc, dylib: dylib)
         else {
             return nil
         }
-        let prefix = Array(#"{"ok":true,"data":{"#.utf8)
-        let dataStartOffset = prefix.count - 1
-        return Self.withPart(cmdData) { cmdPtr, cmdLen in
-            Self.withOptionalPart(doc) { docPtr, docLen in
-                guard let ptr = bindings.fnAgentCommandJson(handle, cmdPtr, cmdLen, docPtr, docLen) else {
-                    return nil
-                }
-                defer { bindings.fnAgentFreeJson(ptr) }
-                let totalLen = strlen(ptr)
-                guard totalLen >= prefix.count + 2 else { return nil }
-                let rawBytes = UnsafeRawBufferPointer(start: ptr, count: totalLen)
-                for i in 0..<prefix.count where rawBytes[i] != prefix[i] {
-                    return nil
-                }
-                guard rawBytes[totalLen - 2] == UInt8(ascii: "}"),
-                    rawBytes[totalLen - 1] == UInt8(ascii: "}")
-                else {
-                    return nil
-                }
-                return Data(
-                    bytes: ptr.advanced(by: dataStartOffset),
-                    count: totalLen - dataStartOffset - 1
-                )
-            }
+        let prefix = Data(#"{"ok":true,"data":{"#.utf8)
+        guard raw.count >= prefix.count + 2,
+            raw.starts(with: prefix),
+            raw[raw.endIndex - 2] == UInt8(ascii: "}"),
+            raw[raw.endIndex - 1] == UInt8(ascii: "}")
+        else {
+            return nil
         }
+        return Data(raw[(raw.startIndex + prefix.count - 1)..<(raw.endIndex - 1)])
     }
 
     static func decodeUpdateInfo(from data: Any) -> UpdateInfo? {
@@ -351,52 +285,6 @@ struct AgentBindings {
             latestVersion: latestVersion,
             isUpdateAvailable: isUpdateAvailable
         )
-    }
-
-    private static func withPart<R>(_ data: Data, _ body: (UnsafePointer<UInt8>?, Int) -> R) -> R {
-        if data.isEmpty {
-            var placeholder: UInt8 = 0
-            return withUnsafePointer(to: &placeholder) { body($0, 0) }
-        }
-        return data.withUnsafeBytes { raw in
-            body(raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
-        }
-    }
-
-    private static func withOptionalPart<R>(
-        _ data: Data?,
-        _ body: (UnsafePointer<UInt8>?, Int) -> R
-    ) -> R {
-        guard let data else {
-            return body(nil, 0)
-        }
-        return withPart(data, body)
-    }
-
-    static func decodeEnvelope(_ answer: Data) -> Result<AgentEnvelope, ConfigBindingsError> {
-        guard let object = try? JSONSerialization.jsonObject(with: answer) as? [String: Any] else {
-            return .failure(.malformedEnvelope("not a JSON object"))
-        }
-        guard object.count == 2, let ok = object["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID() else {
-            return .failure(.malformedEnvelope("expected exactly ok and data or error"))
-        }
-        if ok.boolValue {
-            guard let data = object["data"] else {
-                return .failure(.malformedEnvelope("ok envelope has no data"))
-            }
-            return .success(.ok(data: data))
-        }
-        guard
-            let error = object["error"] as? [String: Any],
-            let rawCode = error["code"] as? String,
-            let message = error["message"] as? String
-        else {
-            return .failure(.malformedEnvelope("error envelope lacks code or message"))
-        }
-        guard ConfigProtocolErrorCode(rawValue: rawCode) != nil else {
-            return .failure(.malformedEnvelope("unknown error code \(rawCode)"))
-        }
-        return .success(.protocolError(code: rawCode, message: message))
     }
 }
 

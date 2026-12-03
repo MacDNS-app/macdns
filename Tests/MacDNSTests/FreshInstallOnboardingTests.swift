@@ -32,14 +32,17 @@ final class FreshInstallOnboardingTests: XCTestCase {
         let stateFile = supportDirectory.appendingPathComponent("state.json")
         let licenseFile = supportDirectory.appendingPathComponent("license.json")
 
-        for error in [XPCError.agentNotResponding, .connectionInterrupted] {
+        for (error, reason) in [
+            (XPCError.agentNotResponding, PersistedStateUnavailableReason.agentNotResponding),
+            (.connectionInterrupted, .connectionInterrupted),
+        ] {
             XCTAssertEqual(
                 PersistedStateLoadPolicy.decision(
                     for: error,
                     canUseStateFileFallback:
                         AgentStateFileFallbackPolicy.canUseFallback(for: .notRegistered)
                 ),
-                .useStateFileFallback
+                .useStateFileFallback(unavailableReason: reason)
             )
         }
 
@@ -53,13 +56,14 @@ final class FreshInstallOnboardingTests: XCTestCase {
         case .valid, .invalidConfiguration:
             XCTFail("a pristine Mac has no configuration to read: \(read.outcome)")
         }
-        XCTAssertTrue(
-            AgentSetupRequirementPolicy.requiresAgentSetup(
+        XCTAssertEqual(
+            StateFileFallbackPolicy.outcome(
                 stateFile: read.outcome,
                 supportDirectoryExists: FileManager.default.fileExists(
                     atPath: supportDirectory.path
                 )
-            )
+            ),
+            .agentSetupRequired
         )
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: supportDirectory.path),
@@ -71,7 +75,7 @@ final class FreshInstallOnboardingTests: XCTestCase {
         XCTAssertTrue(availability.allowsUserEnable)
 
         let license = LicenseInfoFileFallback(path: licenseFile).load()
-        XCTAssertFalse(LicenseEnableGatePolicy.blocksEnable(license.info, agentInstalled: false))
+        XCTAssertFalse(LicenseDecisions.blocksEnable(license.info, agentInstalled: false))
     }
 
     /// The support directory exists (for example after a license file was
@@ -87,8 +91,9 @@ final class FreshInstallOnboardingTests: XCTestCase {
         guard case .missing = read.outcome else {
             return XCTFail("a missing state.json must read as missing, not \(read.outcome)")
         }
-        XCTAssertTrue(
-            AgentSetupRequirementPolicy.requiresAgentSetup(stateFile: read.outcome, supportDirectoryExists: true)
+        XCTAssertEqual(
+            StateFileFallbackPolicy.outcome(stateFile: read.outcome, supportDirectoryExists: true),
+            .agentSetupRequired
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: stateFile.path), "the App's read must not create state.json")
     }
@@ -120,8 +125,9 @@ final class FreshInstallOnboardingTests: XCTestCase {
         }
         XCTAssertEqual(document.config["isEnabled"] as? Bool, false)
         XCTAssertNil(document.config["blocklist"])
-        XCTAssertFalse(
-            AgentSetupRequirementPolicy.requiresAgentSetup(stateFile: read.outcome, supportDirectoryExists: true)
+        XCTAssertEqual(
+            StateFileFallbackPolicy.outcome(stateFile: read.outcome, supportDirectoryExists: true),
+            .applyFile
         )
         let defaults = BlocklistSettings(dbBasePath: env.blocklistsDir.path)
         guard case .valid(let settings) = document.blocklistSettings else {
@@ -151,6 +157,6 @@ final class FreshInstallOnboardingTests: XCTestCase {
 
         XCTAssertEqual(license.info?.status, .trialExpired)
         XCTAssertEqual(license.info?.isServiceAllowed, false)
-        XCTAssertFalse(LicenseEnableGatePolicy.blocksEnable(license.info, agentInstalled: false))
+        XCTAssertFalse(LicenseDecisions.blocksEnable(license.info, agentInstalled: false))
     }
 }

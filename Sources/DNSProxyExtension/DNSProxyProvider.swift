@@ -229,7 +229,7 @@ private final class ConfigurationWorker {
         configQueue.async(execute: work)
     }
 
-    func handleDarwinWakeup(reason: String) {
+    func handleDarwinWakeup() {
         guard isRunning, !immediateProbePending else { return }
         immediateProbePending = true
         runPendingImmediateProbeWhenAllowed()
@@ -631,7 +631,7 @@ class DNSProxyProvider: NEDNSProxyProvider {
             self?.configWorker?.enqueueDarwinWakeup(work)
         },
         handler: { [weak self] in
-            self?.configWorker?.handleDarwinWakeup(reason: "darwin-wakeup")
+            self?.configWorker?.handleDarwinWakeup()
         }
     )
 
@@ -698,7 +698,7 @@ class DNSProxyProvider: NEDNSProxyProvider {
         controlListener = ProxyControlListener(logger: logger)
         controlListener?.onSessionIssued = { [weak self] _ in
             self?.configWorker?.enqueueDarwinWakeup {
-                self?.configWorker?.handleDarwinWakeup(reason: "session-issued")
+                self?.configWorker?.handleDarwinWakeup()
             }
         }
         controlListener?.onSessionLost = { [weak self] in
@@ -815,7 +815,7 @@ class DNSProxyProvider: NEDNSProxyProvider {
             closeActiveTCPProxies()
         }
         configWorker?.enqueueDarwinWakeup { [weak self] in
-            self?.configWorker?.handleDarwinWakeup(reason: "session-lost")
+            self?.configWorker?.handleDarwinWakeup()
         }
     }
 

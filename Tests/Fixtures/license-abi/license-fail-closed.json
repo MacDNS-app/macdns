@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: LicenseFailClosedPolicy, LicenseValidationSchedule, LicenseBlockReason, KeygenAPIError, LicenseRetryPolicy, and LicenseRequestBudget.",
+    "Rust code per op: the fixture table in Tests/Fixtures/license-abi/README.md.",
     "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
   ],
   "baseline_source": "swift",

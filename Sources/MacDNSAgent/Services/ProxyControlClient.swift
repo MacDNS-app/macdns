@@ -21,36 +21,60 @@ final class ProxyControlStateReportBox: @unchecked Sendable {
     }
 }
 
-final class ProxyControlClient {
+/// What follows the drop of a proxy-control link.
+enum ProxyControlDropDecision: Equatable {
+    /// The link already belongs to a newer generation.
+    case ignore
+    /// Tear the link down and do not reconnect.
+    case stop
+    /// Tear the link down and reconnect after `delay`, claiming `generation`.
+    case retry(generation: UInt64, delay: TimeInterval)
+}
+
+/// The engine's decisions about the proxy-control link
+/// (`macdns-agent/src/proxy_control.rs`): which generation owns it, when a
+/// dropped link is retried and when a persistent outage is reported.
+protocol ProxyControlLinkAuthority: AnyObject {
+    /// The generation a new connection owns, or the next one for the scheduled
+    /// retry that carries `retryGeneration`. `nil` when that retry was retired.
+    func proxyControlBegin(retryGeneration: UInt64?) -> UInt64?
+    func proxyControlIsCurrent(_ generation: UInt64) -> Bool
+    /// The resolver accepted the session of the current link. The engine wakes
+    /// the provider.
+    func proxyControlSessionInstalled()
+    func proxyControlDropped(generation: UInt64, hadConnection: Bool) -> ProxyControlDropDecision
+}
+
+/// Holds the `NSXPCConnection` to the DNS Proxy and installs the control
+/// session it bootstraps into the resolver. Every callback carries the
+/// generation its connection was created in and acts only while the engine
+/// says it is current.
+final class ProxyControlClient: AgentProxyControlHandling {
     static let shared = ProxyControlClient()
+
+    /// Set by the Agent before services start. Without it no link opens, and a
+    /// drop still tears the link down.
+    weak var authority: ProxyControlLinkAuthority?
 
     private let lock = NSLock()
     private var connection: NSXPCConnection?
-    /// While `connection` is non-nil it owns `generations.current`. Both only
-    /// ever change together under `lock`.
-    private var generations = ProxyControlConnectionGenerationPolicy()
-    private var backoffSeconds: Double = 1
-    private var consecutiveFailures = 0
-    private var firstFailureAt: Date?
-    private var outageSignaled = false
+    /// The generation `connection` was created in. Both change together under
+    /// `lock`.
+    private var connectionGeneration: UInt64?
 
     func connect() {
         connect(claiming: nil)
     }
 
-    /// Opens a link. A scheduled retry passes the generation it was minted with
-    /// and connects only while that generation is still current.
+    /// Opens a link. A scheduled retry passes the generation it was handed and
+    /// connects only while that generation still owns the link.
     private func connect(claiming retryGeneration: UInt64?) {
         lock.lock()
-        guard connection == nil else {
+        guard connection == nil, let generation = authority?.proxyControlBegin(retryGeneration: retryGeneration)
+        else {
             lock.unlock()
             return
         }
-        if let retryGeneration, !generations.isCurrent(retryGeneration) {
-            lock.unlock()
-            return
-        }
-        let generation = generations.begin()
         let conn = NSXPCConnection(machServiceName: proxyControlMachServiceName)
         conn.remoteObjectInterface = NSXPCInterface(with: MacDNSProxyControlProtocol.self)
         conn.setCodeSigningRequirement(proxyControlProviderRequirement)
@@ -62,6 +86,7 @@ final class ProxyControlClient {
         }
         conn.resume()
         connection = conn
+        connectionGeneration = generation
         lock.unlock()
 
         beginSession(generation: generation)
@@ -73,9 +98,7 @@ final class ProxyControlClient {
     /// session the resolver no longer has (permanent bypass). Connects if the
     /// link is down, otherwise re-fetches a fresh session over the live link.
     func ensureSessionInstalled() {
-        let liveGeneration = lock.withLock { () -> UInt64? in
-            connection != nil ? generations.current : nil
-        }
+        let liveGeneration = lock.withLock { connection != nil ? connectionGeneration : nil }
         if let liveGeneration {
             beginSession(generation: liveGeneration)
         } else {
@@ -83,26 +106,22 @@ final class ProxyControlClient {
         }
     }
 
+    /// Tears the link down. The engine retires its generation first, so the
+    /// dying connection's handlers and any scheduled retry do nothing.
     func disconnect() {
-        lock.lock()
-        let conn = connection
-        connection = nil
-        // Retire every outstanding generation before invalidating. A retry
-        // already scheduled must not reconnect after the service stopped, and
-        // the dying connection's handlers must not act on a later link.
-        generations.retireAll()
-        backoffSeconds = 1
-        consecutiveFailures = 0
-        firstFailureAt = nil
-        outageSignaled = false
-        lock.unlock()
+        let conn = lock.withLock { () -> NSXPCConnection? in
+            let conn = connection
+            connection = nil
+            connectionGeneration = nil
+            return conn
+        }
         conn?.invalidate()
         _ = ResolverModule.shared.clearProxyControl()
     }
 
     private func beginSession(generation: UInt64) {
         let proxy = lock.withLock { () -> MacDNSProxyControlProtocol? in
-            guard generations.isCurrent(generation) else { return nil }
+            guard isCurrentLocked(generation) else { return nil }
             return connection?.remoteObjectProxyWithErrorHandler { [weak self] error in
                 AgentLogger.shared.warning(
                     "beginControlSession failed: \(error.localizedDescription)")
@@ -128,7 +147,7 @@ final class ProxyControlClient {
         // Installed under the lock so a bootstrap that lost the link mid-flight
         // cannot overwrite the session of a newer connection.
         let installed = lock.withLock { () -> Bool? in
-            guard generations.isCurrent(generation) else { return nil }
+            guard isCurrentLocked(generation) else { return nil }
             return ResolverModule.shared.configureProxyControl(
                 sessionID: boot.sessionID, key: boot.hmacKey)
         }
@@ -136,25 +155,17 @@ final class ProxyControlClient {
         boot.hmacKey.resetBytes(in: 0..<boot.hmacKey.count)
         guard let installed else { return }
         if installed {
-            lock.withLock {
-                backoffSeconds = 1
-                consecutiveFailures = 0
-                firstFailureAt = nil
-                outageSignaled = false
-            }
-            AgentLogger.shared.info("Proxy control session installed")
-            // Wake the provider now that the resolver has the key, so it
-            // re-challenges immediately instead of waiting for the 5 s health
-            // timer. The provider's own onSessionIssued fires before this
-            // install completes and therefore challenges a keyless resolver.
-            CFNotificationCenterPostNotification(
-                CFNotificationCenterGetDarwinNotifyCenter(),
-                CFNotificationName(DarwinNotifications.bypassDisable),
-                nil, nil, true)
+            authority?.proxyControlSessionInstalled()
         } else {
             AgentLogger.shared.error("Failed to install control session into resolver")
             handleDrop(generation: generation)
         }
+    }
+
+    /// The current connection still belongs to `generation` and the engine
+    /// says it owns the link. Called with `lock` held.
+    private func isCurrentLocked(_ generation: UInt64) -> Bool {
+        connectionGeneration == generation && authority?.proxyControlIsCurrent(generation) == true
     }
 
     func currentProviderStateReport(timeout: TimeInterval) -> ProxyControlStateReport? {
@@ -179,78 +190,32 @@ final class ProxyControlClient {
     }
 
     /// Drops the link owned by `generation`. A callback from a link that was
-    /// already replaced or disconnected carries a retired generation and is
-    /// ignored, so it cannot clear the session of the connection that took its
-    /// place. The current link is still torn down immediately.
+    /// already replaced or disconnected is ignored, so it cannot clear the
+    /// session of the connection that took its place. The current link is
+    /// torn down and its resolver session cleared at once, whatever the engine
+    /// decides about a retry.
     private func handleDrop(generation: UInt64) {
         lock.lock()
-        guard generations.isCurrent(generation) else {
-            lock.unlock()
-            return
-        }
         let conn = connection
-        connection = nil
-        _ = ResolverModule.shared.clearProxyControl()
-        let resolverRunning = ResolverModule.shared.isRunning()
-        var shouldSignalOutage = false
-        if resolverRunning, conn != nil {
-            consecutiveFailures += 1
-            if firstFailureAt == nil { firstFailureAt = Date() }
-            let persistent = ProxyControlOutagePolicy(
-                resolverRunning: true,
-                consecutiveFailures: consecutiveFailures,
-                firstFailureAt: firstFailureAt,
-                now: Date()
-            ).isPersistentOutage
-            if persistent && !outageSignaled {
-                outageSignaled = true
-                shouldSignalOutage = true
-            }
-        }
-        guard resolverRunning else {
-            generations.retireAll()
+        // Without the engine nothing can say the link is stale, so the drop
+        // fails closed: tear down and stay down.
+        let decision =
+            authority?.proxyControlDropped(generation: generation, hadConnection: conn != nil) ?? .stop
+        if decision == .ignore {
             lock.unlock()
-            // Invalidate outside the lock. Invalidation handlers can re-enter
-            // handleDrop, which would deadlock a non-recursive lock.
-            conn?.invalidate()
-            postOutageHintIfNeeded(shouldSignalOutage)
             return
         }
-        // The pending retry owns the link until it fires, so this drop cannot be
-        // scheduled twice and a later disconnect can retire it.
-        let retryGeneration = generations.begin()
-        let delay = min(backoffSeconds, 30)
-        backoffSeconds = min(backoffSeconds * 2, 30)
+        connection = nil
+        connectionGeneration = nil
+        _ = ResolverModule.shared.clearProxyControl()
         lock.unlock()
+        // Invalidate outside the lock. Invalidation handlers re-enter
+        // handleDrop, which would deadlock a non-recursive lock.
         conn?.invalidate()
-        postOutageHintIfNeeded(shouldSignalOutage)
-        // Jitter avoids a reconnect stampede after a provider replacement.
-        let jitter = Double.random(in: 0...0.5)
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay + jitter) { [weak self] in
-            self?.connect(claiming: retryGeneration)
-        }
-    }
-
-    private func postOutageHintIfNeeded(_ shouldSignal: Bool) {
-        guard shouldSignal else { return }
-        AgentLogger.shared.error(
-            "Proxy control endpoint unreachable persistently; requesting App-side recovery")
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(DarwinNotifications.proxyControlOutageChanged),
-            nil, nil, true)
-    }
-
-    /// True while control-session bootstraps have been failing long enough to
-    /// indicate a lost Mach endpoint rather than a provider restart.
-    var persistentOutageActive: Bool {
-        lock.withLock {
-            ProxyControlOutagePolicy(
-                resolverRunning: ResolverModule.shared.isRunning(),
-                consecutiveFailures: consecutiveFailures,
-                firstFailureAt: firstFailureAt,
-                now: Date()
-            ).isPersistentOutage
+        if case .retry(let retryGeneration, let delay) = decision {
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.connect(claiming: retryGeneration)
+            }
         }
     }
 }

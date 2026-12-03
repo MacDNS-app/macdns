@@ -71,15 +71,6 @@ impl CaptiveRecheckTrigger {
             Self::NetworkConfiguration => "network-configuration",
         }
     }
-
-    pub const fn from_code(code: i32) -> Option<Self> {
-        match code {
-            0 => Some(Self::ServiceStart),
-            1 => Some(Self::Wake),
-            2 => Some(Self::NetworkConfiguration),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -814,22 +805,7 @@ mod tests {
     }
 
     #[test]
-    fn trigger_codes_and_strings() {
-        assert_eq!(
-            CaptiveRecheckTrigger::from_code(0),
-            Some(CaptiveRecheckTrigger::ServiceStart)
-        );
-        assert_eq!(
-            CaptiveRecheckTrigger::from_code(1),
-            Some(CaptiveRecheckTrigger::Wake)
-        );
-        assert_eq!(
-            CaptiveRecheckTrigger::from_code(2),
-            Some(CaptiveRecheckTrigger::NetworkConfiguration)
-        );
-        assert_eq!(CaptiveRecheckTrigger::from_code(-1), None);
-        assert_eq!(CaptiveRecheckTrigger::from_code(3), None);
-
+    fn trigger_strings() {
         assert_eq!(
             CaptiveRecheckTrigger::ServiceStart.as_str(),
             "service-start"

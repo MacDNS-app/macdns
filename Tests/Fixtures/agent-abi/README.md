@@ -1,6 +1,6 @@
 # Agent ABI fixtures
 
-These golden fixtures pin the pure policies of `macdns-agent` (lifecycle, update checker, config save matrix, blocklist transaction, and runtime-state snapshot) and the contract of the host callback. `macdns-agent` evaluates the policy ops through `abi::eval_json` in `abi.rs`, and the fixture runner in `rust-resolver/crates/macdns-agent/tests/agent_fixtures.rs` replays every vector. The table below names the Rust code each fixture covers.
+These golden fixtures pin the pure policies of `macdns-agent` (lifecycle, update checker, config save matrix, blocklist transaction, and runtime-state snapshot), the contract of `dns_agent_eval_json`, and the contract of the host callback. The policy ops are fixture-only: the engine runs the same rules in-process, and the dispatcher that answers them (`abi::eval_json`, `src/abi/test_ops.rs`) is compiled only into the crate's tests, where `src/abi/fixture_tests.rs` replays every vector. The table below names the Rust code each fixture covers.
 
 | File | Ops | Rust owner (`rust-resolver/crates/macdns-agent/src`) |
 | --- | --- | --- |
@@ -10,9 +10,11 @@ These golden fixtures pin the pure policies of `macdns-agent` (lifecycle, update
 | `agent-blocklist-transaction.json` | `blocklist_admitted_session`, `blocklist_changed_categories`, `blocklist_same_configuration_ignoring_last_updated` | `blocklist_ops.rs` (`BlocklistOrchestrator`, `BlocklistSettings`) |
 | `agent-runtime-state-snapshot.json` | `runtime_state_snapshot_wire_roundtrip`, `captive_status_wire_string` | `traits.rs` (`AgentRuntimeStateSnapshot`), `policies.rs` (`captive_status_wire_string`) |
 
+`agent-eval.json` is the contract of the App-facing export `dns_agent_eval_json` (see `agent-eval.json` below). Its ops are separate from the policy ops above, which have no App caller and are not served by the export.
+
 `agent-host-callback.json` is a different kind of fixture. It has no ops and no envelope (see Host callback below).
 
-`macdns-agent` verifies 100% of every vector across the five policy fixture files in `cargo test -p macdns-agent` (`tests/agent_fixtures.rs`).
+`macdns-agent` verifies 100% of every vector across the five policy fixture files in `cargo test -p macdns-agent` (`src/abi/fixture_tests.rs`).
 
 ## Envelope
 
@@ -193,10 +195,10 @@ Reads `(lifecycle_state, current_session_generation)` twice. Returns `gen1` when
 | | |
 | --- | --- |
 | `meta` | `old_enabled: bool`, `new_enabled: bool`, `old_levels: object`, `new_levels: object` |
-| `data` | `changed_categories: [string]`, `needs_refresh_when_running: bool` |
-| Rust | `blocklist_ops::changed_categories`, `needs_refresh_when_running` and `BlocklistSettings::level` (called from `BlocklistOrchestrator::stage_settings_update`) |
+| `data` | `changed_categories: [string]` |
+| Rust | `blocklist_ops::changed_categories` and `BlocklistSettings::level` (called from `BlocklistOrchestrator::stage_settings_update`) |
 
-`old_levels` and `new_levels` map category identifiers (`ads_tracking`, `malware_security`, `adult`, `gambling`, `social`, `misc`) to level strings. `changed_categories` lists every category in `BlocklistCategory::ALL` order whose resolved `CategoryLevel` changed. `needs_refresh_when_running` is `true` iff `new_enabled && (!old_enabled || !changed_categories.isEmpty)`.
+`old_levels` and `new_levels` map category identifiers (`ads_tracking`, `malware_security`, `adult`, `gambling`, `social`, `misc`) to level strings. `changed_categories` lists every category in `BlocklistCategory::ALL` order whose resolved `CategoryLevel` changed.
 
 #### `blocklist_same_configuration_ignoring_last_updated`
 
@@ -214,11 +216,11 @@ Ignores `last_updated` and compares `BlocklistSettings` equality (`enabled`, `db
 
 | | |
 | --- | --- |
-| `meta` | `services_running: bool`, `captive_portal_detected: bool`, `forwarding: bool`, `lifecycle_generation: u64`, `transition_in_progress: bool`, `proxy_interception_state: string \| null`, `proxy_interception_reason: string \| null`, `proxy_provider_version: string \| null`, `proxy_control_unreachable: bool \| null`, `resolver_stats: object \| null` |
+| `meta` | `services_running: bool`, `captive_portal_detected: bool`, `forwarding: bool`, `lifecycle_generation: u64`, `transition_in_progress: bool`, `proxy_interception_state: string \| null`, `proxy_interception_reason: string \| null`, `proxy_provider_version: string \| null`, `proxy_control_unreachable: bool \| null` |
 | `data` | `wire_json: string` |
-| Rust | `AgentRuntimeStateSnapshot::to_wire_json` and `from_wire_json` (`traits.rs`, built by `AgentEngine::get_runtime_state`). The App decodes the same wire JSON into `AgentRuntimeStateSnapshot` and `ResolverStatsSnapshot` (`Sources/Shared/AgentRuntimeStateSnapshot.swift`). |
+| Rust | `AgentRuntimeStateSnapshot::to_wire_json` (`traits.rs`, built by `AgentEngine::get_runtime_state`). The App decodes the same wire JSON into `AgentRuntimeStateSnapshot` (`Sources/Shared/AgentRuntimeStateSnapshot.swift`). |
 
-Pins exact camelCase wire keys, omission of `nil` optional fields, preservation of all-zero `resolverStats`, and `u64::MAX` fidelity.
+Pins exact camelCase wire keys, omission of `nil` optional fields, and `u64::MAX` fidelity.
 
 #### `captive_status_wire_string`
 
@@ -232,7 +234,7 @@ Formats `"<status>|<mode>"` where `dns_intercepted` maps to camelCase `"dnsInter
 
 ### `agent-host-callback.json`
 
-This file is the contract of the host callback that `macdns-agent` uses for macOS work (network and wake monitors, network profile and routes, proxy-control XPC, Darwin notifications). It has no `ops` and no envelope.
+This file is the contract of the host callback that `macdns-agent` uses for macOS work (network and wake monitors, `SCDynamicStore` reads, proxy-control XPC, Darwin notifications). It has no `ops` and no envelope.
 
 ```json
 {
@@ -253,3 +255,44 @@ This file is the contract of the host callback that `macdns-agent` uses for macO
 - `darwin_notification_kinds` lists every Darwin notification kind the engine can post through `post_darwin_notification`.
 - Rust tests it in `rust-resolver/crates/macdns-resolver/src/agent_ffi.rs`: each request byte for byte, each parse, `darwin_notification_kinds`, and that a missing or wrong-typed reply key logs an error and yields the safe default.
 - Swift tests it in `Tests/MacDNSTests/AgentHostCallbackContractTests.swift`: `handleHostRequest` answers each request with exactly its reply shape and maps each Darwin notification kind to its `DarwinNotifications` name.
+
+#### `copy_network_values`
+
+The shell copies the `SCDynamicStore` dictionaries under `keys` and returns them unread: `{"values": {"<key>": {...}}}`, with a key the store does not hold left out. A `CFData` value travels as `{"$data": "<standard base64>"}` (the primary service's DHCP `Option_6`). Every network fact is derived in Rust (`macdns-agent/src/network_state.rs`): reachability from `Global/IPv4` and `Global/IPv6`, the network identity that binds a captive approval (adds the primary IPv4 service's `Router` and the usable `Global/DNS` resolvers, sorted), DHCP DNS servers (`Global/DNS`, then `Option_6` of the primary IPv4 service's `DHCP`), search-domain routes (`SearchDomains` and `DomainName` of `Global/DNS`, to its first usable resolver), and the network profile for DNS64 (the primary service's own `DNS`, at most 8 usable unscoped resolvers, never `Global/DNS`).
+
+A reply without an object under `values` logs an error and reads as an empty store, which means disconnected. An entry that is not a dictionary logs an error naming its key and reads as absent. Inside a dictionary a field of another type than configd uses counts as absent, as it always did. The interface index of the profile comes from `if_nametoindex` in `agent_ffi.rs`, not from the shell.
+
+The engine reads reachability when it starts the network monitor and on each batch of changed keys the shell forwards with the `engine_network_keys_changed` command. It reports a connectivity flip at once and the configuration change once per burst, 2 s after the last batch (`macdns-agent/src/network_monitor.rs`).
+
+#### Proxy-control link
+
+The shell holds the `NSXPCConnection` to the DNS Proxy and installs the session it bootstraps. The engine owns the link decisions (`macdns-agent/src/proxy_control.rs`) through commands, not host ops: `engine_proxy_control_begin {retry_generation}` mints the generation a connection or a scheduled retry owns, `engine_proxy_control_is_current {generation}` gates every callback, `engine_proxy_control_session_installed` resets the backoff and posts `bypass_disable` through the host, and `engine_proxy_control_dropped {generation, had_connection}` answers `ignore`, `stop` or `retry` with `retry_generation` and `retry_delay_ms`, posting `proxy_control_outage_changed` once a persistent outage starts. The `proxy_control_state_report` reply carries only what the provider said. The engine reports the outage in the runtime state itself.
+
+### `agent-eval.json`
+
+The contract of `dns_agent_eval_json`, the stateless export (no agent handle) the App calls for pure Agent decisions, in the format of the policy fixtures above. Answers are released with `dns_agent_free_json`. The App passes every input, including the Agent snapshot it holds and the current time. Every `meta` field is required with one type, and an unexpected key is `invalid_argument`. Rust replays every vector in `macdns-agent/tests/agent_eval_fixture.rs` and through the export in `macdns-resolver/src/agent_ffi.rs`. Swift replays it through `AgentOp`.
+
+#### `protection_status`
+
+| | |
+| --- | --- |
+| `meta` | `is_enabled: bool`, `dns_proxy_enabled: bool`, `extension_active: bool`, `availability: "loading" \| "unavailable" \| "invalid_configuration" \| "loaded" \| "agent_setup_required"`, `services_running: bool`, `captive_portal_detected: bool`, `forwarding: bool`, `proxy_interception_state: string \| null`, `proxy_interception_reason: string \| null` |
+| `data` | `status: "ready" \| "starting" \| "dns_proxy_inactive" \| "captive_bypass" \| "provider_bypass" \| "provider_unknown" \| "degraded_forwarding" \| "active"`, `bypass_reason: "starting" \| "agent_unavailable" \| "session_unavailable" \| "resolver_not_ready" \| "probe_failed" \| "dns_destinations_unavailable" \| "stopping" \| "unknown" \| null`, `protection_active: bool`, `tone: "active" \| "degraded" \| "inactive" \| "waiting" \| "configuration_error"`, `resolver_mode: "encrypted" \| "forwarding" \| "paused" \| "unknown"`, `health_interception: "off" \| "intercepting" \| "bypass" \| "unknown"`, `health_system_extension: "extension_active" \| "installed" \| "inactive"`, `health_resolver_mode: "reported" \| "stopped"` |
+| Rust | `protection_status.rs` |
+
+`dns_proxy_enabled` and `extension_active` come from the App, the only process that touches `NEDNSProxyManager`. The snapshot fields are those of the Agent's `getRuntimeState`. When the App holds no readable snapshot it passes `proxy_interception_state: null` and `forwarding: false`, so the provider is unknown, never intercepting. A state or reason from a newer extension reads as `unknown`. `bypass_reason` is non-null exactly when the provider bypasses (`proxy_interception_state` is `"bypass"`), and serves both the status message and the resolver mode. The App owns every word and icon.
+
+#### History period and paging
+
+The XPC `queryHistory` request is unchanged: the App builds it from these answers. `range` is `"1h" \| "24h" \| "7d" \| "30d"`, a zoom is `{"span": "1h" \| "24h", "start": int}`, and a filter is `{"result": "all" \| "answered" \| "blocked" \| "notFound" \| "failed", "query": string, "zoom": zoom \| null}`. Times are Unix seconds. Rust: `history_view.rs`.
+
+| Op | `meta` | `data` |
+| --- | --- | --- |
+| `history_zoom_into` | `range`, `zoom: zoom \| null`, `bucket_start: int`, `now: int` | `zoom: zoom \| null`: a day of 7D or 30D, or an hour of 24H or of a zoomed day while its single lookups are kept (7 days). `null` for five-minute bars and bars that have not started. |
+| `history_single_lookups_expired` | `zoom: zoom \| null`, `now: int` | `expired: bool`: the zoom starts before the oldest single lookup the resolver keeps (7 days), so its empty log was purged. `false` without a zoom. |
+| `history_bucket_range` | `range`, `zoom: zoom \| null` | `bucket_range`: `"24h"` for a zoomed day, `"1h"` for a zoomed hour, else `range` |
+| `history_next_host_limit` | `shown: int`, `total_hosts: int` | `limit: int \| null`: 50 more, capped at the resolver's 1000. `null` once every host is shown or the cap is reached. |
+| `history_merge_newest_log` | `newest_ids: [int]` (newest first), `loaded_newest_id: int \| null` | `prepend_count: int \| null`: how many of the newest page go on top of the loaded log. `null` when the page does not reach the loaded rows. |
+| `history_adds_newer_log` | `is_automatic: bool`, `loaded_count: int`, `page_size: int`, `loaded_with: filter \| null`, `current: filter` | `adds_newer: bool`: an automatic refresh with older pages loaded under the filters on screen |
+| `history_older_log_request` | `before_id: int`, `page_size: int`, `loaded_with: filter \| null`, `current: filter` | `request: {"result", "query", "zoom", "limit", "before_id"} \| null`: asked with the filters the list came from, `null` while the filters on screen differ |
+

@@ -7,32 +7,13 @@ import XCTest
 @testable import Shared
 
 final class LicenseActivationFeedbackTests: XCTestCase {
-    /// "Invalid license key" contains "valid", so a keyword match would render
-    /// it in green.
-    func testInvalidKeyIsAFailure() {
-        let feedback = LicenseActivationFeedback(outcome: .success(.invalidKey))
-
-        XCTAssertFalse(feedback.isSuccess)
-        XCTAssertEqual(feedback.message, "Invalid license key")
+    func testInvalidKeyNamesTheKey() {
+        XCTAssertEqual(LicenseActivationFeedback(outcome: .success(.invalidKey)).message, "Invalid license key")
     }
 
-    func testOnlyActivationsAreSuccesses() {
-        XCTAssertTrue(LicenseActivationFeedback(outcome: .success(.success(message: "done"))).isSuccess)
-        XCTAssertTrue(LicenseActivationFeedback(outcome: .success(.alreadyActivated)).isSuccess)
-
-        for result: LicenseActivationResult in [
-            .error(message: "License has expired"),
-            .machineLimit(limit: 2),
-            .networkError(message: "offline"),
-        ] {
-            XCTAssertFalse(LicenseActivationFeedback(outcome: .success(result)).isSuccess, "\(result)")
-        }
-    }
-
-    func testMissingAgentReplyIsAFailure() {
+    func testMissingAgentReplyNamesTheConnection() {
         let feedback = LicenseActivationFeedback(outcome: .failure(.agentNotResponding))
 
-        XCTAssertFalse(feedback.isSuccess)
         XCTAssertEqual(feedback.message, "Failed to connect to agent")
     }
 
@@ -41,7 +22,6 @@ final class LicenseActivationFeedbackTests: XCTestCase {
     func testTimeoutPointsToRefreshInsteadOfReportingARejection() {
         let feedback = LicenseActivationFeedback(outcome: .failure(.timeout))
 
-        XCTAssertFalse(feedback.isSuccess)
         XCTAssertEqual(
             feedback.message,
             "MacDNS did not answer in time. Press Refresh to see if the key was activated."
