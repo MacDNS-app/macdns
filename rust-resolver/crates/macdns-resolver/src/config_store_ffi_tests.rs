@@ -1,15 +1,11 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! FFI tests for `dns_config_store_json`, `dns_config_lock_acquire` and
-//! `dns_config_lock_release`: pointer handling, sentinels and the lock seen
-//! from outside the process' lock table. The protocol is tested in
+//! FFI tests for `dns_config_store_json`: pointer handling, sentinels and the
+//! lock seen from outside the process' lock table. The protocol is tested in
 //! `macdns_config::abi`, the lock rules in `macdns_config::file_lock`.
 
-use super::{
-    dns_config_free_json, dns_config_lock_acquire, dns_config_lock_release, dns_config_store_json,
-    CONFIG_ABI_PANIC_NEXT,
-};
+use super::{dns_config_free_json, dns_config_store_json, CONFIG_ABI_PANIC_NEXT};
 use macdns_config::abi::MAX_META_BYTES;
 use serde_json::{json, Value};
 use std::ffi::{CStr, CString};
@@ -111,7 +107,7 @@ fn store_panic_returns_null_and_the_next_call_still_answers() {
     );
 }
 
-/// The launch sequence of the Agent through the export, before `dns_init`:
+/// The launch sequence of the Agent through the export, before `dns_init_in_process`:
 /// the defaults are written once, read back raw, and an unusable file is
 /// moved aside verbatim.
 #[test]
@@ -241,81 +237,11 @@ fn lockable_elsewhere(lock_path: &Path) -> bool {
     taken
 }
 
+/// A save transaction run while its thread already holds `state.json.lock`:
+/// the store ops take the lock reentrantly, rollback included, and no other
+/// process can take it until the outer hold ends.
 #[test]
-fn lock_tokens_hold_the_flock_until_the_last_release() {
-    let dir = TempDir::new("tokens");
-    let state = dir.state();
-    let lock_path = dir.0.join("state.json.lock");
-    // SAFETY: valid NUL-terminated path.
-    let outer = unsafe { dns_config_lock_acquire(state.as_ptr()) };
-    // SAFETY: as above.
-    let inner = unsafe { dns_config_lock_acquire(state.as_ptr()) };
-    assert!(outer > 0 && inner > 0 && inner != outer, "{outer} {inner}");
-    assert!(!lockable_elsewhere(&lock_path));
-    assert_eq!(dns_config_lock_release(outer), 1);
-    assert!(!lockable_elsewhere(&lock_path), "inner still holds it");
-    assert_eq!(dns_config_lock_release(inner), 1);
-    assert!(lockable_elsewhere(&lock_path));
-    assert_eq!(dns_config_lock_release(inner), -1, "double release");
-    assert_eq!(dns_config_lock_release(0), -1);
-    assert_eq!(dns_config_lock_release(-5), -1);
-}
-
-#[test]
-fn lock_acquire_refuses_what_it_must_not_create() {
-    let dir = TempDir::new("refuse");
-    // SAFETY: NULL is part of the contract.
-    assert_eq!(unsafe { dns_config_lock_acquire(std::ptr::null()) }, -1);
-
-    let missing = dir.0.join("missing");
-    let in_missing = CString::new(
-        missing
-            .join("state.json")
-            .into_os_string()
-            .into_encoded_bytes(),
-    )
-    .expect("path");
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { dns_config_lock_acquire(in_missing.as_ptr()) }, -1);
-    assert!(!missing.exists(), "the parent must not be created");
-
-    std::fs::create_dir(dir.0.join("state.json")).expect("state.json as a directory");
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { dns_config_lock_acquire(dir.state().as_ptr()) }, -1);
-
-    let relative = CString::new("state.json").expect("path");
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { dns_config_lock_acquire(relative.as_ptr()) }, -1);
-
-    let not_utf8 = CString::new(b"/tmp/\xff.json".to_vec()).expect("path");
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { dns_config_lock_acquire(not_utf8.as_ptr()) }, -1);
-}
-
-#[test]
-fn lock_panics_return_the_sentinel() {
-    let dir = TempDir::new("panic");
-    let state = dir.state();
-    CONFIG_ABI_PANIC_NEXT.with(|flag| flag.set(true));
-    // SAFETY: valid NUL-terminated path.
-    assert_eq!(unsafe { dns_config_lock_acquire(state.as_ptr()) }, -1);
-    // SAFETY: as above.
-    let token = unsafe { dns_config_lock_acquire(state.as_ptr()) };
-    assert!(token > 0);
-    CONFIG_ABI_PANIC_NEXT.with(|flag| flag.set(true));
-    assert_eq!(dns_config_lock_release(token), -1);
-    assert_eq!(
-        dns_config_lock_release(token),
-        1,
-        "the panic released nothing"
-    );
-}
-
-/// The Agent's save: `state.json.lock` taken through the export, then the
-/// whole transaction inside that hold, its rollback included. No other
-/// process can take the lock until the last token is released.
-#[test]
-fn a_save_transaction_runs_inside_a_lock_token_of_the_same_thread() {
+fn a_save_transaction_runs_inside_a_lock_hold_of_the_same_thread() {
     let dir = TempDir::new("transaction");
     let path = dir.0.join("state.json");
     let lock_path = dir.0.join("state.json.lock");
@@ -334,9 +260,7 @@ fn a_save_transaction_runs_inside_a_lock_token_of_the_same_thread() {
         answer["data"].clone()
     };
 
-    // SAFETY: valid NUL-terminated path.
-    let token = unsafe { dns_config_lock_acquire(dir.state().as_ptr()) };
-    assert!(token > 0);
+    let hold = macdns_config::file_lock::acquire(&path).expect("lock");
     let prepared = store(
         json!({"op": "prepare_full_config_save", "state_path": state_path}),
         Some(r#"{"configRevision":2,"isEnabled":true}"#),
@@ -368,7 +292,7 @@ fn a_save_transaction_runs_inside_a_lock_token_of_the_same_thread() {
         json!({"op": "discard_full_config_tx", "tx_id": tx_id}),
         None,
     );
-    assert_eq!(dns_config_lock_release(token), 1);
+    drop(hold);
     assert!(lockable_elsewhere(&lock_path));
 }
 
@@ -421,8 +345,8 @@ fn blocklist_mutate_with_expected_session_runs_only_for_the_admitted_session() {
     assert_eq!(stopped["status"], json!("written"), "{stopped}");
     assert_eq!(stopped["extracted_revision"], json!(4));
 
-    assert_eq!(crate::dns_init(0), 1);
-    let generation = crate::dns_current_session_generation();
+    assert_eq!(crate::dns_init_guarded(0), 1);
+    let generation = crate::current_session_generation_in_process();
     let text = std::fs::read(&state).expect("read");
     assert_eq!(
         store_data(&mutate_meta(&state, Some(json!(0))), Some(FRAGMENT)),
@@ -471,8 +395,8 @@ fn blocklist_mutate_with_an_unreadable_expected_session_writes_nothing() {
     }
 }
 
-/// The allowlist exports keep their sentinels: a NULL path is refused with
-/// `0`, and a sync or a replace with no allowlist path set writes nothing.
+/// The allowlist sync keeps its sentinels: a NULL path is refused with `0`,
+/// and so is a `state.json` it cannot read.
 #[test]
 fn allowlist_exports_refuse_what_they_cannot_apply() {
     let _guard = crate::blocklist::test_lock();
@@ -487,10 +411,5 @@ fn allowlist_exports_refuse_what_they_cannot_apply() {
     assert_eq!(
         unsafe { super::dns_config_sync_allowlist_from_state(dir.state().as_ptr()) },
         0
-    );
-    // SAFETY: NULL is accepted.
-    assert_eq!(
-        unsafe { super::dns_allowlist_replace_json(std::ptr::null()) },
-        -1
     );
 }

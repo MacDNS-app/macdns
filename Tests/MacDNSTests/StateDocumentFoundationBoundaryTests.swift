@@ -12,14 +12,11 @@ import XCTest
 /// applies. Foundation refuses a whole document for one number beyond `f64`,
 /// and it drops a leading U+FEFF from every string it decodes, keys included,
 /// even when the text escapes it as `﻿`. Each test reads one file through
-/// the Agent's startup read (`StateFileStore.loadRaw`, which
-/// `MacDNSAgent.loadFullConfig` calls), the Agent's save preparation, the XPC
-/// reply the App decodes and the App's own fallback read.
+/// the XPC reply the App decodes, the legacy `getFullConfig` reply and the
+/// App's own fallback read. The core's own reads and the save preparation are
+/// tested in `macdns-config` (`store_recovery`, `store_write`).
 @MainActor
 final class StateDocumentFoundationBoundaryTests: XCTestCase {
-    private static let bomOverride =
-        #"{"id":"abcdefab-cdef-abcd-efab-000000000002","domain":"host.example","value":"\#u{FEFF}txt","qtype":"TXT","enabled":true}"#
-
     private func stateFile(_ text: String) throws -> URL {
         let url = try makeHermeticTempDir().appendingPathComponent("state.json")
         try Data(text.utf8).write(to: url)
@@ -28,33 +25,8 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
 
     private struct NotValid: Error {}
 
-    private func agentStartupRead(
-        _ url: URL, file: StaticString = #filePath, line: UInt = #line
-    ) throws -> [String: Any] {
-        guard case .valid(let document) = StateFileStore.loadRaw(stateFile: url) else {
-            XCTFail("the Agent's startup read did not read the file as valid", file: file, line: line)
-            throw NotValid()
-        }
-        return document
-    }
-
-    private func preparedSave(
-        _ url: URL, payload: [String: Any], file: StaticString = #filePath, line: UInt = #line
-    ) throws -> StateFileStore.PreparedSave {
-        let bytes = try XCTUnwrap(ConfigOp.storeDocument(payload))
-        let result = StateFileStore.prepareFullConfigSave(stateFile: url, payload: bytes)
-        guard case .success(let prepared) = result else {
-            XCTFail("save preparation failed: \(result)", file: file, line: line)
-            throw NotValid()
-        }
-        if let transactionID = prepared.transactionID {
-            StateFileStore.discardTransaction(transactionID)
-        }
-        return prepared
-    }
-
     private func xpcRead(_ url: URL) throws -> [String: Any] {
-        let response = MacDNSAgent.fullConfigReadResponse(stateFile: url)
+        let response = AgentFullConfigRead.response(stateFile: url)
         XCTAssertEqual(response.status, .loaded)
         return try XCTUnwrap(response.config)
     }
@@ -100,11 +72,13 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
     private func assertEveryAgentReadRefuses(
         _ url: URL, file: StaticString = #filePath, line: UInt = #line
     ) throws {
-        guard case .invalid = StateFileStore.loadRaw(stateFile: url) else {
-            return XCTFail("the Agent's startup read accepted the file", file: file, line: line)
-        }
         XCTAssertNil(try legacyRead(url), "getFullConfig served the file", file: file, line: line)
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: url).status, .invalid, file: file, line: line)
+        XCTAssertEqual(
+            AgentFullConfigRead.response(stateFile: url, file: file, line: line).status,
+            .invalid,
+            file: file,
+            line: line
+        )
     }
 
     // MARK: - Numbers beyond f64
@@ -117,12 +91,6 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
 
         XCTAssertEqual(try xpcRead(url)["isEnabled"] as? Bool, true)
         XCTAssertEqual(try fallbackRead(url)["isEnabled"] as? Bool, true)
-        XCTAssertEqual(try agentStartupRead(url)["isEnabled"] as? Bool, true)
-
-        let prepared = try preparedSave(url, payload: ["configRevision": 1, "isEnabled": false])
-        XCTAssertEqual(prepared.status, .accepted)
-        XCTAssertEqual(prepared.acceptedDocument?["isEnabled"] as? Bool, false)
-        XCTAssertEqual(prepared.rollbackDocument?["isEnabled"] as? Bool, true)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
     }
 
@@ -153,12 +121,9 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
     func testARevisionFoundationRoundsIsRevisionZeroOnEveryRead() throws {
         let url = try stateFile(#"{"configRevision":2.0000000000000001,"isEnabled":true}"#)
 
-        let startup = try agentStartupRead(url)
-        XCTAssertEqual(startup["configRevision"] as? Int64, 0)
-        XCTAssertEqual(startup["isEnabled"] as? Bool, true)
         let legacy = try XCTUnwrap(try legacyRead(url))
         XCTAssertEqual(legacy["configRevision"] as? Int64, 0)
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: url).extractedRevision, 0)
+        XCTAssertEqual(AgentFullConfigRead.response(stateFile: url).extractedRevision, 0)
         XCTAssertEqual(try xpcRead(url)["configRevision"] as? Int64, 0)
     }
 
@@ -187,9 +152,9 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
         let text = #"{"configRevision":1,"isEnabled":true,"future":[\#(numbers)],"customZones":[\#(zone)]}"#
         let url = try stateFile(text)
 
-        let startup = try agentStartupRead(url)
-        XCTAssertEqual(startup["isEnabled"] as? Bool, true)
-        let decoded = try XCTUnwrap(startup["future"] as? [NSNumber])
+        let served = try xpcRead(url)
+        XCTAssertEqual(served["isEnabled"] as? Bool, true)
+        let decoded = try XCTUnwrap(served["future"] as? [NSNumber])
         XCTAssertEqual(decoded.count, Self.finiteNumbers.count)
         for (lexeme, number) in zip(Self.finiteNumbers, decoded) {
             let refusedAlone = (try? JSONSerialization.jsonObject(with: Data("[\(lexeme)]".utf8))) == nil
@@ -198,29 +163,11 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
             }
         }
         XCTAssertEqual(try XCTUnwrap(try legacyRead(url))["isEnabled"] as? Bool, true)
-        XCTAssertEqual(try xpcRead(url)["isEnabled"] as? Bool, true)
         XCTAssertEqual(try fallbackRead(url)["isEnabled"] as? Bool, true)
-
-        let prepared = try preparedSave(url, payload: ["configRevision": 1, "isEnabled": false])
-        XCTAssertEqual(prepared.status, .accepted)
-        XCTAssertEqual(prepared.acceptedDocument?["isEnabled"] as? Bool, false)
-        XCTAssertEqual(prepared.rollbackDocument?["isEnabled"] as? Bool, true)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
     }
 
     // MARK: - Leading U+FEFF
-
-    func testALeadingByteOrderMarkInAValueReachesTheAgent() throws {
-        let url = try stateFile(#"{"configRevision":1,"dnsOverrides":["# + Self.bomOverride + "]}")
-
-        var persisted = try agentStartupRead(url)
-        XCTAssertEqual(overrideValue(persisted), "\u{FEFF}txt")
-        persisted["isEnabled"] = false
-        let prepared = try preparedSave(url, payload: persisted)
-        XCTAssertEqual(prepared.status, .accepted)
-        XCTAssertEqual(overrideValue(prepared.acceptedDocument), "\u{FEFF}txt")
-        XCTAssertEqual(overrideValue(prepared.rollbackDocument), "\u{FEFF}txt")
-    }
 
     /// Gate 8: `"\u{FEFF}isEnabled"` is an unknown key to the core. Foundation
     /// reads it as `isEnabled`, and the first of two duplicate keys wins.
@@ -230,7 +177,6 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
 
         XCTAssertEqual(try xpcRead(url)["isEnabled"] as? Bool, false)
         XCTAssertEqual(try fallbackRead(url)["isEnabled"] as? Bool, false)
-        XCTAssertEqual(try agentStartupRead(url)["isEnabled"] as? Bool, false)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
     }
 
@@ -239,7 +185,6 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
 
         XCTAssertEqual(try xpcRead(url)["isEnabled"] as? Bool, false)
         XCTAssertNil(try fallbackRead(url)["isEnabled"])
-        XCTAssertNil(try agentStartupRead(url)["isEnabled"])
     }
 
     func testAnEntryKeyStartingWithAByteOrderMarkNeverReplacesTheKnownKey() throws {
@@ -249,6 +194,5 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
 
         XCTAssertEqual(overrideValue(try xpcRead(url)), "txt")
         XCTAssertEqual(overrideValue(try fallbackRead(url)), "txt")
-        XCTAssertEqual(overrideValue(try agentStartupRead(url)), "txt")
     }
 }

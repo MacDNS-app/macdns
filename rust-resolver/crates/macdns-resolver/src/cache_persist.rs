@@ -341,7 +341,7 @@ fn set_owner_only_permissions(_path: &Path) -> std::io::Result<()> {
 }
 
 /// Best-effort delete of the dump file. Called from `dns_flush_cache` so a
-/// user-initiated flush survives a restart. Otherwise the next `dns_init`
+/// user-initiated flush survives a restart. Otherwise the next `dns_init_in_process`
 /// would restore the flushed entries from disk.
 pub fn remove_dump(path: &Path) {
     let _ = std::fs::remove_file(path);

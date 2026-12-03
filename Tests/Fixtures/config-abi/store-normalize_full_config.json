@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: FullConfigNormalizationPolicy.normalization(doc1, mergedWith: doc2 or {}).",
+    "Rust: normalize_full_config in macdns-config/src/normalization.rs.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "normalize_full_config",

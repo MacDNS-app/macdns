@@ -1233,22 +1233,15 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
         let coordinator = FullConfigSaveCoordinator(
             revision: 0,
             saveToAgent: { request in
-                expectedRevisions.append(
-                    ConfigRevisionPolicy.revision(from: request)
-                )
-                guard let prepared = try? PreparedSaveProbe.prepare(incoming: request, persisted: persisted) else {
+                let expected = ConfigRevisionPolicy.revision(from: request)
+                expectedRevisions.append(expected)
+                // The Agent's CAS commits a save only at the persisted revision.
+                guard expected == ConfigRevisionPolicy.revision(from: persisted) else {
                     return .success(FullConfigSaveResponse(status: .rejected))
                 }
-                switch prepared.status {
-                case .accepted:
-                    persisted = request
-                    persisted["configRevision"] = prepared.nextRevision
-                    return .success(FullConfigSaveResponse(status: .committed))
-                case .alreadyCommitted:
-                    return .success(FullConfigSaveResponse(status: .committed))
-                default:
-                    return .success(FullConfigSaveResponse(status: .rejected))
-                }
+                persisted = request
+                persisted["configRevision"] = expected + 1
+                return .success(FullConfigSaveResponse(status: .committed))
             },
             loadAuthoritative: { persisted },
             saveFallback: { _, _ in nil },

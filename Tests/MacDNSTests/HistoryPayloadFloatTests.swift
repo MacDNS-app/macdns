@@ -33,17 +33,4 @@ final class HistoryPayloadFloatTests: XCTestCase {
             ])
         )
     }
-
-    /// A value with no JSON spelling is judged by the core in key order: the
-    /// first wrong key is reported.
-    func testTheFirstWrongKeyIsReported() {
-        XCTAssertThrowsError(
-            try QueryHistorySettings(persisted: [
-                QueryHistorySettings.enabledKey: "yes",
-                QueryHistorySettings.retentionDaysKey: "30",
-            ])
-        ) {
-            XCTAssertEqual($0 as? QueryHistorySettings.ValidationError, .wrongType(key: QueryHistorySettings.enabledKey))
-        }
-    }
 }

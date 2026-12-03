@@ -149,74 +149,6 @@ final class ConfigBindingsTests: XCTestCase {
         }
     }
 
-    // MARK: - ConfigBindings.withStateFileLock
-
-    func testStateFileLockHoldsFlockAndIsReentrant() throws {
-        let dir = try temporaryDirectory()
-        let stateFile = dir.appendingPathComponent("state.json")
-        let lockFile = dir.appendingPathComponent("state.json.lock")
-        var nestedRan = false
-        try ConfigBindings.withStateFileLock(stateFile: stateFile) {
-            let mode = try XCTUnwrap(
-                FileManager.default.attributesOfItem(atPath: lockFile.path)[.posixPermissions] as? NSNumber
-            )
-            XCTAssertEqual(mode.intValue & 0o777, 0o600)
-            XCTAssertFalse(FileManager.default.fileExists(atPath: stateFile.path), "locking never creates state.json")
-            XCTAssertFalse(try lockableElsewhere(lockFile), "another process must see the flock")
-            try ConfigBindings.withStateFileLock(stateFile: stateFile) {
-                nestedRan = true
-            }
-            XCTAssertFalse(try lockableElsewhere(lockFile), "the outer acquisition still holds the flock")
-        }
-        XCTAssertTrue(nestedRan, "the same thread re-enters without deadlock")
-        XCTAssertTrue(try lockableElsewhere(lockFile), "the flock is released after the outermost body")
-    }
-
-    func testStateFileLockMakesOtherThreadsWait() throws {
-        let stateFile = try temporaryDirectory().appendingPathComponent("state.json")
-        let entered = DispatchSemaphore(value: 0)
-        let attempted = DispatchSemaphore(value: 0)
-        try ConfigBindings.withStateFileLock(stateFile: stateFile) {
-            DispatchQueue.global().async {
-                attempted.signal()
-                _ = try? ConfigBindings.withStateFileLock(stateFile: stateFile) {
-                    entered.signal()
-                }
-            }
-            attempted.wait()
-            XCTAssertEqual(entered.wait(timeout: .now() + 0.3), .timedOut, "another thread must wait for the holder")
-        }
-        XCTAssertEqual(entered.wait(timeout: .now() + 10), .success, "the waiter runs once the holder is done")
-    }
-
-    func testStateFileLockNeverCreatesAMissingParent() throws {
-        let missing = try temporaryDirectory().appendingPathComponent("missing")
-        let stateFile = missing.appendingPathComponent("state.json")
-        XCTAssertThrowsError(try ConfigBindings.withStateFileLock(stateFile: stateFile) {}) { error in
-            XCTAssertEqual(error as? ConfigStateLockError, .refused(path: stateFile.path))
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
-    }
-
-    func testStateFileLockRefusesADirectory() throws {
-        let stateFile = try temporaryDirectory().appendingPathComponent("state.json")
-        try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: false)
-        var ran = false
-        XCTAssertThrowsError(try ConfigBindings.withStateFileLock(stateFile: stateFile) { ran = true }) { error in
-            XCTAssertEqual(error as? ConfigStateLockError, .refused(path: stateFile.path))
-        }
-        XCTAssertFalse(ran)
-    }
-
-    func testStateFileLockWithoutACoreIsACoreError() {
-        let missing = CoreDylibError.libraryNotFound(path: "/nonexistent/libmacdns_resolver.dylib", message: "missing")
-        let dylib = CoreDylib(pathProvider: { .failure(missing) })
-        let stateFile = URL(fileURLWithPath: "/tmp/state.json")
-        XCTAssertThrowsError(try ConfigBindings.withStateFileLock(stateFile: stateFile, dylib: dylib) {}) { error in
-            XCTAssertEqual(error as? ConfigStateLockError, .core(.dylibUnavailable(missing)))
-        }
-    }
-
     // MARK: - Unavailable core
 
     func testMissingDylibIsAnExplicitError() {
@@ -300,30 +232,6 @@ final class ConfigBindingsTests: XCTestCase {
         case .failure(let error):
             throw error
         }
-    }
-
-    private func temporaryDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ConfigBindingsTests-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        return dir
-    }
-
-    /// Whether another open file description can take the lock now, the way a
-    /// second process would see it.
-    private func lockableElsewhere(_ lockFile: URL) throws -> Bool {
-        let descriptor = open(lockFile.path, O_RDWR)
-        guard descriptor >= 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-        }
-        defer { close(descriptor) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
-            XCTAssertEqual(errno, EWOULDBLOCK)
-            return false
-        }
-        flock(descriptor, LOCK_UN)
-        return true
     }
 
     private func protocolError(meta: Data, doc1: Data? = nil, doc2: Data? = nil) throws -> ConfigProtocolError {

@@ -139,9 +139,9 @@ Three signals exist today, in decreasing order of usefulness to a user:
    send one, so `finalize_wire` drops the OPT — and the EDE with it — for non-EDNS clients. Those
    clients see a bare NODATA with no explanation.
 3. **`rebinding_filtered` counter** in `stats.rs`. It increments per stripped address, including
-   HTTPS/SVCB hints. `dns_stats_snapshot` exports it over FFI, `ResolverModule.statsSnapshot()` maps
-   it to `rebindingFiltered`, and the agent includes it as `resolverStats.rebindingFiltered` in the
-   `getRuntimeState` snapshot (`AgentRuntimeStateSnapshot`). The App has no display for it yet.
+   HTTPS/SVCB hints. The agent engine reads it in-process (`ResolverBackendImpl::stats_snapshot` in
+   `agent_ffi.rs`) and includes it as `resolverStats.rebindingFiltered` in the `getRuntimeState`
+   snapshot (`AgentRuntimeStateSnapshot`). The App has no display for it yet.
 
 Without a UI surface, a user hitting case 1 or 2 above experiences "this domain just doesn't resolve
 in MacDNS" and has no path from the symptom to the fix. Closing that gap is the open part of this

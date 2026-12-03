@@ -201,7 +201,7 @@ final class LicenseInfoFileFallbackTests: XCTestCase {
     }
 
     private func writeLicense(status: LicenseStatus) throws {
-        let state = LicenseState(
+        let state = LicenseFileFixture(
             licenseKey: status == .valid ? "paid-key" : nil,
             licenseId: "license-1",
             status: status,

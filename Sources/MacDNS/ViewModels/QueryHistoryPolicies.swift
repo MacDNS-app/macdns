@@ -5,9 +5,10 @@ import Foundation
 import Shared
 
 extension QueryHistorySettings {
-    /// Reads the keys the way the agent's `loadResolverOptions` does. A stored
-    /// value is shown as it is. The agent rejects an invalid save, so nothing
-    /// here adjusts it.
+    /// The settings a loaded configuration holds, for display. A missing key,
+    /// or one of the wrong type, shows its default. A stored value is shown as
+    /// it is: `macdns-config` validates the keys and the Agent rejects an
+    /// invalid save, so nothing here adjusts it.
     static func persisted(in config: [String: Any]) -> QueryHistorySettings {
         QueryHistorySettings(
             enabled: config[enabledKey] as? Bool ?? Self.default.enabled,

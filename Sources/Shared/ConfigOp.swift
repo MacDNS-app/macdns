@@ -151,28 +151,6 @@ public enum ConfigOp {
         return .success(number.boolValue)
     }
 
-    /// `data[key]`, a base64 JSON object, decoded by `StateDocumentDecoder`
-    /// so a leading U+FEFF in a string survives; `nil` for JSON null; or a
-    /// schema failure.
-    public static func document(
-        _ data: [String: Any], _ key: String, op: String
-    ) -> Result<[String: Any]?, ConfigOpError> {
-        switch data[key] {
-        case is NSNull:
-            return .success(nil)
-        case let encoded as String:
-            guard
-                let bytes = Data(base64Encoded: encoded),
-                let document = StateDocumentDecoder.object(from: bytes)
-            else {
-                return .failure(.malformedExchange(op: op))
-            }
-            return .success(document)
-        default:
-            return .failure(.malformedExchange(op: op))
-        }
-    }
-
     private static func isInteger(_ number: NSNumber) -> Bool {
         CFGetTypeID(number) != CFBooleanGetTypeID() && !CFNumberIsFloatType(number)
     }

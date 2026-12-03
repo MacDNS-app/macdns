@@ -174,25 +174,6 @@ where
     }
 }
 
-/// Waits for an in-flight stop before reporting whether the resolver is stopped.
-pub fn concurrent_stop_sequencer<Waiter, Enqueue, Wait, Stopped>(
-    mut enqueue_waiter: Enqueue,
-    mut wait: Wait,
-    resolver_stopped: Stopped,
-) -> bool
-where
-    Enqueue: FnMut() -> Option<Waiter>,
-    Wait: FnMut(Waiter) -> bool,
-    Stopped: FnOnce() -> bool,
-{
-    while let Some(waiter) = enqueue_waiter() {
-        if !wait(waiter) {
-            break;
-        }
-    }
-    resolver_stopped()
-}
-
 /// Runs the six-checkpoint debounced network configuration change sequence.
 #[allow(clippy::too_many_arguments)]
 pub fn network_config_change_orchestrator<
@@ -304,7 +285,6 @@ pub enum HistorySettingsOutcome {
     Unchanged,
     Apply(HistorySettings),
     Rejected { reason: String },
-    Unavailable { reason: String },
 }
 
 /// Evaluates whether a config save must apply new lookup-history settings,

@@ -458,7 +458,7 @@ pub(crate) fn configure(
     instance().configure(path, enabled, retention_days, popular_count, popular_days)
 }
 
-/// Answers one `dns_history_query` request with a JSON document.
+/// Answers one `dns_history_query_in_process` request with a JSON document.
 pub(crate) fn query(request_json: &str, live: LiveCacheStats) -> String {
     instance().query_at(request_json, live, unix_now())
 }
@@ -503,7 +503,7 @@ pub(crate) fn begin_flush_wait(timeout: Duration) -> FlushWaitOutcome {
     }
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn set_flush_delay_ms(ms: u64) {
     writer::set_flush_delay_ms(ms);
 }

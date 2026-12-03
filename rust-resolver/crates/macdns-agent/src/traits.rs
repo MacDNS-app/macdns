@@ -243,15 +243,12 @@ pub struct ProxyControlStateReport {
     pub unreachable: Option<bool>,
 }
 
-/// Snapshot of active host network configuration used for DNS64 and captive portal checks.
+/// Snapshot of the primary network service the resolver publishes for DNS64.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetworkProfileSnapshot {
     pub primary_interface: Option<String>,
     pub interface_index: u32,
-    pub network_identity: Option<String>,
     pub dns_servers: Vec<String>,
-    pub search_domains: Vec<String>,
-    pub is_connected: bool,
     pub has_ipv4: bool,
     pub has_ipv6: bool,
 }
@@ -487,19 +484,31 @@ impl FullConfigReadResponse {
 }
 
 /// Unauthenticated Darwin wake-up notification kinds posted by the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DarwinNotificationKind {
     ProxyEnable,
     ProxyDisable,
     BypassEnable,
     BypassDisable,
-    WakeBypassProbe,
     CaptivePortalDetected,
     CaptivePortalResolved,
     LicenseStatusChanged,
     UpdateAvailable,
-    StateChanged,
-    Custom(String),
+}
+
+impl DarwinNotificationKind {
+    /// Every kind the agent posts. The host callback contract fixture lists
+    /// the wire name of each, and the platform shell must map every one.
+    pub const ALL: [Self; 8] = [
+        Self::ProxyEnable,
+        Self::ProxyDisable,
+        Self::BypassEnable,
+        Self::BypassDisable,
+        Self::CaptivePortalDetected,
+        Self::CaptivePortalResolved,
+        Self::LicenseStatusChanged,
+        Self::UpdateAvailable,
+    ];
 }
 
 /// Response from an update-feed HTTP GET.
@@ -700,8 +709,6 @@ pub trait AgentPlatformHost: Send + Sync {
     fn proxy_control_disconnect(&self);
     fn proxy_control_state_report(&self, timeout_ms: u64) -> ProxyControlStateReport;
     fn post_darwin_notification(&self, kind: DarwinNotificationKind);
-    fn license_cached_service_allowed(&self) -> bool;
-    fn license_set_services_running(&self, running: bool);
 
     fn current_network_profile(&self) -> NetworkProfileSnapshot {
         NetworkProfileSnapshot::default()
@@ -715,22 +722,8 @@ pub trait AgentPlatformHost: Send + Sync {
     fn current_ephemeral_routes(&self) -> Vec<EphemeralRoute> {
         Vec::new()
     }
-    fn license_reconcile_after_wake(&self) {}
     fn emit_notice(&self, message: &str) {
         log::info!("{message}");
-    }
-    /// Optional hook invoked when a confirmed healthy probe is ready to release
-    /// the boot-time network-ready gate. Return `true` when the host handled
-    /// the notification (e.g. a test harness); return `false` in production so
-    /// Rust releases `NetworkReadyGate` directly.
-    fn on_network_ready(
-        &self,
-        _reason: &str,
-        _stop_generation: u64,
-        _captive_outcome_generation: u64,
-        _network_ready_generation: u64,
-    ) -> bool {
-        false
     }
     fn current_bundle_version(&self) -> String {
         String::new()
@@ -738,28 +731,27 @@ pub trait AgentPlatformHost: Send + Sync {
     fn on_update_available(&self) {
         self.post_darwin_notification(DarwinNotificationKind::UpdateAvailable);
     }
+}
 
-    /// Optional test seam forwarding `dns_config_validate_json` ops to an
-    /// injected host configuration core. Production returns `None` and runs
-    /// `macdns-config` directly in-process.
-    fn config_validate_override(
-        &self,
-        _meta: &[u8],
-        _doc1: Option<&[u8]>,
-        _doc2: Option<&[u8]>,
-    ) -> Option<Result<String, String>> {
-        None
-    }
-
-    /// Optional test seam forwarding `dns_config_store_json` ops to an
-    /// injected host configuration core. Production returns `None` and runs
-    /// `macdns-config` directly in-process.
-    fn config_store_override(
-        &self,
-        _meta: &[u8],
-        _doc1: Option<&[u8]>,
-        _doc2: Option<&[u8]>,
-    ) -> Option<Result<String, String>> {
-        None
-    }
+/// License verdict source the engine consults for service admission. Production
+/// attaches the in-process Keygen `macdns_license::manager::LicenseManager`.
+/// With none attached, every check fails closed.
+pub trait LicenseAdmission: Send + Sync {
+    /// Loads persisted license state once at launch.
+    fn initialize(&self) -> BoxFuture<'_, ()>;
+    fn cached_service_allowed(&self) -> bool;
+    /// Full verification, creating the first-run trial when needed.
+    fn ensure_valid(&self) -> BoxFuture<'_, bool>;
+    /// Runs periodic validation only while services run. Callers hold
+    /// `lifecycle_mu`, so a stop racing a start always leaves it stopped.
+    fn set_services_running(&self, running: bool);
+    fn reconcile_after_wake(&self);
+    /// `Shared.LicenseInfo` wire JSON.
+    fn info_json(&self) -> BoxFuture<'_, String>;
+    /// Validates now and answers `Shared.LicenseInfo` wire JSON.
+    fn validate_json(&self) -> BoxFuture<'_, String>;
+    /// `Shared.LicenseActivationResult` wire JSON.
+    fn activate_json<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String>;
+    /// Cancels timers and retries for good.
+    fn shutdown(&self);
 }

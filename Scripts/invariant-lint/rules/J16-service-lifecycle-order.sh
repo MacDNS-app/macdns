@@ -1,7 +1,7 @@
 #!/bin/sh
 # J16: the service lifecycle order:
-#   start  ResolverModule.start() -> proxyEnable -> bypassDisable
-#   stop   bypassEnable -> proxyDisable -> ResolverModule.stop()
+#   start  resolver.start() -> proxyEnable -> bypassDisable
+#   stop   bypassEnable -> proxyDisable -> resolver.stop()
 #
 # Out of order, the two halves fail in opposite directions: publishing readiness
 # before the resolver is up points the provider at a dead listener, and tearing

@@ -104,15 +104,13 @@ final class FreshInstallOnboardingTests: XCTestCase {
         }
         let supportDirectory = directory.appendingPathComponent("MacDNS")
         XCTAssertFalse(FileManager.default.fileExists(atPath: supportDirectory.path))
-        // The Agent's `BlocklistManager` creates `blocklists/` when it is
-        // built, so the environment counts as part of the first launch.
+        // The Agent's engine creates `blocklists/` through the host's
+        // `ensure_directories_exist` when it is built, so the environment
+        // counts as part of the first launch.
         let env = AgentTestEnvironment.isolated(
             stateRoot: supportDirectory,
             resolverPort: try AgentTestEnvironment.allocateFreeLoopbackPort()
         )
-        addTeardownBlock {
-            ResolverModule.shared.configurePaths(.live)
-        }
 
         _ = MacDNSAgent(environment: env)
 
@@ -135,55 +133,6 @@ final class FreshInstallOnboardingTests: XCTestCase {
         XCTAssertEqual(settings.dbBasePath, env.blocklistsDir.path)
     }
 
-    /// A first launch whose core gives no answer to `bootstrap_state` writes
-    /// neither `state.json` nor `blocklist_settings.json`: a later launch,
-    /// with the core answering, still bootstraps a file that reaches Enable.
-    func testAFirstLaunchWhoseBootstrapGetsNoAnswerWritesNothing() throws {
-        guard case .success = CoreDylib.shared.ensureLoaded() else {
-            return XCTFail("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
-        }
-        let supportDirectory = directory.appendingPathComponent("MacDNS")
-        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        addTeardownBlock {
-            ResolverModule.shared.configurePaths(.live)
-        }
-        let silentBootstrap = CoreDylib(
-            configAnswer: { meta, doc1, doc2 in
-                ConfigBindings.validate(meta: meta, doc1: doc1, doc2: doc2)
-            },
-            storeAnswer: { meta, doc1, doc2 in
-                let op = ((try? JSONSerialization.jsonObject(with: meta)) as? [String: Any])?["op"] as? String
-                if op == "bootstrap_state" {
-                    return .failure(.noAnswer)
-                }
-                return ConfigBindings.store(meta: meta, doc1: doc1, doc2: doc2)
-            }
-        )
-        let faulted = AgentTestEnvironment.isolated(
-            stateRoot: supportDirectory,
-            resolverPort: port,
-            configCore: silentBootstrap
-        )
-
-        _ = MacDNSAgent(environment: faulted)
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: faulted.stateFile.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: faulted.blocklistSettings.path))
-
-        let env = AgentTestEnvironment.isolated(stateRoot: supportDirectory, resolverPort: port)
-        _ = MacDNSAgent(environment: env)
-
-        let read = StateFileFallbackRead.read(stateFile: env.stateFile, dbBasePath: env.blocklistsDir.path)
-        guard case .valid(let document) = read else {
-            return XCTFail("the later launch must bootstrap a valid state.json, not \(read.outcome)")
-        }
-        XCTAssertEqual(document.config["isEnabled"] as? Bool, false)
-        XCTAssertFalse(
-            FileManager.default.fileExists(atPath: env.blocklistSettings.path),
-            "blocklist settings live only in state.json"
-        )
-    }
-
     /// After "Quit and Remove Services" the configuration still exists but no Agent
     /// runs, so an ended trial read from `license.json` must not stop Enable from
     /// reinstalling the Agent that activation needs.
@@ -195,7 +144,7 @@ final class FreshInstallOnboardingTests: XCTestCase {
         )
         let licenseFile = supportDirectory.appendingPathComponent("license.json")
         try JSONCoding.encoder.encode(
-            LicenseState(licenseId: "trial-1", status: .trialExpired)
+            LicenseFileFixture(licenseId: "trial-1", status: .trialExpired)
         ).write(to: licenseFile)
 
         let license = LicenseInfoFileFallback(path: licenseFile).load()

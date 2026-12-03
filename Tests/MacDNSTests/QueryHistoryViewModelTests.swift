@@ -22,7 +22,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
             changed,
             QueryHistorySettings(enabled: true, retentionDays: 7, popularCount: 500, popularDays: 7)
         )
-        XCTAssertEqual(try QueryHistorySettings(persisted: changed.stateDictionary), changed)
+        XCTAssertNil(try coreRejection(of: changed))
     }
 
     func testLoweringRetentionKeepsALookBackThatStillFits() {
@@ -45,9 +45,7 @@ final class QueryHistoryViewModelTests: XCTestCase {
                     enabled: true, retentionDays: retention, popularCount: 250, popularDays: days)
                 for newRetention in QueryHistorySettings.retentionDayChoices {
                     let changed = settings.withRetentionDays(newRetention)
-                    XCTAssertEqual(
-                        try QueryHistorySettings(persisted: changed.stateDictionary), changed,
-                        "\(retention)/\(days) -> \(newRetention)")
+                    XCTAssertNil(try coreRejection(of: changed), "\(retention)/\(days) -> \(newRetention)")
                     XCTAssertEqual(changed.retentionDays, newRetention)
                     XCTAssertEqual(changed.popularCount, 250)
                 }
@@ -333,6 +331,16 @@ final class QueryHistoryViewModelTests: XCTestCase {
 
         XCTAssertNil(state.failureMessage)
         XCTAssertEqual(state.finishedCount, 1)
+    }
+
+    /// What the configuration core says of `settings` as a save sends them:
+    /// nil when it accepts them, else its rejection.
+    private func coreRejection(of settings: QueryHistorySettings) throws -> String? {
+        let op = "validate_history_settings"
+        let document = try JSONSerialization.data(withJSONObject: settings.stateDictionary)
+        return try ConfigOp.store(["op": op], doc1: document)
+            .flatMap { ConfigOp.nullableString($0, "error", op: op) }
+            .get()
     }
 
     private func entries(ids: [Int]) -> [QueryHistoryLog.Entry] {

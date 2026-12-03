@@ -31,8 +31,8 @@ pub type ServfailCallback =
 pub type LogCallback = extern "C" fn(level: i32, target: *const c_char, message: *const c_char);
 
 // ArcSwap<Option<Fn>> rather than `OnceLock<Fn>` because the Swift host
-// re-registers callbacks on every `start()`, and the agent reuses the loaded
-// dylib across stop/start cycles. A second `OnceLock::set` fails silently and
+// re-registers callbacks on every `ResolverModule.ensureCallbacksRegistered()`,
+// and the agent reuses the loaded dylib across stop/start cycles. A second `OnceLock::set` fails silently and
 // leaves the new cycle on the first cycle's callbacks, which would drop
 // observability if the host ever passed different ones.
 static QUERY_CB: OnceLock<ArcSwap<Option<QueryCallback>>> = OnceLock::new();

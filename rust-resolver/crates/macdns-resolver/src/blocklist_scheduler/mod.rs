@@ -7,8 +7,7 @@
 //! 1. `configure_from_state` loads LMDB synchronously and stores the paths in the slot.
 //! 2. `start_for_session` spawns the refresh loop. The host calls it after `NetworkReadySignal`.
 //!
-//! Swift drives them through `dns_configure_blocklist_from_state` and
-//! `dns_start_blocklist_scheduler_for_session`.
+//! The agent engine drives them through `ResolverBackendImpl` (`agent_ffi.rs`).
 //!
 //! Lock order, for every path that reads the selection and publishes from it:
 //! `state.json.lock` -> `commit_guard` -> `BLOCKLIST_PUBLISH_LOCK` ->
@@ -76,7 +75,7 @@ fn pause_before_commit_for_test() {
 }
 
 static SCHEDULER: OnceLock<Mutex<Option<SchedulerState>>> = OnceLock::new();
-/// The unified session generation bound by `dns_init` via `activate_session`.
+/// The unified session generation bound by `dns_init_in_process` via `activate_session`.
 static LIVE_GENERATION: Mutex<Option<Generation>> = Mutex::new(None);
 // Periodic refresh and "Update Now" share temp and current paths, so the
 // whole download/build/publish/reload sequence is serialized, not only the
@@ -115,7 +114,7 @@ pub(crate) enum SessionBlocklistResult {
     Error(BlocklistError),
 }
 
-/// One session lifetime. `dns_init` binds a single `session_generation` via
+/// One session lifetime. `dns_init_in_process` binds a single `session_generation` via
 /// `activate_session(id)`, and shutdown retires it under `commit_guard()`.
 /// Every refresh operation carries the generation that started it: aborting the
 /// scheduler task cannot cancel a `spawn_blocking` closure that already
@@ -175,7 +174,7 @@ fn refresh_jitter() -> Duration {
     Duration::from_secs(rng().random_range(0..=300))
 }
 
-/// Binds the scheduler to the single session generation produced by `dns_init`.
+/// Binds the scheduler to the single session generation produced by `dns_init_in_process`.
 pub(crate) fn activate_session(session_id: u64) {
     let _commit = downloader::commit_guard();
     let mut guard = LIVE_GENERATION.lock().unwrap_or_else(|p| p.into_inner());
@@ -237,12 +236,9 @@ fn acquire_host_state_lock(
                 );
                 Ok(None)
             }
-            LockErrorKind::InvalidPath
-            | LockErrorKind::UnknownToken
-            | LockErrorKind::Unsupported => Err(BlocklistError::Config(format!(
-                "cannot lock {}: {error}",
-                state_path.display()
-            ))),
+            LockErrorKind::InvalidPath | LockErrorKind::Unsupported => Err(BlocklistError::Config(
+                format!("cannot lock {}: {error}", state_path.display()),
+            )),
         },
     }
 }
@@ -965,7 +961,7 @@ pub(crate) fn stamp_last_updated_if_current(
 
 /// [`stamp_last_updated_if_current`] for a refresh of the live generation
 /// completing now, at `cf_time`. `None` when no generation is live.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn stamp_refresh_for_active_session(
     state_path: &Path,
     cf_time: f64,
@@ -1354,8 +1350,8 @@ mod tests {
         let _state_guard = crate::state::test_lock();
         crate::dns_shutdown(1);
         stop();
-        assert_eq!(crate::dns_init(0), 1);
-        let gen = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen = crate::current_session_generation_in_process();
         assert!(gen > 0);
         let res = force_update_for_session(gen);
         assert!(res.is_err(), "force_update without configure must error");
@@ -1794,8 +1790,8 @@ mod tests {
         let _state_guard = crate::state::test_lock();
         crate::dns_shutdown(1);
         stop();
-        assert_eq!(crate::dns_init(0), 1);
-        let gen = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen = crate::current_session_generation_in_process();
         assert!(gen > 0);
         let res = start_for_session(gen);
         assert!(res.is_err(), "start without configure must error");
@@ -1832,8 +1828,8 @@ mod tests {
         let settings_path = dir.join("blocklist_settings.json");
         write_settings(&settings_path, &dir, "ads_tracking", "multi");
 
-        assert_eq!(crate::dns_init(0), 1);
-        let gen1 = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen1 = crate::current_session_generation_in_process();
         assert!(gen1 > 0);
         assert!(matches!(
             configure_from_state(&state_for(&settings_path), &dir, gen1),
@@ -1854,8 +1850,8 @@ mod tests {
             .expect("delayed start_for_session must reach hook");
 
         assert_eq!(crate::dns_shutdown(1), 1);
-        assert_eq!(crate::dns_init(0), 1);
-        let gen2 = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen2 = crate::current_session_generation_in_process();
         assert!(gen2 > gen1);
         assert!(matches!(
             configure_from_state(&state_for(&settings_path), &dir, gen2),
@@ -1920,11 +1916,11 @@ mod tests {
             write_settings(&settings_path, &dir, "ads_tracking", "multi");
             let state_path = state_for(&settings_path);
 
-            assert_eq!(crate::dns_init(0), 1);
+            assert_eq!(crate::dns_init_guarded(0), 1);
             let commit = downloader::commit_guard();
             // The held commit guard keeps the stop from retiring the
             // generation, so it hands the drain to its finalizer.
-            assert_eq!(crate::dns_shutdown_with_timeout(1, 50), 0);
+            assert_eq!(crate::dns_shutdown_with_timeout_inner(true, 50), 0);
             assert_eq!(crate::dns_lifecycle_state(), 2);
 
             let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
@@ -1932,27 +1928,19 @@ mod tests {
             *TEST_SESSION_CALL_BEFORE_COMMIT_HOOK
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
-            let state_c = std::ffi::CString::new(state_path.to_str().unwrap()).unwrap();
-            let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+            let (call_state, call_dir) = (state_path.clone(), dir.clone());
             let call = std::thread::spawn(move || {
-                // SAFETY: both pointers are NUL-terminated and outlive the call.
-                unsafe {
-                    if configure {
-                        crate::dns_configure_blocklist_from_state(
-                            state_c.as_ptr(),
-                            dir_c.as_ptr(),
-                            0,
-                        )
-                    } else {
-                        crate::dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0)
-                    }
-                }
+                crate::blocklist_result_code(if configure {
+                    configure_from_state(&call_state, &call_dir, 0)
+                } else {
+                    reload_from_state(&call_state, &call_dir, 0)
+                })
             });
             // A call admitted on the wrong classification reaches the hook
             // and then waits for the commit guard past the drain.
             let _ = entered_rx.recv_timeout(Duration::from_millis(300));
             drop(commit);
-            assert_eq!(crate::dns_wait_until_stopped(5_000), 1);
+            assert_eq!(crate::wait_until_stopped_inner(5_000), 1);
             let _ = resume_tx.send(());
             let rc = call.join().unwrap();
             *TEST_SESSION_CALL_BEFORE_COMMIT_HOOK
@@ -2373,8 +2361,8 @@ mod tests {
         let state = temp.path().join("state.json");
         write_state(&state, 1, &[category_value("ads_tracking", "multi", true)]);
 
-        assert_eq!(crate::dns_init(0), 1);
-        let gen = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen = crate::current_session_generation_in_process();
         assert!(matches!(
             configure_from_state(&state, &dir, gen),
             SessionBlocklistResult::Ok
@@ -2400,7 +2388,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
 
         let started = Instant::now();
-        assert_eq!(crate::dns_shutdown_with_timeout(1, 2_000), 1);
+        assert_eq!(crate::dns_shutdown_with_timeout_inner(true, 2_000), 1);
         assert!(started.elapsed() < Duration::from_secs(2));
         assert_eq!(worker.join().unwrap(), Ok(false));
         assert_eq!(
@@ -2517,20 +2505,14 @@ mod tests {
         )
         .unwrap();
         let before = std::fs::read(&state).unwrap();
-        let state_c = std::ffi::CString::new(state.to_str().unwrap()).unwrap();
-        let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-
-        // SAFETY: both pointers are NUL-terminated and outlive the calls.
-        unsafe {
-            assert_eq!(
-                crate::dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                1
-            );
-            assert_eq!(
-                crate::dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                1
-            );
-        }
+        assert_eq!(
+            crate::blocklist_result_code(configure_from_state(&state, &dir, 0)),
+            1
+        );
+        assert_eq!(
+            crate::blocklist_result_code(reload_from_state(&state, &dir, 0)),
+            1
+        );
         assert_eq!(
             crate::blocklist::live_database_count(),
             1,
@@ -2590,17 +2572,11 @@ mod tests {
             std::fs::create_dir(&support).unwrap();
             prepare(&support);
             let before = tree_listing(&support);
-            let state_c =
-                std::ffi::CString::new(support.join("state.json").to_str().unwrap()).unwrap();
-            let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-
-            // SAFETY: both pointers are NUL-terminated and outlive the calls.
-            let rcs = unsafe {
-                [
-                    crate::dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                    crate::dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                ]
-            };
+            let state = support.join("state.json");
+            let rcs = [
+                crate::blocklist_result_code(configure_from_state(&state, &dir, 0)),
+                crate::blocklist_result_code(reload_from_state(&state, &dir, 0)),
+            ];
             let live_count = crate::blocklist::live_database_count();
             // The default profile's only published list is ads_tracking.
             let mut default_ads = state_source::default_profile(&dir).unwrap().config;
@@ -2641,23 +2617,12 @@ mod tests {
             &dir.join("ads_tracking_multi.db"),
             "0123456789abcdef0123456789abcdef",
         );
-        let state_c = std::ffi::CString::new("relative/state.json").unwrap();
-        let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-
-        // SAFETY: both pointers are NUL-terminated and outlive the calls.
-        let rcs = unsafe {
-            [
-                crate::dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                crate::dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-            ]
-        };
         for call in [configure_from_state, reload_from_state] {
             assert!(matches!(
                 call(Path::new("relative/state.json"), &dir, 0),
                 SessionBlocklistResult::Error(_)
             ));
         }
-        assert_eq!(rcs, [0, 0]);
         assert_eq!(crate::blocklist::live_database_count(), 0);
 
         stop();
@@ -2697,35 +2662,22 @@ mod tests {
                 category_value("gambling", "gambling", true),
             ],
         );
-        let state_c = std::ffi::CString::new(state.to_str().unwrap()).unwrap();
-        let dir_c = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
         let before = tree_listing(&dir);
         let state_before = std::fs::read(&state).unwrap();
 
-        assert_eq!(crate::dns_init(0), 1);
+        assert_eq!(crate::dns_init_guarded(0), 1);
         let commit = downloader::commit_guard();
-        assert_eq!(crate::dns_shutdown_with_timeout(1, 50), 0);
+        assert_eq!(crate::dns_shutdown_with_timeout_inner(true, 50), 0);
         assert_eq!(crate::dns_lifecycle_state(), 2);
         let (rc_tx, rc_rx) = std::sync::mpsc::channel();
-        let (state_ptr, dir_ptr) = (state_c.clone(), dir_c.clone());
+        let (call_state, call_dir) = (state.clone(), dir.clone());
         let call = std::thread::spawn(move || {
             for configure in [true, false] {
-                // SAFETY: both pointers are NUL-terminated and outlive the call.
-                let rc = unsafe {
-                    if configure {
-                        crate::dns_configure_blocklist_from_state(
-                            state_ptr.as_ptr(),
-                            dir_ptr.as_ptr(),
-                            0,
-                        )
-                    } else {
-                        crate::dns_reload_blocklist_from_state(
-                            state_ptr.as_ptr(),
-                            dir_ptr.as_ptr(),
-                            0,
-                        )
-                    }
-                };
+                let rc = crate::blocklist_result_code(if configure {
+                    configure_from_state(&call_state, &call_dir, 0)
+                } else {
+                    reload_from_state(&call_state, &call_dir, 0)
+                });
                 let _ = rc_tx.send(rc);
             }
         });
@@ -2733,11 +2685,11 @@ mod tests {
             rc_rx.recv_timeout(Duration::from_secs(2)),
             rc_rx.recv_timeout(Duration::from_secs(2)),
         ];
-        let draining_force = crate::dns_force_blocklist_update_for_session(0);
+        let draining_force = crate::forced_refresh_code(0);
         let draining_count = crate::blocklist::live_database_count();
         let draining_slot = has_scheduler_slot_for_test();
         drop(commit);
-        assert_eq!(crate::dns_wait_until_stopped(5_000), 1);
+        assert_eq!(crate::wait_until_stopped_inner(5_000), 1);
         call.join().unwrap();
         assert_eq!(draining_rcs, [Ok(3), Ok(3)]);
         assert_eq!(draining_force, -1);
@@ -2745,20 +2697,17 @@ mod tests {
         assert!(!draining_slot);
 
         assert_eq!(crate::dns_lifecycle_state(), 0);
-        // SAFETY: both pointers are NUL-terminated and outlive the calls.
-        unsafe {
-            assert_eq!(
-                crate::dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                1
-            );
-            assert_eq!(crate::blocklist::live_database_count(), 1);
-            assert_eq!(
-                crate::dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0),
-                1
-            );
-        }
+        assert_eq!(
+            crate::blocklist_result_code(configure_from_state(&state, &dir, 0)),
+            1
+        );
         assert_eq!(crate::blocklist::live_database_count(), 1);
-        assert_eq!(crate::dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(
+            crate::blocklist_result_code(reload_from_state(&state, &dir, 0)),
+            1
+        );
+        assert_eq!(crate::blocklist::live_database_count(), 1);
+        assert_eq!(crate::forced_refresh_code(0), -1);
         assert!(slot()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2791,11 +2740,11 @@ mod tests {
         let state = temp.path().join("state.json");
         write_state(&state, 1, &[category_value("ads_tracking", "multi", true)]);
 
-        assert_eq!(crate::dns_init(0), 1);
-        let gen1 = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen1 = crate::current_session_generation_in_process();
         assert_eq!(crate::dns_shutdown(1), 1);
-        assert_eq!(crate::dns_init(0), 1);
-        let gen2 = crate::dns_current_session_generation();
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        let gen2 = crate::current_session_generation_in_process();
         assert!(gen2 > gen1);
 
         for call in [configure_from_state, reload_from_state] {
@@ -2816,49 +2765,32 @@ mod tests {
         crate::blocklist::reset_for_tests(&[&published]);
     }
 
-    /// The hook Swift's `BlocklistSettingsTransactionPolicyTests` stamp
-    /// through: `1` for the live session, `0` once it stopped.
-    #[cfg(feature = "test-hooks")]
+    /// A refresh completion stamps `last_updated` only for the live session.
     #[test]
-    fn the_stamp_hook_writes_only_for_a_live_session() {
+    fn the_active_session_stamp_writes_only_for_a_live_session() {
         let _state_guard = crate::state::test_lock();
         crate::dns_shutdown(1);
         stop();
         let temp = TempDir::new().unwrap();
         let state = temp.path().join("state.json");
         write_state(&state, 1, &[category_value("ads_tracking", "multi", true)]);
-        let state_c = std::ffi::CString::new(state.to_str().unwrap()).unwrap();
 
-        // SAFETY: the pointer is NUL-terminated and outlives the calls.
-        unsafe {
-            assert_eq!(
-                crate::dns_test_blocklist_stamp_refresh_for_active_session(state_c.as_ptr(), 3.0),
-                0,
-                "no live session"
-            );
-            assert_eq!(crate::dns_init(0), 1);
-            assert_eq!(
-                crate::dns_test_blocklist_stamp_refresh_for_active_session(
-                    state_c.as_ptr(),
-                    786_000_000.5
-                ),
-                1
-            );
-            assert_eq!(
-                read_state(&state)["blocklist"]["last_updated"].as_f64(),
-                Some(786_000_000.5)
-            );
-            assert_eq!(crate::dns_shutdown(1), 1);
-            let stopped = std::fs::read(&state).unwrap();
-            assert_eq!(
-                crate::dns_test_blocklist_stamp_refresh_for_active_session(state_c.as_ptr(), 9.0),
-                0
-            );
-            assert_eq!(std::fs::read(&state).unwrap(), stopped);
-            assert_eq!(
-                crate::dns_test_blocklist_stamp_refresh_for_active_session(std::ptr::null(), 9.0),
-                -1
-            );
-        }
+        assert!(
+            stamp_refresh_for_active_session(&state, 3.0).is_none(),
+            "no live session"
+        );
+        assert_eq!(crate::dns_init_guarded(0), 1);
+        assert!(matches!(
+            stamp_refresh_for_active_session(&state, 786_000_000.5),
+            Some(StampResult::Written)
+        ));
+        assert_eq!(
+            read_state(&state)["blocklist"]["last_updated"].as_f64(),
+            Some(786_000_000.5)
+        );
+        assert_eq!(crate::dns_shutdown(1), 1);
+        let stopped = std::fs::read(&state).unwrap();
+        assert!(stamp_refresh_for_active_session(&state, 9.0).is_none());
+        assert_eq!(std::fs::read(&state).unwrap(), stopped);
     }
 }

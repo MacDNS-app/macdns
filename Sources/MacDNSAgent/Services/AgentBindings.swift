@@ -400,51 +400,6 @@ struct AgentBindings {
     }
 }
 
-/// Thread-safe RAII owner for an opaque `dns_agent_create` handle.
-///
-/// Creates the handle lazily on first use so a missing dylib at startup does
-/// not permanently poison the owner, and destroys it on `deinit`.
-final class AgentHandleBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private let configProvider: () -> Data?
-    private let dylib: CoreDylib
-    private var handle: UInt64 = 0
-
-    init(dylib: CoreDylib = .shared, configProvider: @escaping () -> Data?) {
-        self.dylib = dylib
-        self.configProvider = configProvider
-    }
-
-    var currentHandle: UInt64 {
-        lock.withLock { handle }
-    }
-
-    func ensureHandle() -> UInt64 {
-        lock.withLock {
-            if handle != 0 {
-                return handle
-            }
-            guard let config = configProvider() else {
-                return 0
-            }
-            let created = AgentBindings.create(config: config, dylib: dylib)
-            handle = created
-            return created
-        }
-    }
-
-    deinit {
-        let toDestroy = lock.withLock { () -> UInt64 in
-            let current = handle
-            handle = 0
-            return current
-        }
-        if toDestroy != 0 {
-            AgentBindings.destroy(handle: toDestroy, dylib: dylib)
-        }
-    }
-}
-
 /// Info.plist reader for the build-injected Keygen trial token.
 ///
 /// The token never lives in the repository. A build without it cannot create

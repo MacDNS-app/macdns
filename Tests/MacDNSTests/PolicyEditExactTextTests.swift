@@ -77,35 +77,6 @@ final class PolicyEditExactTextTests: XCTestCase {
             DNSOverride(id: id, domain: "t.example", value: Self.decomposedE, qtype: "TXT"))
     }
 
-    /// The Agent decides whether a retry is idempotent by comparing the
-    /// payloads with each spelling kept: retyping a name or a value in another
-    /// spelling is a different save, not the one already committed.
-    func testTheSavePayloadKeepsEachSpelling() throws {
-        let id = UUID().uuidString
-        func config(revision: Int, domain: String, value: String) -> [String: Any] {
-            [
-                "configRevision": revision,
-                "dnsOverrides": [["id": id, "domain": domain, "value": value, "qtype": "TXT", "enabled": true]],
-            ]
-        }
-        let persisted = config(revision: 5, domain: Self.kelvinName, value: Self.decomposedE)
-
-        XCTAssertEqual(
-            try PreparedSaveProbe.prepare(
-                incoming: config(revision: 4, domain: Self.kelvinName, value: Self.decomposedE),
-                persisted: persisted
-            ).status,
-            .alreadyCommitted
-        )
-        XCTAssertEqual(
-            try PreparedSaveProbe.prepare(
-                incoming: config(revision: 4, domain: Self.asciiName, value: Self.composedE),
-                persisted: persisted
-            ).status,
-            .conflict
-        )
-    }
-
     func testRetypingAZoneNameInASCIIIsSaved() async throws {
         let zone = ForwardZone(domain: Self.kelvinName, forwardIP: Self.target)
         let viewModel = try loadedViewModel(zones: [zone])

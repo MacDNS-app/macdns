@@ -26,7 +26,6 @@ final class ConfigOpTests: XCTestCase {
     func testPolicyMetadataMatchesTheSwiftCases() throws {
         let metadata = try PolicyMetadata.load().get()
         XCTAssertEqual(Set(metadata.dohDispatchModes), Set(DoHDispatchMode.allCases))
-        XCTAssertEqual(metadata.dohDispatchModes.map(\.ffiValue), [0, 1, 2])
         XCTAssertTrue(metadata.historyRetentionDayChoices.contains(metadata.historyDefault.retentionDays))
     }
 }

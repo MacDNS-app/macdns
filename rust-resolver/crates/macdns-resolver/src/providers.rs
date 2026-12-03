@@ -491,7 +491,7 @@ pub struct ProviderConn {
     /// Cancels the stuck-Warming watchdog armed for the current generation.
     /// Replaced on every arming and cancelled by every mutation of `inner`.
     warming_watchdog: Mutex<Option<CancellationToken>>,
-    /// Session scope owning this slot when built inside `dns_init`. `None` for
+    /// Session scope owning this slot when built inside `dns_init_in_process`. `None` for
     /// standalone unit-test pools built outside a resolver session.
     session_scope: Option<Arc<SessionScope>>,
     pub latency: LatencyWindow,
@@ -1831,7 +1831,7 @@ fn arm_stuck_warming_watchdog(
         );
     });
     if !spawned {
-        // No runtime to host the timer, as with `dns_init` before
+        // No runtime to host the timer, as with `dns_init_in_process` before
         // `start_runtime`. Leave nothing armed so the next arming is not
         // treated as a replacement. `maintenance_tick` is the backstop.
         conn.cancel_warming_watchdog();
@@ -2074,7 +2074,7 @@ fn local_doh_override() -> Option<LocalDohOverride> {
         .clone()
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn clear_local_doh_upstream() {
     *LOCAL_DOH_OVERRIDE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
@@ -2406,7 +2406,7 @@ impl ProviderPool {
     /// Builds the pool with every slot in `Warming` without spawning warm-up
     /// or maintenance tasks, so tests that observe initial state do not depend
     /// on whether a parallel test left the global runtime running.
-    /// `dns_init` follows it with `spawn_keepalive()`.
+    /// `dns_init_in_process` follows it with `spawn_keepalive()`.
     pub fn new() -> Self {
         Self::new_inner(None)
     }
@@ -2461,7 +2461,7 @@ impl ProviderPool {
 
     /// Starts one warm-up per conn, so the first user queries land on slots
     /// that already completed their handshake, and one maintenance loop per
-    /// provider that stops on `cancel`. Called once from `dns_init`.
+    /// provider that stops on `cancel`. Called once from `dns_init_in_process`.
     pub fn spawn_keepalive(&self, cancel: CancellationToken) {
         #[cfg(test)]
         let skip_warmup = SKIP_INIT_WARMUP_FOR_TEST.load(Ordering::Acquire);

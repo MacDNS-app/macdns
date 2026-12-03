@@ -9,10 +9,7 @@
 //! in `Sources/MacDNSAgent/Services/LicenseManager.swift`.
 
 use crate::fail_closed::LicenseOfflineProof;
-use crate::models::LicenseValidationReceipt;
-use crate::verifier::{
-    parse_iso8601_date, AuthoritativeEvidence, LicenseResponseVerifier, VerificationFailure,
-};
+use crate::verifier::parse_iso8601_date;
 use serde_json::{Map, Value};
 
 /// Semantic verdict parsed out of an already verified `validate-key` response.
@@ -78,20 +75,6 @@ pub fn is_trial_data(data: &Map<String, Value>, fingerprint: &str, policy_id: &s
     signed_license_key(data) == Some(fingerprint) && signed_policy == Some(policy_id)
 }
 
-/// Parses a `validate-key` response for a paid license key.
-///
-/// Keygen returns real license rejections as `200` + `meta.valid`/`meta.code`,
-/// so any other status is an availability or protocol problem and stays
-/// retryable instead of becoming a durable rejection.
-pub fn parse_key_validation_verdict(
-    data: &[u8],
-    status_code: i64,
-    now_unix: f64,
-    expected_key: Option<&str>,
-) -> KeyValidationVerdict {
-    parse_key_validation_verdict_inner(data, status_code, now_unix, false, expected_key, "")
-}
-
 /// Parses a paid `validate-key` response and enforces signed `meta.scope`
 /// binding (`product` and `fingerprint`) on authorizing verdicts (`Valid` and
 /// `MachineActivationRequired`), matching the check used for stored offline
@@ -137,32 +120,16 @@ pub fn parse_scoped_key_validation_verdict(
     verdict
 }
 
-/// Parameterized variant supporting the ABI op's optional trial policy check.
-pub fn parse_key_validation_verdict_with_policy(
+/// Parses a `validate-key` response for a paid license key.
+///
+/// Keygen returns real license rejections as `200` + `meta.valid`/`meta.code`,
+/// so any other status is an availability or protocol problem and stays
+/// retryable instead of becoming a durable rejection.
+pub fn parse_key_validation_verdict(
     data: &[u8],
     status_code: i64,
     now_unix: f64,
-    is_trial: bool,
     expected_key: Option<&str>,
-    trial_policy_id: &str,
-) -> KeyValidationVerdict {
-    parse_key_validation_verdict_inner(
-        data,
-        status_code,
-        now_unix,
-        is_trial,
-        expected_key,
-        trial_policy_id,
-    )
-}
-
-fn parse_key_validation_verdict_inner(
-    data: &[u8],
-    status_code: i64,
-    now_unix: f64,
-    is_trial: bool,
-    expected_key: Option<&str>,
-    trial_policy_id: &str,
 ) -> KeyValidationVerdict {
     if status_code != 200 {
         return KeyValidationVerdict::ProtocolFailure(format!("API error: {status_code}"));
@@ -207,24 +174,14 @@ fn parse_key_validation_verdict_inner(
         }
     }
 
-    if let Some(data_obj) = data_object {
-        if is_trial {
-            if let Some(key) = expected_key {
-                if !is_trial_data(data_obj, key, trial_policy_id) {
-                    return KeyValidationVerdict::ProtocolFailure(
-                        "Response describes another license".to_string(),
-                    );
-                }
-            }
-        } else if let Some(key) = expected_key {
-            // Keygen omits the key only for legacy encrypted licenses, so an
-            // absent key cannot be held against the answer.
-            if let Some(signed_key) = signed_license_key(data_obj) {
-                if signed_key != key {
-                    return KeyValidationVerdict::ProtocolFailure(
-                        "Response describes another license".to_string(),
-                    );
-                }
+    if let (Some(data_obj), Some(key)) = (data_object, expected_key) {
+        // Keygen omits the key only for legacy encrypted licenses, so an
+        // absent key cannot be held against the answer.
+        if let Some(signed_key) = signed_license_key(data_obj) {
+            if signed_key != key {
+                return KeyValidationVerdict::ProtocolFailure(
+                    "Response describes another license".to_string(),
+                );
             }
         }
     }
@@ -400,28 +357,6 @@ pub fn offline_proof_from_body(
         validated_at: validated_at_unix,
         expires_at,
     })
-}
-
-/// Verifies a stored receipt's Ed25519 signature and extracts its offline proof.
-pub fn verify_and_extract_offline_proof(
-    verifier: &LicenseResponseVerifier,
-    receipt: &LicenseValidationReceipt,
-    validate_key_url: &str,
-    license_key: Option<&str>,
-    fingerprint: &str,
-    trial_policy_id: &str,
-    product_id: &str,
-) -> Result<(AuthoritativeEvidence, Option<LicenseOfflineProof>), VerificationFailure> {
-    let evidence = verifier.verify_stored_receipt(receipt, "POST", validate_key_url)?;
-    let proof = offline_proof_from_body(
-        &receipt.body,
-        evidence.server_time(),
-        license_key,
-        fingerprint,
-        trial_policy_id,
-        product_id,
-    );
-    Ok((evidence, proof))
 }
 
 #[cfg(test)]

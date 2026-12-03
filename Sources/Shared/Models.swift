@@ -63,15 +63,6 @@ public enum DoHDispatchMode: String, Codable, CaseIterable, Equatable, Hashable 
         }
     }
 
-    /// `PolicyMetadata` holds every case exactly once.
-    public var ffiValue: Int32 {
-        guard let index = PolicyMetadata.current.dohDispatchModes.firstIndex(of: self) else {
-            // Deliberate: `PolicyMetadata.decode` admits only metadata that lists every case.
-            preconditionFailure("policy metadata has no dispatch mode \(rawValue)")
-        }
-        return Int32(index)
-    }
-
     public static var defaultMode: DoHDispatchMode {
         PolicyMetadata.current.dohDefaultDispatchMode
     }

@@ -8,10 +8,9 @@ import XCTest
 
 @testable import MacDNSAgent
 
-/// Contract tests for `CoreDylib` (F0-03): single `dlopen` owner, 100% symbol
-/// coverage across `Sources/` + retained ABI exports, cold-load concurrency and
-/// missing -> restored recovery, stopped-resolver allowlist/history,
-/// same-port init -> stats -> shutdown -> restart, and port-0 UDP+TCP queries.
+/// Contract tests for `CoreDylib` (F0-03): single `dlopen` owner, every
+/// symbol `Sources/` binds resolves in the debug dylib, cold-load concurrency
+/// and missing -> restored recovery.
 final class CoreDylibContractTests: XCTestCase {
     private static let subprocessModeEnvKey = "MACDNS_COREDYLIB_SUBPROCESS_MODE"
     private static let subprocessResultFileEnvKey = "MACDNS_COREDYLIB_SUBPROCESS_RESULT"
@@ -101,60 +100,8 @@ final class CoreDylibContractTests: XCTestCase {
                 "knownSymbolPresent": knownSymbolPresent,
             ])
 
-        case "maintenance-timer-after-recovery", "maintenance-timer-stopped-before-recovery":
-            let restoredPath = try XCTUnwrap(ProcessInfo.processInfo.environment["MACDNS_TEST_DYLIB_PATH"])
-            let sink = ResolverLogLineSink()
-            ResolverModule.setResolverLogLineLogger(sink)
-            defer { ResolverModule.resetResolverLogLineLoggerToLive() }
-
-            setenv("MACDNS_TEST_DYLIB_PATH", "/nonexistent/macdns/libmacdns_resolver.dylib", 1)
-            ResolverModule.shared.startMaintenanceTimer()
-            let loadedAtBoot = CoreDylib.shared.currentLoadedPath != nil
-            if mode == "maintenance-timer-stopped-before-recovery" {
-                ResolverModule.shared.stopMaintenanceTimer()
-            }
-
-            setenv("MACDNS_TEST_DYLIB_PATH", restoredPath, 1)
-            let recovered = ResolverModule.shared.canApplyResolverOptions(.default)
-            let armedByRecovery = sink.contains(Self.maintenanceTimerStartedLine)
-
-            // Proves the sink observes the line, so `armedByRecovery == false`
-            // in the stop mode cannot come from a silent log pipeline.
-            ResolverModule.shared.startMaintenanceTimer()
-            let armedByExplicitStart = sink.contains(Self.maintenanceTimerStartedLine)
-            ResolverModule.shared.stopMaintenanceTimer()
-
-            writeOutcome([
-                "loadedAtBoot": loadedAtBoot,
-                "recovered": recovered,
-                "armedByRecovery": armedByRecovery,
-                "armedByExplicitStart": armedByExplicitStart,
-            ])
-
         default:
             XCTFail("Unknown subprocess mode: \(mode)")
-        }
-    }
-
-    private static let maintenanceTimerStartedLine = "maintenance timer started"
-
-    /// Captures the Rust log lines that `ResolverModule.load()` routes through
-    /// its log callback. Rust writes them from its own threads.
-    private final class ResolverLogLineSink: ResolverLogLineLogging, @unchecked Sendable {
-        private let lock = NSLock()
-        private var lines: [String] = []
-
-        func error(_ message: String) { append(message) }
-        func warning(_ message: String) { append(message) }
-        func info(_ message: String) { append(message) }
-        func debug(_ message: String) { append(message) }
-
-        func contains(_ fragment: String) -> Bool {
-            lock.withLock { lines.contains { $0.contains(fragment) } }
-        }
-
-        private func append(_ line: String) {
-            lock.withLock { lines.append(line) }
         }
     }
 
@@ -194,7 +141,7 @@ final class CoreDylibContractTests: XCTestCase {
         XCTAssertTrue(releaseBlock.contains("PathResolver.resolverDylib"))
     }
 
-    func testAllProductionSymbolsInSourcesPlusRetainedExportsResolveInDebugDylib() throws {
+    func testAllProductionSymbolsInSourcesResolveInDebugDylib() throws {
         let extractedSymbols = try extractProductionSymbolsFromSources()
         XCTAssertFalse(extractedSymbols.isEmpty, "must discover sym(\"...\") calls in Sources/")
 
@@ -204,8 +151,7 @@ final class CoreDylibContractTests: XCTestCase {
             "Production Sources/ must never reference dns_test_* symbols: \(testHooksInSources)"
         )
 
-        var requiredSymbols = Set(extractedSymbols)
-        requiredSymbols.insert("dns_snapshot_cache")
+        let requiredSymbols = Set(extractedSymbols)
 
         let loadResult = CoreDylib.shared.ensureLoaded()
         switch loadResult {
@@ -222,8 +168,38 @@ final class CoreDylibContractTests: XCTestCase {
         }
         XCTAssertTrue(
             missing.isEmpty,
-            "Debug dylib is missing production/retained symbols: \(missing)"
+            "Debug dylib is missing production symbols: \(missing)"
         )
+    }
+
+    /// The other direction of `verify_build` in `Sources/MacDNS/Makefile`, on
+    /// every test run instead of only on a release build: apart from the
+    /// `dns_test_*` hooks, the dylib exports exactly what `Sources/` binds.
+    func testDebugDylibExportsOnlyWhatSourcesBindPlusTestHooks() throws {
+        let dylibPath = try requireDebugDylibPath()
+        let bound = Set(try extractProductionSymbolsFromSources())
+
+        let nm = Process()
+        nm.executableURL = URL(fileURLWithPath: "/usr/bin/nm")
+        nm.arguments = ["-gU", dylibPath]
+        let pipe = Pipe()
+        nm.standardOutput = pipe
+        try nm.run()
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        nm.waitUntilExit()
+        XCTAssertEqual(nm.terminationStatus, 0, "nm -gU failed for \(dylibPath)")
+
+        let exported = Set(
+            output.split(separator: "\n").compactMap { line -> String? in
+                let fields = line.split(separator: " ")
+                guard fields.count == 3, fields[1] == "T", fields[2].hasPrefix("_dns_") else { return nil }
+                return String(fields[2].dropFirst())
+            }
+        )
+        XCTAssertFalse(exported.isEmpty, "nm found no dns_* export in \(dylibPath)")
+        let unbound = exported.filter { !$0.hasPrefix("dns_test_") && !bound.contains($0) }
+        XCTAssertEqual(unbound.sorted(), [], "dns_* exports no Sources/ sym(\"...\") binds")
+        XCTAssertEqual(bound.subtracting(exported).sorted(), [], "symbols Sources/ binds that the dylib does not export")
     }
 
     func testColdLoadMissingPathAndBadPathProduceActionableErrorWithoutCaching() throws {
@@ -312,40 +288,6 @@ final class CoreDylibContractTests: XCTestCase {
         )
     }
 
-    /// The Agent asks for the hourly snapshot timer once, at boot. A boot-time
-    /// load failure must keep that request pending until the first successful
-    /// load, or the timer stays disarmed for the rest of the process.
-    func testMaintenanceTimerRequestedBeforeDylibLoadsArmsOnFirstSuccessfulLoad() throws {
-        let dylibPath = try requireDebugDylibPath()
-        let outcome = try runSubprocess(
-            mode: "maintenance-timer-after-recovery",
-            clearDylibEnv: false,
-            overrideDylibPath: dylibPath
-        )
-        XCTAssertEqual(outcome["loadedAtBoot"] as? Bool, false)
-        XCTAssertEqual(outcome["recovered"] as? Bool, true)
-        XCTAssertEqual(
-            outcome["armedByRecovery"] as? Bool, true,
-            "the first successful load must arm the timer requested while the dylib was missing"
-        )
-    }
-
-    func testMaintenanceTimerStoppedBeforeDylibLoadsStaysDisarmedAfterLoad() throws {
-        let dylibPath = try requireDebugDylibPath()
-        let outcome = try runSubprocess(
-            mode: "maintenance-timer-stopped-before-recovery",
-            clearDylibEnv: false,
-            overrideDylibPath: dylibPath
-        )
-        XCTAssertEqual(outcome["loadedAtBoot"] as? Bool, false)
-        XCTAssertEqual(outcome["recovered"] as? Bool, true)
-        XCTAssertEqual(
-            outcome["armedByRecovery"] as? Bool, false,
-            "a stop before the first successful load must clear the pending timer request"
-        )
-        XCTAssertEqual(outcome["armedByExplicitStart"] as? Bool, true)
-    }
-
     func testColdLoadConcurrencyReturnsSingleStableHandleAndNilForMissingSymbol() throws {
         let dylibPath = try requireDebugDylibPath()
         let outcome = try runSubprocess(
@@ -360,153 +302,6 @@ final class CoreDylibContractTests: XCTestCase {
         XCTAssertEqual(outcome["loadedPathPresent"] as? Bool, true)
         XCTAssertEqual(outcome["missingSymbolIsNil"] as? Bool, true)
         XCTAssertEqual(outcome["knownSymbolPresent"] as? Bool, true)
-    }
-
-    func testInitReadyStatsShutdownRestartSamePortAndStoppedAllowlistHistory() throws {
-        _ = try requireDebugDylibPath()
-        let tempDir = try makeTempDir()
-        let dohServer = try LocalDoHTestServer(tempDir: tempDir)
-        let blocklistServer = try LocalBlocklistTestServer(tempDir: tempDir)
-        let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-        let env = AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: port)
-        try env.ensureDirectoriesExist()
-
-        let module = ResolverModule(paths: env.resolverPaths)
-        defer {
-            _ = module.stop(force: true)
-            TestResolverHooks.resetAll()
-            dohServer.stop()
-            blocklistServer.stop()
-            ResolverModule.shared.configurePaths(.live)
-        }
-
-        try TestResolverHooks.installLoopbackHooks(
-            dohServer: dohServer,
-            blocklistServer: blocklistServer
-        )
-
-        // Stopped-resolver allowlist and history operations must succeed before init.
-        XCTAssertTrue(module.isStopped())
-        XCTAssertEqual(module.boundPort(), 0)
-        XCTAssertTrue(module.setAllowlistPath(env.allowlistDB))
-        XCTAssertTrue(module.replaceAllowedDomains(["allow-stopped.example"]))
-        switch module.listAllowedDomains() {
-        case .success(let domains):
-            XCTAssertEqual(domains, ["allow-stopped.example"])
-        case .failure(let err):
-            XCTFail("listAllowedDomains failed while stopped: \(err)")
-        }
-
-        XCTAssertTrue(module.configureHistory(.default))
-        let historyReq = try QueryHistoryRequest(.status).encoded()
-        let historyResp = module.queryHistory(historyReq)
-        let historyObj = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: historyResp) as? [String: Any]
-        )
-        XCTAssertNotEqual(historyObj["status"] as? String, "error")
-        XCTAssertTrue(
-            historyObj["status"] as? String == "disabled" || historyObj["status"] as? String == "ok",
-            "unexpected stopped history status: \(historyObj)"
-        )
-
-        // First session: init -> ready -> stats -> shutdown
-        try module.start(port: port, options: .default)
-        XCTAssertTrue(module.isRunning())
-        XCTAssertEqual(module.lifecycleState(), .serving)
-        XCTAssertEqual(module.boundPort(), port)
-        let firstSession = module.currentSessionGeneration()
-        XCTAssertGreaterThan(firstSession, 0)
-        XCTAssertNotNil(module.statsSnapshot())
-
-        XCTAssertTrue(module.stop(force: true))
-        XCTAssertTrue(module.isStopped())
-        XCTAssertEqual(module.boundPort(), 0)
-        XCTAssertEqual(module.currentSessionGeneration(), 0)
-
-        // Immediate restart on the exact same port.
-        try module.start(port: port, options: .default)
-        XCTAssertTrue(module.isRunning())
-        XCTAssertEqual(module.lifecycleState(), .serving)
-        XCTAssertEqual(module.boundPort(), port)
-        let secondSession = module.currentSessionGeneration()
-        XCTAssertGreaterThan(secondSession, firstSession)
-        XCTAssertNotNil(module.statsSnapshot())
-
-        XCTAssertTrue(module.stop(force: true))
-        XCTAssertTrue(module.isStopped())
-        XCTAssertEqual(module.boundPort(), 0)
-    }
-
-    func testPortZeroBindsEphemeralPortAndServesRealUDPAndTCPQueries() throws {
-        _ = try requireDebugDylibPath()
-        let tempDir = try makeTempDir()
-        let dohServer = try LocalDoHTestServer(tempDir: tempDir)
-        let blocklistServer = try LocalBlocklistTestServer(tempDir: tempDir)
-        let env = AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: 0)
-        try env.ensureDirectoriesExist()
-
-        let module = ResolverModule(paths: env.resolverPaths)
-        defer {
-            _ = module.stop(force: true)
-            TestResolverHooks.resetAll()
-            dohServer.stop()
-            blocklistServer.stop()
-            ResolverModule.shared.configurePaths(.live)
-        }
-
-        try TestResolverHooks.installLoopbackHooks(
-            dohServer: dohServer,
-            blocklistServer: blocklistServer
-        )
-
-        try module.start(port: 0, options: .default)
-        XCTAssertTrue(module.isRunning())
-        XCTAssertEqual(module.lifecycleState(), .serving)
-
-        let boundPort = module.boundPort()
-        XCTAssertGreaterThan(boundPort, 0, "port: 0 must bind an ephemeral non-zero port")
-
-        let udpReply = try XCTUnwrap(
-            LoopbackDNSQueryClient.sendUDPAQuery(
-                domain: "udp-port0.private.macdns-test.com",
-                port: boundPort
-            ),
-            "UDP A query to 127.0.0.1:\(boundPort) must return a reply"
-        )
-        XCTAssertEqual(udpReply[3] & 0x0F, 0, "UDP A query must return NOERROR")
-        XCTAssertEqual(
-            LoopbackDNSQueryClient.parseARecords(from: udpReply),
-            [[93, 184, 216, 34]],
-            "UDP A answer must match controlled local DoH upstream"
-        )
-
-        let tcpReply = try XCTUnwrap(
-            LoopbackDNSQueryClient.sendTCPAQuery(
-                domain: "tcp-port0.private.macdns-test.com",
-                port: boundPort
-            ),
-            "TCP A query (2-byte length prefix) to 127.0.0.1:\(boundPort) must return a reply"
-        )
-        XCTAssertEqual(tcpReply[3] & 0x0F, 0, "TCP A query must return NOERROR")
-        XCTAssertEqual(
-            LoopbackDNSQueryClient.parseARecords(from: tcpReply),
-            [[93, 184, 216, 34]],
-            "TCP A answer must match controlled local DoH upstream"
-        )
-
-        let queriedNames = dohServer.queriedNames()
-        XCTAssertTrue(
-            queriedNames.contains("udp-port0.private.macdns-test.com"),
-            "UDP query must hit local DoH upstream, got: \(queriedNames)"
-        )
-        XCTAssertTrue(
-            queriedNames.contains("tcp-port0.private.macdns-test.com"),
-            "TCP query must hit local DoH upstream, got: \(queriedNames)"
-        )
-
-        XCTAssertTrue(module.stop(force: true))
-        XCTAssertTrue(module.isStopped())
-        XCTAssertEqual(module.boundPort(), 0)
     }
 
     // MARK: - Helpers

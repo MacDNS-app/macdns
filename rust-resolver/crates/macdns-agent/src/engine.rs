@@ -17,18 +17,17 @@ use crate::lifecycle::LifecycleState;
 use crate::network_ready::NetworkReadyGate;
 use crate::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
-    AllowlistResolverBackend, BlocklistResolverBackend, CaptiveDetectorBackend,
+    AllowlistResolverBackend, BlocklistResolverBackend, CaptiveDetectorBackend, LicenseAdmission,
     NoopCaptiveDetector, ResolverLifecycleState, SessionBlocklistApplyResult,
     SessionBlocklistUpdateResult, UpdateHttpTransport,
 };
 use crate::update_checker::{
-    CancelToken, ReqwestUpdateHttpTransport, UpdateChecker, UpdateInfo, APPCAST_FEED_URL,
-    CHECK_INTERVAL_SECS,
+    CancelToken, UpdateChecker, UpdateInfo, APPCAST_FEED_URL, CHECK_INTERVAL_SECS,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default local resolver port matching `MacDNSAgent` live configuration.
 pub const DEFAULT_RESOLVER_PORT: u16 = 5335;
@@ -50,7 +49,6 @@ pub struct AgentEngineConfig {
     pub appcast_feed_url: String,
     pub captive_protection_restore_retry_interval: Duration,
     pub max_captive_resolver_preparation_failures: i32,
-    pub use_host_license_admission: bool,
 }
 
 impl AgentEngineConfig {
@@ -74,7 +72,6 @@ impl AgentEngineConfig {
             ),
             max_captive_resolver_preparation_failures:
                 DEFAULT_MAX_CAPTIVE_RESOLVER_PREPARATION_FAILURES,
-            use_host_license_admission: true,
         }
     }
 }
@@ -165,7 +162,7 @@ pub struct AgentEngine {
     pub(crate) lifecycle_cv: Condvar,
     pub(crate) captive_detector: RwLock<Arc<dyn CaptiveDetectorBackend>>,
     pub(crate) captive_orch: CaptiveOrchState,
-    pub(crate) license_manager: RwLock<Option<macdns_license::manager::LicenseManager>>,
+    pub(crate) license: RwLock<Option<Arc<dyn LicenseAdmission>>>,
     pub(crate) license_runtime: RwLock<Option<tokio::runtime::Handle>>,
 }
 
@@ -174,13 +171,15 @@ impl AgentEngine {
     ///
     /// Call [`Self::bootstrap_required_files`], [`Self::configure_history_at_launch`],
     /// or [`Self::initialize_launch`] when ready to run startup initialization.
+    /// `update_transport` is the platform transport (macOS `URLSession`, which
+    /// honors the system proxy and PAC). Nothing here builds its own.
     pub fn new(
         config: AgentEngineConfig,
         resolver: Arc<dyn AgentResolverBackend>,
         host: Arc<dyn AgentPlatformHost>,
         clock: Arc<dyn AgentClock>,
         network_ready_gate: NetworkReadyGate,
-        update_transport: Option<Arc<dyn UpdateHttpTransport>>,
+        update_transport: Arc<dyn UpdateHttpTransport>,
         runtime_handle: Option<tokio::runtime::Handle>,
     ) -> Self {
         let state_file_str = config.state_file.to_string_lossy().into_owned();
@@ -206,28 +205,19 @@ impl AgentEngine {
         let allowlist =
             AllowlistOrchestrator::new(Arc::new(AllowlistResolverAdapter(Arc::clone(&resolver))));
 
-        let update_checker = if config.update_checker_enabled {
-            let transport = update_transport.or_else(|| {
-                ReqwestUpdateHttpTransport::new()
-                    .ok()
-                    .map(|t| Arc::new(t) as Arc<dyn UpdateHttpTransport>)
-            });
-            transport.map(|transport| {
-                let version_host = Arc::clone(&host);
-                let notify_host = Arc::clone(&host);
-                let checker = Arc::new(UpdateChecker::new(
-                    config.appcast_feed_url.clone(),
-                    transport,
-                    Arc::new(move || version_host.current_bundle_version()),
-                ));
-                checker.set_on_update_available(Some(Arc::new(move || {
-                    notify_host.on_update_available();
-                })));
-                checker
-            })
-        } else {
-            None
-        };
+        let update_checker = config.update_checker_enabled.then(|| {
+            let version_host = Arc::clone(&host);
+            let notify_host = Arc::clone(&host);
+            let checker = Arc::new(UpdateChecker::new(
+                config.appcast_feed_url.clone(),
+                update_transport,
+                Arc::new(move || version_host.current_bundle_version()),
+            ));
+            checker.set_on_update_available(Some(Arc::new(move || {
+                notify_host.on_update_available();
+            })));
+            checker
+        });
 
         Self {
             config,
@@ -246,7 +236,7 @@ impl AgentEngine {
             lifecycle_cv: Condvar::new(),
             captive_detector: RwLock::new(Arc::new(NoopCaptiveDetector)),
             captive_orch: CaptiveOrchState::default(),
-            license_manager: RwLock::new(None),
+            license: RwLock::new(None),
             license_runtime: RwLock::new(None),
         }
     }
@@ -348,6 +338,29 @@ impl AgentEngine {
         if self.config.maintenance_enabled {
             self.resolver.start_maintenance_timer();
         }
+    }
+
+    /// Boot sequence the platform shell runs once after [`Self::initialize_launch`]:
+    /// copies the `state.json` allowlist into LMDB, loads the persisted license,
+    /// then restores services when `isEnabled` is set. The restore reads the
+    /// license state, so it runs last. Returns whether services were restored.
+    pub async fn launch(self: &Arc<Self>) -> bool {
+        let engine = Arc::clone(self);
+        let prepared = tokio::task::spawn_blocking(move || {
+            let started_at = Instant::now();
+            engine.sync_allowlist_to_lmdb();
+            log::info!(
+                "Allowlist startup sync completed in {:.1}s",
+                started_at.elapsed().as_secs_f64()
+            );
+            engine.license_initialize();
+        })
+        .await;
+        if let Err(err) = prepared {
+            log::error!("Launch stopped before restoring services: {err}");
+            return false;
+        }
+        self.restore_services_if_enabled_async().await
     }
 
     pub fn config(&self) -> &AgentEngineConfig {

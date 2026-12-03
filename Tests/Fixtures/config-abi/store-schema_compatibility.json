@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: ConfigSchemaPolicy.compatibility.",
+    "Rust: the schema rule macdns-config applies on reads and bootstrap. Exercised by the Rust fixture runner.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "schema_compatibility",

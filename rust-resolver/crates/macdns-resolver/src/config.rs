@@ -42,11 +42,12 @@ pub enum DispatchMode {
 }
 
 impl DispatchMode {
-    pub fn from_ffi(value: i32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Parallel),
-            1 => Some(Self::StaggeredParallel),
-            2 => Some(Self::SequentialTimeout),
+    /// Parses a `doh_dispatch_mode_ids` entry of `macdns_config::policy_metadata`.
+    pub fn parse_raw(raw: &str) -> Option<Self> {
+        match raw {
+            "parallel" => Some(Self::Parallel),
+            "staggeredParallel" => Some(Self::StaggeredParallel),
+            "sequentialTimeout" => Some(Self::SequentialTimeout),
             _ => None,
         }
     }
@@ -77,7 +78,7 @@ pub fn canonicalize_provider_ids(raw: &[DoHProviderId]) -> Vec<DoHProviderId> {
 }
 
 /// Resolver options forwarded from the `state.json` toggles, set by
-/// `dns_set_resolver_options` before `dns_init`. `prefetch` refills an entry
+/// `dns_set_resolver_options_in_process` before `dns_init_in_process`. `prefetch` refills an entry
 /// in the background (`query.rs::prefetch_refill`) once it has
 /// `min(10s, TTL/3)` left, found by the periodic scan or by a cache hit, with
 /// one refill in flight per entry. Entries unused for 4 hours drop out,
@@ -186,8 +187,8 @@ mod policy_metadata_tests {
     };
 
     /// The App reads providers and dispatch modes from
-    /// `macdns_config::policy_metadata`, so the ids and FFI values the
-    /// resolver parses must be those.
+    /// `macdns_config::policy_metadata`, so the provider and dispatch mode ids
+    /// the resolver parses must be those.
     #[test]
     fn provider_ids_and_dispatch_values_match_policy_metadata() {
         let parsed = |ids: &[&str]| -> Vec<DoHProviderId> {
@@ -205,13 +206,13 @@ mod policy_metadata_tests {
             DispatchMode::StaggeredParallel,
             DispatchMode::SequentialTimeout,
         ];
-        assert_eq!(DOH_DISPATCH_MODE_IDS.len(), expected.len());
-        for (value, mode) in expected.into_iter().enumerate() {
-            assert_eq!(DispatchMode::from_ffi(value as i32), Some(mode));
-        }
         assert_eq!(
-            DispatchMode::from_ffi(DOH_DISPATCH_MODE_IDS.len() as i32),
-            None
+            DOH_DISPATCH_MODE_IDS
+                .iter()
+                .map(|id| DispatchMode::parse_raw(id))
+                .collect::<Vec<_>>(),
+            expected.map(Some).to_vec()
         );
+        assert_eq!(DispatchMode::parse_raw("roundRobin"), None);
     }
 }

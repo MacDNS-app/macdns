@@ -3,119 +3,38 @@
 
 import Darwin
 import Foundation
+import XCTest
 
 @testable import MacDNSAgent
 @testable import Shared
 
-/// Test-only `flock` helper moved out of `Shared` once production file locking
-/// moved into the Rust core.
-enum StateFileLock {
-    private static let registryLock = NSLock()
-    private static var processLocks: [String: NSRecursiveLock] = [:]
-    private static let recursionDepthKeyPrefix = "app.macdns.state-file-lock-depth."
+/// The `state.json` schema version this build writes
+/// (`macdns_config::store_revision`).
+let currentStateSchemaVersion = 1
 
-    private static func processLock(forKey key: String) -> NSRecursiveLock {
-        registryLock.lock()
-        defer { registryLock.unlock() }
-        if let existing = processLocks[key] { return existing }
-        let created = NSRecursiveLock()
-        processLocks[key] = created
-        return created
-    }
-
-    static func withExclusiveLock<T>(
+/// The Agent's `readFullConfig` reply for a `state.json`, as the engine builds
+/// it (`engine_read_full_config`), on a handle whose launch never ran: the
+/// file is read as it is, never bootstrapped, repaired or moved aside.
+enum AgentFullConfigRead {
+    static func response(
         stateFile: URL,
-        _ operation: () throws -> T
-    ) throws -> T {
-        let lockFile = stateFile.appendingPathExtension("lock")
-        let key = lockFile.resolvingSymlinksInPath().standardizedFileURL.path
-        let lock = processLock(forKey: key)
-        lock.lock()
-        defer { lock.unlock() }
-
-        let threadDictionary = Thread.current.threadDictionary
-        let recursionDepthKey = recursionDepthKeyPrefix + key
-        let recursionDepth = threadDictionary[recursionDepthKey] as? Int ?? 0
-        if recursionDepth > 0 {
-            threadDictionary[recursionDepthKey] = recursionDepth + 1
-            defer { threadDictionary[recursionDepthKey] = recursionDepth }
-            return try operation()
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> FullConfigReadResponse {
+        let config: [String: Any] = [
+            "state_file": stateFile.path,
+            "blocklists_dir": stateFile.deletingLastPathComponent().appendingPathComponent("blocklists").path,
+        ]
+        let handle = AgentBindings.create(config: try! JSONSerialization.data(withJSONObject: config))
+        defer { AgentBindings.destroy(handle: handle) }
+        guard handle != 0,
+            let reply = AgentBindings.commandRawDataObject(handle: handle, cmd: ["op": "engine_read_full_config"]),
+            let response = FullConfigReadResponse.decoded(from: reply)
+        else {
+            XCTFail("the engine gave no readFullConfig reply for \(stateFile.path)", file: file, line: line)
+            return FullConfigReadResponse(status: .ioFailure)
         }
-
-        let descriptor = lockFile.path.withCString {
-            Darwin.open($0, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        }
-        guard descriptor >= 0 else {
-            throw posixError(operation: "open", path: lockFile.path)
-        }
-        defer { Darwin.close(descriptor) }
-
-        guard flock(descriptor, LOCK_EX) == 0 else {
-            throw posixError(operation: "flock", path: lockFile.path)
-        }
-        threadDictionary[recursionDepthKey] = 1
-        defer {
-            threadDictionary.removeObject(forKey: recursionDepthKey)
-            flock(descriptor, LOCK_UN)
-        }
-        return try operation()
-    }
-
-    private static func posixError(
-        operation: String,
-        path: String
-    ) -> NSError {
-        let code = errno
-        return NSError(
-            domain: NSPOSIXErrorDomain,
-            code: Int(code),
-            userInfo: [
-                NSLocalizedDescriptionKey:
-                    "\(operation) failed for \(path): \(String(cString: strerror(code)))"
-            ]
-        )
-    }
-
-    /// Reads `stateFile` the way Foundation decodes it, under the in-process
-    /// lock and the `state.json.lock` flock. Tests only: production reads go
-    /// through the configuration core (`StateFileStore.loadRaw`).
-    static func load(stateFile: URL) -> StateFileLoadResult {
-        do {
-            return try withExclusiveLock(stateFile: stateFile) {
-                var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: stateFile.path, isDirectory: &isDirectory) else {
-                    return .missing
-                }
-                guard !isDirectory.boolValue else {
-                    return .ioFailure("State file path is a directory")
-                }
-                let data: Data
-                do {
-                    data = try Data(contentsOf: stateFile)
-                } catch {
-                    return .ioFailure(error.localizedDescription)
-                }
-                do {
-                    guard let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                        return .invalid("State file root is not a JSON object")
-                    }
-                    return .valid(config)
-                } catch {
-                    return .invalid(error.localizedDescription)
-                }
-            }
-        } catch {
-            return .ioFailure(error.localizedDescription)
-        }
-    }
-}
-
-extension ConfigSchemaPolicy {
-    /// `config` stamped with the current schema version, as the core writes it.
-    static func stamped(_ config: [String: Any]) -> [String: Any] {
-        var stamped = config
-        stamped[versionKey] = currentVersion
-        return stamped
+        return response
     }
 }
 
@@ -142,30 +61,11 @@ extension PathResolver {
     }
 }
 
-/// Classifies a save the way the Agent does (`prepare_full_config_save`).
-enum PreparedSaveProbe {
-    /// `incoming` against a `state.json` holding `persisted`, or against no
-    /// file when it is nil, in a temporary directory. The transaction is
-    /// discarded, so nothing is written.
-    static func prepare(
-        incoming: [String: Any],
-        persisted: [String: Any]?
-    ) throws -> StateFileStore.PreparedSave {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macdns-prepare-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let stateFile = directory.appendingPathComponent("state.json")
-        if let persisted {
-            try JSONSerialization.data(withJSONObject: persisted).write(to: stateFile)
-        }
-        let prepared = try StateFileStore.prepareFullConfigSave(
-            stateFile: stateFile,
-            payload: JSONSerialization.data(withJSONObject: incoming)
-        ).get()
-        if let transactionID = prepared.transactionID {
-            StateFileStore.discardTransaction(transactionID)
-        }
-        return prepared
-    }
+/// `license.json` as tests write it. The format belongs to `macdns-license`
+/// (`models.rs`), which reads every field as optional except `status`.
+struct LicenseFileFixture: Encodable {
+    var licenseKey: String? = nil
+    var licenseId: String? = nil
+    var status: LicenseStatus
+    var expiresAt: Date? = nil
 }

@@ -2774,7 +2774,7 @@ enum PrefetchOutcome {
 ///
 /// `cancel` comes from the runtime's global token so `dns_shutdown` aborts
 /// the refill. Otherwise the task could outlive the runtime teardown, hold
-/// cache or pool references after `clear_state` and race the next `dns_init`.
+/// cache or pool references after `clear_state` and race the next `dns_init_in_process`.
 async fn prefetch_refill(
     state: Arc<crate::state::ModuleState>,
     key: CacheKey,

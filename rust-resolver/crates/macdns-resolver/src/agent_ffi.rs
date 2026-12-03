@@ -16,20 +16,15 @@ use crate::http_transport_ffi::{
 };
 use crate::lmdb::DomainName;
 use macdns_agent::abi::{MAX_DOC_BYTES, MAX_DOC_DEPTH, MAX_META_BYTES, MAX_META_DEPTH};
-use macdns_agent::allowlist_ops::{
-    classify_allowlist, AllowlistClassification, AllowlistEntry, AllowlistOrchestrator,
-};
 use macdns_agent::blocklist_ops::{
-    BlocklistOrchestrator, BlocklistSettings, BlocklistSettingsMutation, BlocklistSettingsStore,
-    StagedBlocklistUpdate, StateFileBlocklistSettingsStore,
+    BlocklistSettings, BlocklistSettingsMutation, BlocklistSettingsStore,
+    StateFileBlocklistSettingsStore,
 };
 use macdns_agent::captive_orch::{
     format_detector_polling_notice, format_detector_transition_notice,
 };
 use macdns_agent::engine::{AgentEngine, AgentEngineConfig, DEFAULT_RESOLVER_PORT};
-use macdns_agent::lifecycle::{CaptiveBypassApprovalRecord, LifecycleState, RestoreSession};
 use macdns_agent::network_ready::NetworkReadyGate;
-use macdns_agent::policies::LicenseStatusChangeAction;
 use macdns_agent::traits::{
     AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
     BlocklistResolverBackend, CaptiveDetectorBackend, CaptivePortalStatus, CaptiveRecheckTrigger,
@@ -37,10 +32,12 @@ use macdns_agent::traits::{
     ResolverLifecycleState, ResolverOptions, ResolverStatsSnapshot, SessionBlocklistApplyResult,
     SessionBlocklistUpdateResult, SystemAgentClock,
 };
-use macdns_agent::update_checker::{UpdateChecker, UpdateInfo, APPCAST_FEED_URL};
+#[cfg(any(test, feature = "test-hooks"))]
+use macdns_agent::traits::{BoxFuture, LicenseAdmission};
+use macdns_agent::update_checker::{UpdateInfo, APPCAST_FEED_URL};
 use macdns_captive::connectivity::{
-    CaptiveConnectivityOutcome, CaptiveConnectivityPolicy, CaptiveHttpProbeEvidence,
-    DirectDoHProbeEvidence, NetworkDnsProbeEvidence, ResolverProbeAvailability,
+    CaptiveConnectivityPolicy, CaptiveHttpProbeEvidence, DirectDoHProbeEvidence,
+    NetworkDnsProbeEvidence, ResolverProbeAvailability,
 };
 use macdns_captive::detector::{
     CaptiveDetectorEvent, CaptiveDetectorHandle, CaptiveEventSink, CaptivePortalConfig,
@@ -49,7 +46,6 @@ use macdns_captive::detector::{
 #[cfg(test)]
 use macdns_captive::http_probe::ReqwestHttpProbeClient;
 use macdns_captive::http_probe::{TransportHttpProbeClient, DEFAULT_APPLE_PROBE_URL};
-use macdns_config::base64;
 use macdns_config::blocklist::LastUpdatedPolicy;
 use macdns_config::json_codec::{self, ParseError, RawJsonValue};
 use macdns_license::budget as license_budget;
@@ -69,6 +65,8 @@ use std::os::raw::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -91,7 +89,7 @@ pub type AgentHostCallback = extern "C" fn(
 );
 
 /// Persistent lightweight Tokio runtime dedicated to agent orchestration.
-/// Independent of `dns_init`/`dns_shutdown` so update checks and stopped-state
+/// Independent of `dns_init_in_process`/`dns_shutdown` so update checks and stopped-state
 /// blocklist/allowlist operations work across resolver restarts.
 static AGENT_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static AGENT_HTTP_TRANSPORT_CALLBACK: Mutex<Option<PlatformHttpTransportCallback>> =
@@ -158,28 +156,22 @@ extern "C" fn host_reply_sink_trampoline(
 
 struct FfiAgentPlatformHost {
     handle_id: u64,
-    use_host_config_core: bool,
-    has_host_on_network_ready: bool,
-    current_version: Arc<Mutex<String>>,
+    current_version: String,
 }
 
 impl FfiAgentPlatformHost {
-    fn new(
-        handle_id: u64,
-        use_host_config_core: bool,
-        has_host_on_network_ready: bool,
-        current_version: Arc<Mutex<String>>,
-    ) -> Self {
+    fn new(handle_id: u64, current_version: String) -> Self {
         Self {
             handle_id,
-            use_host_config_core,
-            has_host_on_network_ready,
             current_version,
         }
     }
 
+    /// Runs one host operation. `None` when no host callback is registered or
+    /// the host broke the contract by answering nothing or invalid JSON.
     fn call_host(&self, request: Value) -> Option<Value> {
         let cb = current_host_callback()?;
+        let op = request["op"].as_str().unwrap_or_default().to_owned();
         let req_bytes = serde_json::to_vec(&request).ok()?;
         let mut slot = HostReplySlot { bytes: None };
         let reply_ctx = (&mut slot as *mut HostReplySlot).cast::<c_void>();
@@ -190,23 +182,177 @@ impl FfiAgentPlatformHost {
             reply_ctx,
             host_reply_sink_trampoline,
         );
-        let raw = slot.bytes?;
-        serde_json::from_slice(&raw).ok()
+        let Some(raw) = slot.bytes else {
+            log::error!("agent host op {op} gave no reply");
+            return None;
+        };
+        match serde_json::from_slice(&raw) {
+            Ok(reply) => Some(reply),
+            Err(error) => {
+                log::error!("agent host op {op} replied with invalid JSON: {error}");
+                None
+            }
+        }
+    }
+}
+
+// Host reply parsing. Each reply key has one name and one JSON type. A missing
+// or wrong-typed key is a contract violation: it is logged with the op and the
+// key, and the field takes the safe default the engine already handles.
+
+fn reply_bool(op: &str, reply: &Value, key: &str) -> Option<bool> {
+    match reply.get(key) {
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => {
+            log::error!("agent host op {op} reply key {key} is not a boolean");
+            None
+        }
+        None => {
+            log::error!("agent host op {op} reply is missing key {key}");
+            None
+        }
+    }
+}
+
+/// A string or `null`. The outer `None` marks a contract violation.
+fn reply_optional_string(op: &str, reply: &Value, key: &str) -> Option<Option<String>> {
+    match reply.get(key) {
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        Some(Value::Null) => Some(None),
+        Some(_) => {
+            log::error!("agent host op {op} reply key {key} is not a string or null");
+            None
+        }
+        None => {
+            log::error!("agent host op {op} reply is missing key {key}");
+            None
+        }
+    }
+}
+
+fn reply_string(op: &str, reply: &Value, key: &str) -> Option<String> {
+    match reply.get(key) {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            log::error!("agent host op {op} reply key {key} is not a string");
+            None
+        }
+        None => {
+            log::error!("agent host op {op} reply is missing key {key}");
+            None
+        }
+    }
+}
+
+fn string_array(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn reply_string_array(op: &str, reply: &Value, key: &str) -> Option<Vec<String>> {
+    let Some(value) = reply.get(key) else {
+        log::error!("agent host op {op} reply is missing key {key}");
+        return None;
+    };
+    let parsed = string_array(value);
+    if parsed.is_none() {
+        log::error!("agent host op {op} reply key {key} is not an array of strings");
+    }
+    parsed
+}
+
+fn parse_ensure_directories_reply(reply: &Value) -> Result<(), String> {
+    const OP: &str = "ensure_directories_exist";
+    if reply_bool(OP, reply, "ok") != Some(false) {
+        return Ok(());
+    }
+    Err(reply_string(OP, reply, "error").unwrap_or_else(|| format!("{OP} failed")))
+}
+
+fn parse_started_reply(reply: &Value) -> bool {
+    reply_bool("start_network_monitor", reply, "started").unwrap_or(false)
+}
+
+fn parse_connected_reply(reply: &Value) -> bool {
+    reply_bool("is_network_connected", reply, "connected").unwrap_or(false)
+}
+
+fn parse_proxy_control_state_report(reply: &Value) -> ProxyControlStateReport {
+    const OP: &str = "proxy_control_state_report";
+    ProxyControlStateReport {
+        interception_state: reply_optional_string(OP, reply, "interception_state").flatten(),
+        interception_reason: reply_optional_string(OP, reply, "interception_reason").flatten(),
+        provider_version: reply_optional_string(OP, reply, "provider_version").flatten(),
+        unreachable: reply_bool(OP, reply, "unreachable"),
+    }
+}
+
+fn parse_network_identity_reply(reply: &Value) -> Option<String> {
+    reply_optional_string("current_network_identity", reply, "identity").flatten()
+}
+
+fn parse_dhcp_dns_servers_reply(reply: &Value) -> Vec<String> {
+    reply_string_array("dhcp_dns_servers", reply, "servers").unwrap_or_default()
+}
+
+fn parse_ephemeral_routes_reply(reply: &Value) -> Vec<EphemeralRoute> {
+    const OP: &str = "current_ephemeral_routes";
+    let Some(value) = reply.get("routes") else {
+        log::error!("agent host op {OP} reply is missing key routes");
+        return Vec::new();
+    };
+    let routes: Option<Vec<EphemeralRoute>> = value.as_array().and_then(|items| {
+        items
+            .iter()
+            .map(|item| {
+                Some(EphemeralRoute {
+                    domain: item.get("domain")?.as_str()?.to_owned(),
+                    servers: string_array(item.get("servers")?)?,
+                })
+            })
+            .collect()
+    });
+    routes.unwrap_or_else(|| {
+        log::error!(
+            "agent host op {OP} reply key routes is not an array of {{domain: string, servers: [string]}}"
+        );
+        Vec::new()
+    })
+}
+
+fn parse_network_profile_reply(reply: &Value) -> NetworkProfileSnapshot {
+    const OP: &str = "current_network_profile";
+    let interface_index = match reply.get("interface_index") {
+        Some(value) => value
+            .as_u64()
+            .and_then(|index| u32::try_from(index).ok())
+            .unwrap_or_else(|| {
+                log::error!("agent host op {OP} reply key interface_index is not a u32");
+                0
+            }),
+        None => {
+            log::error!("agent host op {OP} reply is missing key interface_index");
+            0
+        }
+    };
+    NetworkProfileSnapshot {
+        // An empty name is the host's way of saying no primary interface.
+        primary_interface: reply_string(OP, reply, "primary_interface")
+            .filter(|name| !name.is_empty()),
+        interface_index,
+        dns_servers: reply_string_array(OP, reply, "dns_servers").unwrap_or_default(),
+        has_ipv4: reply_bool(OP, reply, "has_ipv4").unwrap_or(false),
+        has_ipv6: reply_bool(OP, reply, "has_ipv6").unwrap_or(false),
     }
 }
 
 impl AgentPlatformHost for FfiAgentPlatformHost {
     fn ensure_directories_exist(&self) -> Result<(), String> {
-        let Some(reply) = self.call_host(json!({ "op": "ensure_directories_exist" })) else {
-            return Ok(());
-        };
-        if reply["ok"] == json!(false) {
-            return Err(reply["error"]
-                .as_str()
-                .unwrap_or("ensure_directories_exist failed")
-                .to_owned());
-        }
-        Ok(())
+        self.call_host(json!({ "op": "ensure_directories_exist" }))
+            .map_or(Ok(()), |reply| parse_ensure_directories_reply(&reply))
     }
 
     fn start_network_monitor(&self, lifecycle_generation: u64) -> bool {
@@ -214,8 +360,7 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
             "op": "start_network_monitor",
             "lifecycle_generation": lifecycle_generation,
         }))
-        .and_then(|v| v["started"].as_bool())
-        .unwrap_or(false)
+        .is_some_and(|reply| parse_started_reply(&reply))
     }
 
     fn stop_network_monitor(&self) {
@@ -235,8 +380,7 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
 
     fn is_network_connected(&self) -> bool {
         self.call_host(json!({ "op": "is_network_connected" }))
-            .and_then(|v| v["connected"].as_bool())
-            .unwrap_or(false)
+            .is_some_and(|reply| parse_connected_reply(&reply))
     }
 
     fn proxy_control_ensure_session(&self) {
@@ -248,18 +392,12 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
     }
 
     fn proxy_control_state_report(&self, timeout_ms: u64) -> ProxyControlStateReport {
-        let Some(reply) = self.call_host(json!({
+        self.call_host(json!({
             "op": "proxy_control_state_report",
             "timeout_ms": timeout_ms,
-        })) else {
-            return ProxyControlStateReport::default();
-        };
-        ProxyControlStateReport {
-            interception_state: reply["interception_state"].as_str().map(str::to_owned),
-            interception_reason: reply["interception_reason"].as_str().map(str::to_owned),
-            provider_version: reply["provider_version"].as_str().map(str::to_owned),
-            unreachable: reply["unreachable"].as_bool(),
-        }
+        }))
+        .map(|reply| parse_proxy_control_state_report(&reply))
+        .unwrap_or_default()
     }
 
     fn post_darwin_notification(&self, kind: DarwinNotificationKind) {
@@ -268,13 +406,10 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
             DarwinNotificationKind::ProxyDisable => "proxy_disable",
             DarwinNotificationKind::BypassEnable => "bypass_enable",
             DarwinNotificationKind::BypassDisable => "bypass_disable",
-            DarwinNotificationKind::WakeBypassProbe => "wake_bypass_probe",
             DarwinNotificationKind::CaptivePortalDetected => "captive_portal_detected",
             DarwinNotificationKind::CaptivePortalResolved => "captive_portal_resolved",
             DarwinNotificationKind::LicenseStatusChanged => "license_status_changed",
             DarwinNotificationKind::UpdateAvailable => "update_available",
-            DarwinNotificationKind::StateChanged => "state_changed",
-            DarwinNotificationKind::Custom(ref name) => name.as_str(),
         };
         let _ = self.call_host(json!({
             "op": "post_darwin_notification",
@@ -282,205 +417,111 @@ impl AgentPlatformHost for FfiAgentPlatformHost {
         }));
     }
 
-    fn license_cached_service_allowed(&self) -> bool {
-        self.call_host(json!({ "op": "license_cached_service_allowed" }))
-            .and_then(|v| v["allowed"].as_bool())
-            .unwrap_or(false)
-    }
-
-    fn license_set_services_running(&self, running: bool) {
-        let _ = self.call_host(json!({
-            "op": "license_set_services_running",
-            "running": running,
-        }));
-    }
-
     fn current_network_identity(&self) -> Option<String> {
         self.call_host(json!({ "op": "current_network_identity" }))
-            .and_then(|v| v["identity"].as_str().map(str::to_owned))
+            .and_then(|reply| parse_network_identity_reply(&reply))
     }
 
     fn dhcp_dns_servers(&self) -> Vec<String> {
         self.call_host(json!({ "op": "dhcp_dns_servers" }))
-            .and_then(|v| {
-                v["servers"].as_array().map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect()
-                })
-            })
+            .map(|reply| parse_dhcp_dns_servers_reply(&reply))
             .unwrap_or_default()
     }
 
     fn current_ephemeral_routes(&self) -> Vec<EphemeralRoute> {
-        let Some(reply) = self.call_host(json!({ "op": "current_ephemeral_routes" })) else {
-            return Vec::new();
-        };
-        let Some(items) = reply["routes"].as_array() else {
-            return Vec::new();
-        };
-        items
-            .iter()
-            .filter_map(|item| {
-                let domain = item["domain"].as_str()?.to_owned();
-                let servers: Vec<String> = if let Some(arr) = item["servers"].as_array() {
-                    arr.iter()
-                        .filter_map(|s| s.as_str().map(str::to_owned))
-                        .collect()
-                } else if let Some(ip) = item["forward_ip"]
-                    .as_str()
-                    .or_else(|| item["forwardIP"].as_str())
-                {
-                    vec![ip.to_owned()]
-                } else {
-                    Vec::new()
-                };
-                if servers.is_empty() {
-                    return None;
-                }
-                Some(EphemeralRoute { domain, servers })
-            })
-            .collect()
+        self.call_host(json!({ "op": "current_ephemeral_routes" }))
+            .map(|reply| parse_ephemeral_routes_reply(&reply))
+            .unwrap_or_default()
     }
 
     fn current_network_profile(&self) -> NetworkProfileSnapshot {
-        let Some(reply) = self.call_host(json!({ "op": "current_network_profile" })) else {
-            return NetworkProfileSnapshot::default();
-        };
-        let dns_servers = reply["dns_servers"]
-            .as_array()
-            .or_else(|| reply["resolvers"].as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let search_domains = reply["search_domains"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let primary_interface = reply["primary_interface"]
-            .as_str()
-            .or_else(|| reply["interface"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let interface_index = reply["interface_index"]
-            .as_u64()
-            .or_else(|| reply["interfaceIndex"].as_u64())
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        NetworkProfileSnapshot {
-            primary_interface,
-            interface_index,
-            network_identity: reply["network_identity"].as_str().map(str::to_owned),
-            dns_servers,
-            search_domains,
-            is_connected: reply["is_connected"].as_bool().unwrap_or(false),
-            has_ipv4: reply["has_ipv4"]
-                .as_bool()
-                .or_else(|| reply["ipv4"].as_bool())
-                .unwrap_or(false),
-            has_ipv6: reply["has_ipv6"]
-                .as_bool()
-                .or_else(|| reply["ipv6"].as_bool())
-                .unwrap_or(false),
-        }
-    }
-
-    fn license_reconcile_after_wake(&self) {
-        let _ = self.call_host(json!({ "op": "license_reconcile_after_wake" }));
+        self.call_host(json!({ "op": "current_network_profile" }))
+            .map(|reply| parse_network_profile_reply(&reply))
+            .unwrap_or_default()
     }
 
     fn emit_notice(&self, message: &str) {
         crate::log_hooks::emit_notice("macdns_agent", message);
     }
 
-    fn on_network_ready(
-        &self,
-        reason: &str,
-        stop_generation: u64,
-        captive_outcome_generation: u64,
-        network_ready_generation: u64,
-    ) -> bool {
-        let _ = self.call_host(json!({
-            "op": "on_network_ready",
-            "reason": reason,
-            "stop_generation": stop_generation,
-            "captive_outcome_generation": captive_outcome_generation,
-            "network_ready_generation": network_ready_generation,
-        }));
-        self.has_host_on_network_ready
-    }
-
-    fn config_validate_override(
-        &self,
-        meta: &[u8],
-        doc1: Option<&[u8]>,
-        doc2: Option<&[u8]>,
-    ) -> Option<Result<String, String>> {
-        if !self.use_host_config_core {
-            return None;
-        }
-        let Some(reply) = self.call_host(json!({
-            "op": "config_validate",
-            "meta_b64": base64::encode(meta),
-            "doc1_b64": doc1.map(base64::encode),
-            "doc2_b64": doc2.map(base64::encode),
-        })) else {
-            return Some(Err("host config_validate returned no reply".to_owned()));
-        };
-        if reply["ok"] == json!(true) {
-            if let Some(envelope_json) = reply["envelope_json"].as_str() {
-                return Some(Ok(envelope_json.to_owned()));
-            }
-            return Some(Err("host config_validate missing envelope_json".to_owned()));
-        }
-        Some(Err(reply["error"]
-            .as_str()
-            .unwrap_or("host config_validate failed")
-            .to_owned()))
-    }
-
-    fn config_store_override(
-        &self,
-        meta: &[u8],
-        doc1: Option<&[u8]>,
-        doc2: Option<&[u8]>,
-    ) -> Option<Result<String, String>> {
-        if !self.use_host_config_core {
-            return None;
-        }
-        let Some(reply) = self.call_host(json!({
-            "op": "config_store",
-            "meta_b64": base64::encode(meta),
-            "doc1_b64": doc1.map(base64::encode),
-            "doc2_b64": doc2.map(base64::encode),
-        })) else {
-            return Some(Err("host config_store returned no reply".to_owned()));
-        };
-        if reply["ok"] == json!(true) {
-            if let Some(envelope_json) = reply["envelope_json"].as_str() {
-                return Some(Ok(envelope_json.to_owned()));
-            }
-            return Some(Err("host config_store missing envelope_json".to_owned()));
-        }
-        Some(Err(reply["error"]
-            .as_str()
-            .unwrap_or("host config_store failed")
-            .to_owned()))
-    }
-
     fn current_bundle_version(&self) -> String {
-        self.current_version
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
+        self.current_version.clone()
     }
+}
+
+/// In-memory license verdict installed by the `test_license_allowed` handle
+/// config key, so hermetic tests start services without Keygen.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) struct InMemoryLicenseAdmission {
+    allowed: bool,
+    services_running: AtomicBool,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl InMemoryLicenseAdmission {
+    pub(crate) fn new(allowed: bool) -> Self {
+        Self {
+            allowed,
+            services_running: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether the engine last asked for periodic validation to run.
+    #[cfg(test)]
+    pub(crate) fn services_running(&self) -> bool {
+        self.services_running.load(Ordering::SeqCst)
+    }
+
+    fn info_json(&self) -> String {
+        let (status, description) = if self.allowed {
+            ("valid", "Licensed")
+        } else {
+            ("expired", "License expired")
+        };
+        json!({
+            "status": status,
+            "statusDescription": description,
+            "isServiceAllowed": self.allowed,
+        })
+        .to_string()
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl LicenseAdmission for InMemoryLicenseAdmission {
+    fn initialize(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn cached_service_allowed(&self) -> bool {
+        self.allowed
+    }
+
+    fn ensure_valid(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { self.allowed })
+    }
+
+    fn set_services_running(&self, running: bool) {
+        self.services_running.store(running, Ordering::SeqCst);
+    }
+
+    fn reconcile_after_wake(&self) {}
+
+    fn info_json(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move { InMemoryLicenseAdmission::info_json(self) })
+    }
+
+    fn validate_json(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move { InMemoryLicenseAdmission::info_json(self) })
+    }
+
+    fn activate_json<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(async {
+            json!({ "type": "error", "message": "License activation failed" }).to_string()
+        })
+    }
+
+    fn shutdown(&self) {}
 }
 
 fn allocate_agent_handle() -> u64 {
@@ -827,59 +868,6 @@ impl AgentResolverBackend for ResolverBackendImpl {
 
     fn on_network_change(&self) {
         crate::dns_notify_network_change_in_process();
-    }
-}
-
-/// Host-forwarded captive detector used in hermetic Swift acceptance tests
-/// (`use_host_captive_detector: true`).
-struct HostCaptiveDetector(Arc<FfiAgentPlatformHost>);
-
-impl CaptiveDetectorBackend for HostCaptiveDetector {
-    fn invalidate_for_network_transition(&self) {
-        let _ = self
-            .0
-            .call_host(json!({ "op": "captive_invalidate_network" }));
-    }
-
-    fn supersede_pending_callbacks(&self) {
-        let _ = self
-            .0
-            .call_host(json!({ "op": "captive_supersede_pending" }));
-    }
-
-    fn get_current_status(&self) -> CaptivePortalStatus {
-        let raw = self
-            .0
-            .call_host(json!({ "op": "captive_get_status" }))
-            .and_then(|v| v["status"].as_str().map(str::to_owned));
-        match raw.as_deref() {
-            Some("normal") => CaptivePortalStatus::Normal,
-            Some("captive") => CaptivePortalStatus::Captive,
-            Some("dns_intercepted") | Some("dnsIntercepted") => CaptivePortalStatus::DnsIntercepted,
-            _ => CaptivePortalStatus::Unknown,
-        }
-    }
-
-    fn force_recheck(&self, trigger: CaptiveRecheckTrigger, lifecycle_generation: u64) {
-        let _ = self.0.call_host(json!({
-            "op": "captive_force_recheck",
-            "trigger": trigger.as_str(),
-            "lifecycle_generation": lifecycle_generation,
-        }));
-    }
-
-    fn schedule_retry_after_resolver_prep_failure(
-        &self,
-        lifecycle_generation: u64,
-        failure_count: i32,
-        max_failures: i32,
-    ) {
-        let _ = self.0.call_host(json!({
-            "op": "captive_schedule_prep_retry",
-            "lifecycle_generation": lifecycle_generation,
-            "failure_count": failure_count,
-            "max_failures": max_failures,
-        }));
     }
 }
 
@@ -1287,12 +1275,6 @@ struct AgentHandleConfig {
     #[serde(default)]
     network_ready_initially_open: bool,
     #[serde(default)]
-    use_host_config_core: bool,
-    #[serde(default)]
-    use_host_captive_detector: bool,
-    #[serde(default)]
-    use_host_license_admission: bool,
-    #[serde(default)]
     license_file: Option<String>,
     #[serde(default)]
     keygen_trial_token: Option<String>,
@@ -1301,203 +1283,152 @@ struct AgentHandleConfig {
     #[serde(default)]
     license_validation_wait_timeout_secs: Option<f64>,
     #[serde(default)]
-    has_host_on_network_ready: bool,
-    #[serde(default)]
-    captive_protection_restore_retry_interval_ms: Option<u64>,
-    #[serde(default)]
     feed_url: Option<String>,
     #[serde(default)]
     current_version: Option<String>,
+    /// Hermetic tests only: installs [`InMemoryLicenseAdmission`] with this
+    /// verdict instead of the Keygen license manager.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[serde(default)]
+    test_license_allowed: Option<bool>,
 }
 
 struct AgentFfiHandle {
-    default_state_file: String,
-    current_version: Arc<Mutex<String>>,
-    update_checker: UpdateChecker,
-    blocklist_store: Option<Arc<ResolverStateFileBlocklistSettingsStore>>,
-    allowlist: AllowlistOrchestrator,
     engine: Option<Arc<AgentEngine>>,
 }
 
 impl AgentFfiHandle {
     fn from_config(handle_id: u64, config: AgentHandleConfig) -> Self {
-        let feed_url = config
-            .feed_url
-            .unwrap_or_else(|| APPCAST_FEED_URL.to_owned());
-        let initial_version = config
+        if config.state_file.is_empty() || config.blocklists_dir.is_empty() {
+            return Self { engine: None };
+        }
+        let current_version = config
             .current_version
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "0.0.0".to_owned());
-        let current_version = Arc::new(Mutex::new(initial_version));
-        let version_reader = Arc::clone(&current_version);
-        let transport = Arc::new(FfiUpdateHttpTransport::new(current_http_transport_callback));
-        let update_checker = UpdateChecker::new(
-            feed_url.clone(),
-            Arc::clone(&transport) as Arc<dyn macdns_agent::traits::UpdateHttpTransport>,
-            Arc::new(move || {
-                version_reader
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone()
-            }),
-        );
-
         let resolver = Arc::new(ResolverBackendImpl::new(
             config.state_file.clone(),
             config.blocklists_dir.clone(),
             config.resolver_cache_file.clone(),
             config.query_history_db.clone(),
         ));
-        let (blocklist_store, engine) = if !config.state_file.is_empty()
-            && !config.blocklists_dir.is_empty()
-        {
-            let projection = if config.projection_file.is_empty() {
-                Path::new(&config.state_file)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("blocklist_settings.json")
-            } else {
-                PathBuf::from(&config.projection_file)
-            };
-            let store = Arc::new(ResolverStateFileBlocklistSettingsStore::new(
-                PathBuf::from(&config.state_file),
-                projection.clone(),
-                config.blocklists_dir.clone(),
-            ));
-            let mut engine_cfg = AgentEngineConfig::new(
-                PathBuf::from(&config.state_file),
-                projection,
-                config.blocklists_dir.clone(),
-            );
-            engine_cfg.allowlist_db_path = config.allowlist_db.filter(|s| !s.is_empty());
-            engine_cfg.resolver_port = config.resolver_port.unwrap_or(DEFAULT_RESOLVER_PORT);
-            engine_cfg.maintenance_enabled = config.maintenance_enabled;
-            engine_cfg.update_checker_enabled = config.update_checker_enabled;
-            engine_cfg.arm_network_ready_timeout_fallback =
-                config.arm_network_ready_timeout_fallback;
-            engine_cfg.appcast_feed_url = feed_url;
-            engine_cfg.use_host_license_admission = config.use_host_license_admission;
-            if let Some(retry_ms) = config.captive_protection_restore_retry_interval_ms {
-                engine_cfg.captive_protection_restore_retry_interval =
-                    Duration::from_millis(retry_ms);
-            }
-
-            let gate = if config.network_ready_initially_open {
-                NetworkReadyGate::already_ready()
-            } else {
-                NetworkReadyGate::new()
-            };
-            let host = Arc::new(FfiAgentPlatformHost::new(
-                handle_id,
-                config.use_host_config_core,
-                config.has_host_on_network_ready,
-                Arc::clone(&current_version),
-            ));
-            let engine = Arc::new(
-                AgentEngine::new(
-                    engine_cfg,
-                    Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
-                    Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
-                    Arc::new(SystemAgentClock),
-                    gate,
-                    Some(transport as Arc<dyn macdns_agent::traits::UpdateHttpTransport>),
-                    Some(agent_runtime().handle().clone()),
-                )
-                .with_blocklist_store(Arc::clone(&store) as Arc<dyn BlocklistSettingsStore>),
-            );
-            engine.start_captive_worker();
-            if config.use_host_captive_detector {
-                engine.set_captive_detector(Arc::new(HostCaptiveDetector(host)));
-            } else {
-                let detector =
-                    build_live_captive_detector(&engine, host, CaptivePortalConfig::default());
-                engine.set_captive_detector(detector);
-            }
-            if !config.use_host_license_admission {
-                if let Some(license_path) = config.license_file.as_deref().filter(|s| !s.is_empty())
-                {
-                    let request_timeout_secs = config
-                        .license_request_timeout_secs
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .unwrap_or(license_budget::PER_REQUEST_SECS);
-                    let validation_wait_timeout_secs = config
-                        .license_validation_wait_timeout_secs
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .unwrap_or(license_budget::OPERATION_SECS);
-                    let retry_defaults = RustLicenseRetryPolicy::default();
-                    let lic_cfg = LicenseEngineConfig {
-                        license_path: license_path.to_owned(),
-                        account_id: license_verifier::ACCOUNT_ID.to_owned(),
-                        trial_policy_id: license_verifier::TRIAL_POLICY_ID.to_owned(),
-                        product_id: license_verifier::PRODUCT_ID.to_owned(),
-                        public_key_hex: license_verifier::ACCOUNT_PUBLIC_KEY_HEX.to_owned(),
-                        expected_host: license_verifier::EXPECTED_HOST.to_owned(),
-                        base_url_override: None,
-                        request_timeout_secs,
-                        trial_token: config.keygen_trial_token.clone(),
-                        retry_base_delay_secs: retry_defaults.base_delay_secs,
-                        retry_multiplier: retry_defaults.multiplier,
-                        retry_max_delay_secs: retry_defaults.max_delay_secs,
-                        retry_max_attempts: None,
-                        validation_wait_timeout_secs,
-                        machine_name: String::new(),
-                        username: String::new(),
-                        hostname: String::new(),
-                    };
-                    let license_transport: Arc<dyn KeygenHttpTransport> =
-                        Arc::new(DynamicFfiKeygenHttpTransport::new(
-                            current_http_transport_callback,
-                            Duration::from_secs_f64(request_timeout_secs),
-                            None,
-                            license_verifier::EXPECTED_HOST.to_owned(),
-                        ));
-                    let weak_engine = Arc::downgrade(&engine);
-                    let on_status_change: Arc<dyn Fn(LicenseStatus, bool) + Send + Sync> =
-                        Arc::new(move |_status, allowed| {
-                            if let Some(engine) = weak_engine.upgrade() {
-                                engine.handle_license_status_change(allowed);
-                            }
-                        });
-                    let license_rt = crate::license_ffi::license_runtime();
-                    let _lic_guard = license_rt.enter();
-                    match RustLicenseManager::from_config_with_platform_hooks(
-                        lic_cfg,
-                        Arc::new(system_wall_clock_secs),
-                        Arc::new(crate::license_ffi::native_monotonic_secs),
-                        crate::license_ffi::native_fingerprint_provider(),
-                        Some(on_status_change),
-                        None,
-                        Some(license_transport),
-                        crate::license_ffi::native_host_metadata_provider(),
-                    ) {
-                        Ok(manager) => {
-                            engine.set_license_manager_with_runtime(
-                                manager,
-                                license_rt.handle().clone(),
-                            );
-                        }
-                        Err(error) => {
-                            log::error!(
-                                    "dns_agent_create: failed to initialize in-process LicenseManager: {error}"
-                                );
-                        }
-                    }
-                }
-            }
-            (Some(store), Some(engine))
+        let projection = if config.projection_file.is_empty() {
+            Path::new(&config.state_file)
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("blocklist_settings.json")
         } else {
-            (None, None)
+            PathBuf::from(&config.projection_file)
         };
-        let allowlist =
-            AllowlistOrchestrator::new(Arc::clone(&resolver) as Arc<dyn AllowlistResolverBackend>);
+        let store = Arc::new(ResolverStateFileBlocklistSettingsStore::new(
+            PathBuf::from(&config.state_file),
+            projection.clone(),
+            config.blocklists_dir.clone(),
+        ));
+        let mut engine_cfg = AgentEngineConfig::new(
+            PathBuf::from(&config.state_file),
+            projection,
+            config.blocklists_dir.clone(),
+        );
+        engine_cfg.allowlist_db_path = config.allowlist_db.filter(|s| !s.is_empty());
+        engine_cfg.resolver_port = config.resolver_port.unwrap_or(DEFAULT_RESOLVER_PORT);
+        engine_cfg.maintenance_enabled = config.maintenance_enabled;
+        engine_cfg.update_checker_enabled = config.update_checker_enabled;
+        engine_cfg.arm_network_ready_timeout_fallback = config.arm_network_ready_timeout_fallback;
+        engine_cfg.appcast_feed_url = config
+            .feed_url
+            .unwrap_or_else(|| APPCAST_FEED_URL.to_owned());
+
+        let gate = if config.network_ready_initially_open {
+            NetworkReadyGate::already_ready()
+        } else {
+            NetworkReadyGate::new()
+        };
+        let host = Arc::new(FfiAgentPlatformHost::new(handle_id, current_version));
+        let engine = Arc::new(
+            AgentEngine::new(
+                engine_cfg,
+                Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+                Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+                Arc::new(SystemAgentClock),
+                gate,
+                Arc::new(FfiUpdateHttpTransport::new(current_http_transport_callback)),
+                Some(agent_runtime().handle().clone()),
+            )
+            .with_blocklist_store(store as Arc<dyn BlocklistSettingsStore>),
+        );
+        engine.start_captive_worker();
+        let detector = build_live_captive_detector(&engine, host, CaptivePortalConfig::default());
+        engine.set_captive_detector(detector);
+
+        let license_file = config.license_file.as_deref().filter(|s| !s.is_empty());
+        #[cfg(any(test, feature = "test-hooks"))]
+        let license_file = match config.test_license_allowed {
+            Some(allowed) => {
+                engine.set_license_admission(Arc::new(InMemoryLicenseAdmission::new(allowed)));
+                None
+            }
+            None => license_file,
+        };
+        if let Some(license_path) = license_file {
+            let request_timeout_secs = config
+                .license_request_timeout_secs
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(license_budget::PER_REQUEST_SECS);
+            let validation_wait_timeout_secs = config
+                .license_validation_wait_timeout_secs
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(license_budget::OPERATION_SECS);
+            let retry_defaults = RustLicenseRetryPolicy::default();
+            let lic_cfg = LicenseEngineConfig {
+                license_path: license_path.to_owned(),
+                account_id: license_verifier::ACCOUNT_ID.to_owned(),
+                trial_policy_id: license_verifier::TRIAL_POLICY_ID.to_owned(),
+                product_id: license_verifier::PRODUCT_ID.to_owned(),
+                public_key_hex: license_verifier::ACCOUNT_PUBLIC_KEY_HEX.to_owned(),
+                expected_host: license_verifier::EXPECTED_HOST.to_owned(),
+                base_url_override: None,
+                request_timeout_secs,
+                trial_token: config.keygen_trial_token.clone(),
+                retry_base_delay_secs: retry_defaults.base_delay_secs,
+                retry_multiplier: retry_defaults.multiplier,
+                retry_max_delay_secs: retry_defaults.max_delay_secs,
+                retry_max_attempts: None,
+                validation_wait_timeout_secs,
+                machine_name: String::new(),
+                username: String::new(),
+                hostname: String::new(),
+            };
+            let license_transport: Arc<dyn KeygenHttpTransport> =
+                Arc::new(DynamicFfiKeygenHttpTransport::new(
+                    current_http_transport_callback,
+                    None,
+                    license_verifier::EXPECTED_HOST.to_owned(),
+                ));
+            let weak_engine = Arc::downgrade(&engine);
+            let on_status_change: Arc<dyn Fn(LicenseStatus, bool) + Send + Sync> =
+                Arc::new(move |_status, allowed| {
+                    if let Some(engine) = weak_engine.upgrade() {
+                        engine.handle_license_status_change(allowed);
+                    }
+                });
+            let license_rt = crate::license_ffi::license_runtime();
+            let _lic_guard = license_rt.enter();
+            let manager = RustLicenseManager::from_config_with_platform_hooks(
+                lic_cfg,
+                Arc::new(system_wall_clock_secs),
+                Arc::new(crate::license_ffi::native_monotonic_secs),
+                crate::license_ffi::native_fingerprint_provider(),
+                Some(on_status_change),
+                None,
+                license_transport,
+                crate::license_ffi::native_host_metadata_provider(),
+            );
+            engine.set_license_manager_with_runtime(manager, license_rt.handle().clone());
+        }
 
         Self {
-            default_state_file: config.state_file,
-            current_version,
-            update_checker,
-            blocklist_store,
-            allowlist,
-            engine,
+            engine: Some(engine),
         }
     }
 
@@ -1508,10 +1439,6 @@ impl AgentFfiHandle {
                 "handle was created without state_file and blocklists_dir".to_string(),
             )
         })
-    }
-
-    fn blocklist_orchestrator(&self) -> Result<&BlocklistOrchestrator, (&'static str, String)> {
-        Ok(self.engine()?.blocklist())
     }
 }
 
@@ -1581,24 +1508,6 @@ fn encode_update_info(info: Option<UpdateInfo>) -> Value {
             "is_update_available": false,
         }),
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct BlocklistRollbackDoc {
-    expected_current: BlocklistSettings,
-    previous: BlocklistSettings,
-}
-
-#[derive(Debug, Deserialize)]
-struct BlocklistFinishRefreshDoc {
-    new_settings: BlocklistSettings,
-    previous_settings: BlocklistSettings,
-}
-
-#[derive(Debug, Deserialize)]
-struct AllowlistEntryDoc {
-    domain: String,
-    enabled: bool,
 }
 
 fn execute_agent_command(
@@ -1686,74 +1595,6 @@ fn opt_u64(obj: &json_codec::JsonObject, key: &str) -> Result<Option<u64>, (&'st
     }
 }
 
-fn parse_captive_outcome_str(
-    raw: &str,
-    field: &str,
-) -> Result<CaptiveConnectivityOutcome, (&'static str, String)> {
-    match raw {
-        "healthy" => Ok(CaptiveConnectivityOutcome::Healthy),
-        "captive" => Ok(CaptiveConnectivityOutcome::Captive),
-        "compatibility_required_not_cleared" => {
-            Ok(CaptiveConnectivityOutcome::CompatibilityRequired {
-                portal_cleared: false,
-            })
-        }
-        "compatibility_required_cleared" => Ok(CaptiveConnectivityOutcome::CompatibilityRequired {
-            portal_cleared: true,
-        }),
-        _ => Err((
-            "invalid_argument",
-            format!("cmd.{field} is not a recognized captive connectivity outcome"),
-        )),
-    }
-}
-
-fn opt_captive_outcome(
-    obj: &json_codec::JsonObject,
-    key: &str,
-) -> Result<Option<CaptiveConnectivityOutcome>, (&'static str, String)> {
-    match obj.get(key) {
-        None | Some(RawJsonValue::Null) => Ok(None),
-        Some(RawJsonValue::String(s)) => parse_captive_outcome_str(s, key).map(Some),
-        Some(_) => Err((
-            "invalid_argument",
-            format!("cmd.{key} must be a string or null"),
-        )),
-    }
-}
-
-fn encode_approval_record(record: &CaptiveBypassApprovalRecord) -> Value {
-    json!({
-        "network_identity": record.network_identity,
-        "granted_at_ref_secs": record.granted_at_ref_secs,
-        "expires_at_ref_secs": record.expires_at_ref_secs,
-    })
-}
-
-fn encode_lifecycle_state(state: &LifecycleState, resolver_running: bool) -> Value {
-    json!({
-        "is_starting_services": state.is_starting_services,
-        "is_stopping_services": state.is_stopping_services,
-        "is_restoring_services": state.is_restoring_services,
-        "stop_generation": state.stop_generation,
-        "explicit_stop_generation": state.explicit_stop_generation,
-        "lifecycle_generation": state.lifecycle_generation,
-        "accepts_network_callbacks": state.accepts_network_callbacks,
-        "captive_portal_bypass_enabled": state.captive_portal_bypass_enabled,
-        "is_in_forwarding_mode": state.is_in_forwarding_mode,
-        "has_captive_full_bypass_approval": state.has_approval(),
-        "captive_full_bypass_approval": state
-            .captive_full_bypass_approval
-            .as_ref()
-            .map(encode_approval_record),
-        "captive_protection_restore_pending": state.captive_protection_restore_pending,
-        "forwarding_transition_generation": state.forwarding_transition_generation,
-        "captive_outcome_generation": state.captive_outcome_generation,
-        "network_ready_generation": state.network_ready_generation,
-        "resolver_running": resolver_running,
-    })
-}
-
 fn dispatch_command(
     handle: &AgentFfiHandle,
     op: &str,
@@ -1761,48 +1602,12 @@ fn dispatch_command(
     doc_bytes: Option<&[u8]>,
 ) -> Result<Value, (&'static str, String)> {
     match op {
-        "update_check_once" => {
-            if let Some(version_val) = cmd_obj.get("current_version") {
-                match version_val {
-                    RawJsonValue::Null => {}
-                    RawJsonValue::String(version) => {
-                        *handle
-                            .current_version
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner()) = version.clone();
-                    }
-                    _ => {
-                        return Err((
-                            "invalid_argument",
-                            "cmd.current_version must be a string or null".to_string(),
-                        ));
-                    }
-                }
-            }
-            let checker = handle
-                .engine
-                .as_ref()
-                .and_then(|e| e.update_checker().map(Arc::as_ref))
-                .unwrap_or(&handle.update_checker);
-            let info = agent_runtime().block_on(checker.check_for_updates());
-            Ok(encode_update_info(info))
-        }
         "update_get_cached" => {
-            let info = handle
-                .engine
-                .as_ref()
-                .and_then(|e| e.update_checker().map(|u| u.get_cached_update_info()))
-                .unwrap_or_else(|| handle.update_checker.get_cached_update_info());
-            Ok(encode_update_info(info))
+            let engine = handle.engine()?;
+            Ok(encode_update_info(engine.get_cached_update_info()))
         }
         "blocklist_get_settings" => {
-            let store = handle.blocklist_store.as_ref().ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "handle was created without state_file and blocklists_dir".to_string(),
-                )
-            })?;
-            let settings = store.settings();
+            let settings = handle.engine()?.blocklist().get_settings();
             serde_json::to_value(&settings).map_err(|err| {
                 (
                     "invalid_argument",
@@ -1810,59 +1615,12 @@ fn dispatch_command(
                 )
             })
         }
-        "blocklist_bootstrap" => {
-            let store = handle.blocklist_store.as_ref().ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "handle was created without state_file and blocklists_dir".to_string(),
-                )
-            })?;
-            let bootstrapped = store.bootstrap_settings();
-            Ok(json!({ "bootstrapped": bootstrapped }))
-        }
-        "blocklist_update_settings" => {
-            let reload_after_update = match cmd_obj.get("reload_after_update") {
-                None => false,
-                Some(RawJsonValue::Bool(v)) => *v,
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.reload_after_update must be a boolean".to_string(),
-                    ));
-                }
-            };
-            let expected_session = match cmd_obj.get("expected_session") {
-                None | Some(RawJsonValue::Null) => None,
-                Some(RawJsonValue::Number(num)) => {
-                    let parsed = num.as_str().parse::<u64>().map_err(|_| {
-                        (
-                            "invalid_argument",
-                            "cmd.expected_session must be an unsigned integer or null".to_string(),
-                        )
-                    })?;
-                    Some(parsed)
-                }
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer or null".to_string(),
-                    ));
-                }
-            };
-            let allow_refresh = match cmd_obj.get("allow_refresh") {
-                None => true,
-                Some(RawJsonValue::Bool(v)) => *v,
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.allow_refresh must be a boolean".to_string(),
-                    ));
-                }
-            };
+        "blocklist_save_settings" => {
+            let engine = handle.engine()?;
             let doc = doc_bytes.ok_or_else(|| {
                 (
                     "null_input",
-                    "doc is required for blocklist_update_settings".to_string(),
+                    "doc is required for blocklist_save_settings".to_string(),
                 )
             })?;
             let _ = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
@@ -1872,300 +1630,24 @@ fn dispatch_command(
                     format!("invalid blocklist settings doc: {err}"),
                 )
             })?;
-            let orchestrator = handle.blocklist_orchestrator()?;
-            let updated = agent_runtime().block_on(orchestrator.update_settings_for_session(
-                settings,
-                reload_after_update,
-                expected_session,
-                allow_refresh,
-            ));
-            Ok(json!({ "updated": updated }))
-        }
-        "blocklist_stage_settings" => {
-            let reload_after_update = match cmd_obj.get("reload_after_update") {
-                None => false,
-                Some(RawJsonValue::Bool(v)) => *v,
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.reload_after_update must be a boolean".to_string(),
-                    ));
-                }
-            };
-            let expected_session = match cmd_obj.get("expected_session") {
-                None | Some(RawJsonValue::Null) => None,
-                Some(RawJsonValue::Number(num)) => {
-                    let parsed = num.as_str().parse::<u64>().map_err(|_| {
-                        (
-                            "invalid_argument",
-                            "cmd.expected_session must be an unsigned integer or null".to_string(),
-                        )
-                    })?;
-                    Some(parsed)
-                }
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer or null".to_string(),
-                    ));
-                }
-            };
-            let doc = doc_bytes.ok_or_else(|| {
-                (
-                    "null_input",
-                    "doc is required for blocklist_stage_settings".to_string(),
-                )
-            })?;
-            let _ = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
-            let settings: BlocklistSettings = serde_json::from_slice(doc).map_err(|err| {
-                (
-                    "invalid_argument",
-                    format!("invalid blocklist settings doc: {err}"),
-                )
-            })?;
-            let orchestrator = handle.blocklist_orchestrator()?;
-            match orchestrator.stage_settings_update(
-                settings,
-                reload_after_update,
-                expected_session,
-            ) {
-                StagedBlocklistUpdate::Completed => Ok(json!({ "status": "completed" })),
-                StagedBlocklistUpdate::Rejected => Ok(json!({ "status": "rejected" })),
-                StagedBlocklistUpdate::NeedsRefresh {
-                    previous_settings,
-                    session_generation,
-                    is_first_enable,
-                } => {
-                    let prev_json = serde_json::to_value(&previous_settings).map_err(|err| {
-                        (
-                            "invalid_argument",
-                            format!("failed to serialize previous settings: {err}"),
-                        )
-                    })?;
-                    Ok(json!({
-                        "status": "needs_refresh",
-                        "previous_settings": prev_json,
-                        "session_generation": session_generation,
-                        "is_first_enable": is_first_enable,
-                    }))
-                }
-            }
-        }
-        "blocklist_finish_settings_refresh" => {
-            let reload_after_update = match cmd_obj.get("reload_after_update") {
-                None => false,
-                Some(RawJsonValue::Bool(v)) => *v,
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.reload_after_update must be a boolean".to_string(),
-                    ));
-                }
-            };
-            let expected_session = match cmd_obj.get("expected_session") {
-                Some(RawJsonValue::Number(num)) => num.as_str().parse::<u64>().map_err(|_| {
-                    (
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer".to_string(),
-                    )
-                })?,
-                _ => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer".to_string(),
-                    ));
-                }
-            };
-            let is_first_enable = match cmd_obj.get("is_first_enable") {
-                Some(RawJsonValue::Bool(v)) => *v,
-                _ => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.is_first_enable must be a boolean".to_string(),
-                    ));
-                }
-            };
-            let doc = doc_bytes.ok_or_else(|| {
-                (
-                    "null_input",
-                    "doc is required for blocklist_finish_settings_refresh".to_string(),
-                )
-            })?;
-            let _ = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
-            let payload: BlocklistFinishRefreshDoc =
-                serde_json::from_slice(doc).map_err(|err| {
-                    (
-                        "invalid_argument",
-                        format!("invalid blocklist finish refresh doc: {err}"),
-                    )
-                })?;
-            let orchestrator = handle.blocklist_orchestrator()?;
-            let updated = agent_runtime().block_on(orchestrator.finish_staged_refresh(
-                payload.new_settings,
-                payload.previous_settings,
-                expected_session,
-                reload_after_update,
-                is_first_enable,
-            ));
-            Ok(json!({ "updated": updated }))
-        }
-        "blocklist_rollback" => {
-            let expected_session = match cmd_obj.get("expected_session") {
-                None | Some(RawJsonValue::Null) => None,
-                Some(RawJsonValue::Number(num)) => {
-                    let parsed = num.as_str().parse::<u64>().map_err(|_| {
-                        (
-                            "invalid_argument",
-                            "cmd.expected_session must be an unsigned integer or null".to_string(),
-                        )
-                    })?;
-                    Some(parsed)
-                }
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer or null".to_string(),
-                    ));
-                }
-            };
-            let doc = doc_bytes.ok_or_else(|| {
-                (
-                    "null_input",
-                    "doc is required for blocklist_rollback".to_string(),
-                )
-            })?;
-            let _ = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
-            let payload: BlocklistRollbackDoc = serde_json::from_slice(doc).map_err(|err| {
-                (
-                    "invalid_argument",
-                    format!("invalid blocklist rollback doc: {err}"),
-                )
-            })?;
-            let orchestrator = handle.blocklist_orchestrator()?;
-            let rolled_back = orchestrator.rollback(
-                &payload.expected_current,
-                &payload.previous,
-                expected_session,
-            );
-            Ok(json!({ "rolled_back": rolled_back }))
+            let saved =
+                agent_runtime().block_on(engine.blocklist().update_settings(settings, true));
+            Ok(json!({ "saved": saved }))
         }
         "blocklist_force_update" => {
-            let expected_session = match cmd_obj.get("expected_session") {
-                None | Some(RawJsonValue::Null) => None,
-                Some(RawJsonValue::Number(num)) => {
-                    let parsed = num.as_str().parse::<u64>().map_err(|_| {
-                        (
-                            "invalid_argument",
-                            "cmd.expected_session must be an unsigned integer or null".to_string(),
-                        )
-                    })?;
-                    Some(parsed)
-                }
-                Some(_) => {
-                    return Err((
-                        "invalid_argument",
-                        "cmd.expected_session must be an unsigned integer or null".to_string(),
-                    ));
-                }
-            };
-            let orchestrator = handle.blocklist_orchestrator()?;
-            let refreshed = match expected_session {
-                Some(session) => {
-                    agent_runtime().block_on(orchestrator.force_update_for_session(session))
-                }
-                None => agent_runtime().block_on(orchestrator.force_update()),
-            };
+            let engine = handle.engine()?;
+            let refreshed = agent_runtime().block_on(engine.blocklist().force_update());
             Ok(json!({ "refreshed": refreshed }))
-        }
-        "allowlist_sync_boot" => {
-            if handle.default_state_file.is_empty() {
-                return Err((
-                    "invalid_argument",
-                    "handle was created without a bound state_file".to_string(),
-                ));
-            }
-            if let Some(override_val) = cmd_obj.get("state_file") {
-                match override_val {
-                    RawJsonValue::String(path) if path == &handle.default_state_file => {}
-                    _ => {
-                        return Err((
-                            "invalid_argument",
-                            "cmd.state_file does not match handle's bound state_file".to_string(),
-                        ));
-                    }
-                }
-            }
-            let synced = match handle.engine.as_ref() {
-                Some(engine) => engine.sync_allowlist_to_lmdb(),
-                None => handle
-                    .allowlist
-                    .sync_boot_from_state(&handle.default_state_file),
-            };
-            Ok(json!({ "synced": synced }))
-        }
-        "allowlist_sync_strict" => {
-            let doc = doc_bytes.ok_or_else(|| {
-                (
-                    "null_input",
-                    "doc is required for allowlist_sync_strict".to_string(),
-                )
-            })?;
-            let _ = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
-            let raw_entries: Vec<AllowlistEntryDoc> =
-                serde_json::from_slice(doc).map_err(|err| {
-                    (
-                        "invalid_argument",
-                        format!("invalid allowlist entries doc: {err}"),
-                    )
-                })?;
-            let entries: Vec<AllowlistEntry> = raw_entries
-                .into_iter()
-                .map(|e| AllowlistEntry::new(e.domain, e.enabled))
-                .collect();
-            let result = handle.allowlist.sync_to_lmdb_strict(&entries);
-            Ok(json!({
-                "success": result.success,
-                "added": result.added,
-                "removed": result.removed,
-            }))
-        }
-        "allowlist_classify" => {
-            let doc = doc_bytes.ok_or_else(|| {
-                (
-                    "null_input",
-                    "doc is required for allowlist_classify".to_string(),
-                )
-            })?;
-            let parsed = parse_validated_json("doc", doc, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
-            let Some(obj) = parsed.as_object() else {
-                return Err(("invalid_argument", "doc must be a JSON object".to_string()));
-            };
-            match classify_allowlist(obj) {
-                AllowlistClassification::Missing => {
-                    Ok(json!({ "status": "missing", "domains": null }))
-                }
-                AllowlistClassification::Invalid => {
-                    Ok(json!({ "status": "invalid", "domains": null }))
-                }
-                AllowlistClassification::Valid(domains) => {
-                    let wire: Vec<Value> = domains
-                        .into_iter()
-                        .map(|d| {
-                            json!({
-                                "id": d.id.to_string(),
-                                "domain": d.domain,
-                                "enabled": d.enabled,
-                            })
-                        })
-                        .collect();
-                    Ok(json!({ "status": "valid", "domains": wire }))
-                }
-            }
         }
         "engine_initialize_launch" => {
             let engine = handle.engine()?;
             engine.initialize_launch();
             Ok(json!({ "initialized": true }))
+        }
+        "engine_launch" => {
+            let engine = handle.engine()?;
+            let restored = agent_runtime().block_on(engine.launch());
+            Ok(json!({ "restored": restored }))
         }
         "engine_start_services" => {
             let engine = handle.engine()?;
@@ -2212,99 +1694,9 @@ fn dispatch_command(
             );
             Ok(json!({ "stopped": stopped }))
         }
-        "engine_begin_restore" => {
-            let engine = handle.engine()?;
-            match engine.begin_restore_if_enabled() {
-                Some(session) => Ok(json!({
-                    "acquired": true,
-                    "should_restore": true,
-                    "captured_lifecycle_generation": session.captured_lifecycle_generation,
-                    "captured_stop_generation": session.captured_stop_generation,
-                })),
-                None => Ok(json!({
-                    "acquired": false,
-                    "should_restore": false,
-                    "captured_lifecycle_generation": null,
-                    "captured_stop_generation": null,
-                })),
-            }
-        }
-        "engine_finish_restore" => {
-            let engine = handle.engine()?;
-            let license_allowed = opt_bool(cmd_obj, "license_allowed")?.ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "cmd.license_allowed is required".to_string(),
-                )
-            })?;
-            let captured_lifecycle_generation = opt_u64(cmd_obj, "captured_lifecycle_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.captured_lifecycle_generation is required".to_string(),
-                    )
-                })?;
-            let captured_stop_generation = opt_u64(cmd_obj, "captured_stop_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.captured_stop_generation is required".to_string(),
-                    )
-                })?;
-            let started = engine.finish_restore_after_license_check(
-                RestoreSession {
-                    captured_lifecycle_generation,
-                    captured_stop_generation,
-                },
-                license_allowed,
-            );
-            Ok(json!({ "started": started }))
-        }
-        "engine_abort_restore" => {
-            let engine = handle.engine()?;
-            engine.abort_restore();
-            Ok(json!({ "aborted": true }))
-        }
-        "engine_restore_services" => {
-            let engine = handle.engine()?;
-            let started = agent_runtime().block_on(engine.restore_services_if_enabled_async());
-            Ok(json!({ "started": started }))
-        }
-        "engine_license_status_changed" => {
-            let engine = handle.engine()?;
-            let allowed = opt_bool(cmd_obj, "allowed")?
-                .ok_or_else(|| ("invalid_argument", "cmd.allowed is required".to_string()))?;
-            let action = match engine.on_license_status_change(allowed) {
-                LicenseStatusChangeAction::RestoreServices => "restore_services",
-                LicenseStatusChangeAction::StopServices => "stop_services",
-                LicenseStatusChangeAction::None => "none",
-            };
-            Ok(json!({ "action": action }))
-        }
-        "engine_license_initialize" => {
-            let engine = handle.engine()?;
-            engine.license_initialize();
-            Ok(json!({ "initialized": true }))
-        }
-        "engine_license_cached_service_allowed" => {
-            let engine = handle.engine()?;
-            Ok(json!({ "allowed": engine.license_cached_service_allowed() }))
-        }
         "engine_license_ensure_valid" => {
             let engine = handle.engine()?;
             Ok(json!({ "allowed": engine.license_ensure_valid() }))
-        }
-        "engine_license_set_services_running" => {
-            let engine = handle.engine()?;
-            let running = opt_bool(cmd_obj, "running")?
-                .ok_or_else(|| ("invalid_argument", "cmd.running is required".to_string()))?;
-            engine.license_set_services_running(running);
-            Ok(json!({ "updated": true }))
-        }
-        "engine_license_reconcile_after_wake" => {
-            let engine = handle.engine()?;
-            engine.license_reconcile_after_wake();
-            Ok(json!({ "reconciled": true }))
         }
         "engine_license_get_info" => {
             let engine = handle.engine()?;
@@ -2387,6 +1779,7 @@ fn dispatch_command(
             let cleared = engine.clear_history();
             Ok(json!({ "cleared": cleared }))
         }
+        #[cfg(any(test, feature = "test-hooks"))]
         "engine_network_ready_mark" => {
             let engine = handle.engine()?;
             let reason = match cmd_obj.get("reason") {
@@ -2401,35 +1794,6 @@ fn dispatch_command(
             };
             let released = engine.network_ready_gate().mark_ready(reason, None);
             Ok(json!({ "released": released }))
-        }
-        "engine_is_network_ready_current" => {
-            let engine = handle.engine()?;
-            let stop_generation = opt_u64(cmd_obj, "stop_generation")?.ok_or((
-                "invalid_argument",
-                "cmd.stop_generation is required".to_string(),
-            ))?;
-            let captive_outcome_generation = opt_u64(cmd_obj, "captive_outcome_generation")?
-                .ok_or((
-                    "invalid_argument",
-                    "cmd.captive_outcome_generation is required".to_string(),
-                ))?;
-            let network_ready_generation =
-                opt_u64(cmd_obj, "network_ready_generation")?.ok_or((
-                    "invalid_argument",
-                    "cmd.network_ready_generation is required".to_string(),
-                ))?;
-            let current = engine.is_network_ready_current(
-                stop_generation,
-                captive_outcome_generation,
-                network_ready_generation,
-            );
-            Ok(json!({ "current": current }))
-        }
-        "engine_lifecycle_snapshot" => {
-            let engine = handle.engine()?;
-            let state = engine.snapshot_lifecycle_state();
-            let resolver_running = engine.resolver().is_running();
-            Ok(encode_lifecycle_state(&state, resolver_running))
         }
         "engine_network_status_changed" => {
             let engine = handle.engine()?;
@@ -2489,50 +1853,6 @@ fn dispatch_command(
             let approved = engine.approve_captive_bypass();
             Ok(json!({ "approved": approved }))
         }
-        "engine_captive_outcome_confirmed" => {
-            let engine = handle.engine()?;
-            let old_outcome = opt_captive_outcome(cmd_obj, "old_outcome")?;
-            let new_outcome = opt_captive_outcome(cmd_obj, "new_outcome")?.ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "cmd.new_outcome is required".to_string(),
-                )
-            })?;
-            let callback_lifecycle_generation = opt_u64(cmd_obj, "callback_lifecycle_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.callback_lifecycle_generation is required".to_string(),
-                    )
-                })?;
-            engine.on_captive_outcome_confirmed(
-                old_outcome,
-                new_outcome,
-                callback_lifecycle_generation,
-            );
-            Ok(json!({ "ok": true }))
-        }
-        "engine_captive_resolver_prep_requested" => {
-            let engine = handle.engine()?;
-            let probe_generation = opt_u64(cmd_obj, "probe_generation")?.ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    "cmd.probe_generation is required".to_string(),
-                )
-            })?;
-            let callback_lifecycle_generation = opt_u64(cmd_obj, "callback_lifecycle_generation")?
-                .ok_or_else(|| {
-                    (
-                        "invalid_argument",
-                        "cmd.callback_lifecycle_generation is required".to_string(),
-                    )
-                })?;
-            engine.on_captive_resolver_prep_requested(
-                probe_generation,
-                callback_lifecycle_generation,
-            );
-            Ok(json!({ "ok": true }))
-        }
         _ => Err(("unknown_op", "cmd.op names no agent command".to_string())),
     }
 }
@@ -2575,8 +1895,9 @@ pub extern "C" fn dns_agent_set_http_transport_callback(
 }
 
 /// Registers or clears the platform host callback used by `macdns_agent::AgentEngine`
-/// for OS-level macOS operations (network/wake monitors, proxy-control XPC,
-/// Darwin notifications, license cache, and test config-core overrides).
+/// for OS-level macOS operations (network/wake monitors, network profile and
+/// routes, proxy-control XPC and Darwin notifications). The request and reply
+/// of every op are pinned by `Tests/Fixtures/agent-abi/agent-host-callback.json`.
 /// Returns `1` on success, `0` on panic.
 #[no_mangle]
 pub extern "C" fn dns_agent_set_host_callback(cb: Option<AgentHostCallback>) -> c_int {
@@ -2595,12 +1916,11 @@ pub extern "C" fn dns_agent_set_host_callback(cb: Option<AgentHostCallback>) -> 
 /// Creates a new in-process agent orchestration handle backed by the persistent
 /// `macdns-agent` Tokio runtime and direct in-process resolver calls.
 ///
-/// `config_ptr` / `config_len` carry a UTF-8 JSON object with optional
-/// `state_file`, `projection_file`, `blocklists_dir`, `allowlist_db`,
-/// `resolver_cache_file`, `query_history_db`, `resolver_port`,
-/// `maintenance_enabled`, `network_ready_initially_open`, `use_host_config_core`,
-/// `feed_url`, and `current_version` fields. Returns a non-zero opaque handle ID
-/// on success, or `0` on invalid input or panic.
+/// `config_ptr` / `config_len` carry a UTF-8 JSON object with the optional
+/// fields of `AgentHandleConfig`. A handle without `state_file` and
+/// `blocklists_dir` has no engine and answers every command with
+/// `invalid_argument`. Returns a non-zero opaque handle ID on success, or `0`
+/// on invalid input or panic.
 ///
 /// # Safety
 /// When `config_ptr` is non-NULL and `config_len > 0`, `config_ptr` must be
@@ -2722,11 +2042,55 @@ pub unsafe extern "C" fn dns_agent_command_json(
 mod tests {
     use super::*;
     use crate::http_transport_ffi::PlatformHttpReplySink;
+    use macdns_captive::connectivity::CaptiveConnectivityOutcome;
     use macdns_config::base64;
     use std::ffi::{c_void, CStr};
     use tempfile::TempDir;
 
     static HTTP_CB_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Every resolver counter reaches its own field of the engine's
+    /// `ResolverStatsSnapshot`. Distinct deltas make a swapped field show up
+    /// as a number mismatch instead of passing on two equal values.
+    #[test]
+    fn stats_snapshot_carries_every_counter_to_its_own_field() {
+        let _state = crate::state::test_lock();
+        let backend = ResolverBackendImpl::new(String::new(), String::new(), None, None);
+        let c = crate::stats::counters();
+        let before = backend
+            .stats_snapshot()
+            .expect("stats answer while stopped");
+        for (counter, delta) in [
+            (&c.queries_total, 1),
+            (&c.cache_hits, 2),
+            (&c.cache_misses, 3),
+            (&c.blocked, 4),
+            (&c.servfail, 5),
+            (&c.prefetch_refills, 6),
+            (&c.stale_served, 7),
+            (&c.rebinding_filtered, 8),
+            (&c.below_nxdomain_hits, 9),
+            (&c.udp_overload_drops, 10),
+            (&c.tcp_overload_drops, 11),
+        ] {
+            crate::stats::add(counter, delta);
+        }
+        let after = backend
+            .stats_snapshot()
+            .expect("stats answer while stopped");
+
+        assert_eq!(after.queries_total - before.queries_total, 1);
+        assert_eq!(after.cache_hits - before.cache_hits, 2);
+        assert_eq!(after.cache_misses - before.cache_misses, 3);
+        assert_eq!(after.blocked - before.blocked, 4);
+        assert_eq!(after.servfail - before.servfail, 5);
+        assert_eq!(after.prefetch_refills - before.prefetch_refills, 6);
+        assert_eq!(after.stale_served - before.stale_served, 7);
+        assert_eq!(after.rebinding_filtered - before.rebinding_filtered, 8);
+        assert_eq!(after.below_nxdomain_hits - before.below_nxdomain_hits, 9);
+        assert_eq!(after.udp_overload_drops - before.udp_overload_drops, 10);
+        assert_eq!(after.tcp_overload_drops - before.tcp_overload_drops, 11);
+    }
 
     fn cmd_call(handle: u64, cmd: &Value, doc: Option<&Value>) -> Value {
         let cmd_bytes = serde_json::to_vec(cmd).unwrap();
@@ -2801,15 +2165,20 @@ mod tests {
     }
 
     #[test]
-    fn update_check_once_and_cached_use_registered_http_transport() {
+    fn update_get_cached_reports_the_scheduled_check_through_the_registered_transport() {
         let _guard = HTTP_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(
             dns_agent_set_http_transport_callback(Some(mock_appcast_cb)),
             1
         );
+        let dir = TempDir::new().unwrap();
         let handle = create_handle(&json!({
+            "state_file": dir.path().join("state.json").to_string_lossy(),
+            "blocklists_dir": dir.path().join("blocklists").to_string_lossy(),
+            "update_checker_enabled": true,
+            "network_ready_initially_open": true,
             "feed_url": "https://example.test/appcast.xml",
-            "current_version": "2.8.0"
+            "current_version": "2.8.0",
         }));
         assert_ne!(handle, 0);
 
@@ -2817,158 +2186,78 @@ mod tests {
         assert_eq!(before["ok"], json!(true));
         assert_eq!(before["data"]["found"], json!(false));
 
-        let checked = cmd_call(
-            handle,
-            &json!({"op": "update_check_once", "current_version": "2.8.0"}),
-            None,
-        );
-        assert_eq!(checked["ok"], json!(true));
-        assert_eq!(checked["data"]["found"], json!(true));
-        assert_eq!(checked["data"]["current_version"], json!("2.8.0"));
-        assert_eq!(checked["data"]["latest_version"], json!("2.9.0"));
-        assert_eq!(checked["data"]["is_update_available"], json!(true));
-
-        let cached = cmd_call(handle, &json!({"op": "update_get_cached"}), None);
+        let init = cmd_call(handle, &json!({"op": "engine_initialize_launch"}), None);
+        assert_eq!(init["ok"], json!(true));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut cached = Value::Null;
+        while Instant::now() < deadline {
+            cached = cmd_call(handle, &json!({"op": "update_get_cached"}), None);
+            if cached["data"]["found"] == json!(true) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(cached["ok"], json!(true));
         assert_eq!(cached["data"]["found"], json!(true));
+        assert_eq!(cached["data"]["current_version"], json!("2.8.0"));
         assert_eq!(cached["data"]["latest_version"], json!("2.9.0"));
+        assert_eq!(cached["data"]["is_update_available"], json!(true));
 
         assert_eq!(dns_agent_destroy(handle), 1);
         assert_eq!(dns_agent_set_http_transport_callback(None), 1);
     }
 
     #[test]
-    fn blocklist_commands_bootstrap_read_update_rollback_and_force_update() {
+    fn blocklist_save_and_force_update_commands_answer_with_todays_reply_semantics() {
         let _state_guard = crate::state::test_lock();
         let _blocklist_guard = crate::blocklist::test_lock();
         let dir = TempDir::new().unwrap();
         let state_file = dir.path().join("state.json");
-        let projection_file = dir.path().join("blocklist_settings.json");
         let blocklists_dir = dir.path().join("blocklists");
 
         let handle = create_handle(&json!({
             "state_file": state_file.to_string_lossy(),
-            "projection_file": projection_file.to_string_lossy(),
             "blocklists_dir": blocklists_dir.to_string_lossy(),
             "network_ready_initially_open": true,
         }));
         assert_ne!(handle, 0);
-
-        let boot = cmd_call(handle, &json!({"op": "blocklist_bootstrap"}), None);
-        assert_eq!(boot["ok"], json!(true));
-        assert_eq!(boot["data"]["bootstrapped"], json!(true));
+        let init = cmd_call(handle, &json!({"op": "engine_initialize_launch"}), None);
+        assert_eq!(init["ok"], json!(true));
 
         let initial = cmd_call(handle, &json!({"op": "blocklist_get_settings"}), None);
         assert_eq!(initial["ok"], json!(true));
         assert_eq!(initial["data"]["enabled"], json!(true));
 
+        // The doc is the settings JSON as the App sends it over XPC.
         let mut next = initial["data"].clone();
         next["enabled"] = json!(false);
-        let updated = cmd_call(
+        let saved = cmd_call(
             handle,
-            &json!({"op": "blocklist_update_settings", "reload_after_update": false}),
+            &json!({"op": "blocklist_save_settings"}),
             Some(&next),
         );
-        assert_eq!(updated["ok"], json!(true));
-        assert_eq!(updated["data"]["updated"], json!(true));
-
-        let after_update = cmd_call(handle, &json!({"op": "blocklist_get_settings"}), None);
-        assert_eq!(after_update["data"]["enabled"], json!(false));
-
-        let rolled = cmd_call(
-            handle,
-            &json!({"op": "blocklist_rollback", "expected_session": 0}),
-            Some(&json!({
-                "expected_current": next,
-                "previous": initial["data"],
-            })),
-        );
-        assert_eq!(rolled["ok"], json!(true));
-        assert_eq!(rolled["data"]["rolled_back"], json!(true));
-
-        let after_rollback = cmd_call(handle, &json!({"op": "blocklist_get_settings"}), None);
-        assert_eq!(after_rollback["data"]["enabled"], json!(true));
-
-        // Resolver is stopped, so force_update returns refreshed=false cleanly.
-        let forced = cmd_call(handle, &json!({"op": "blocklist_force_update"}), None);
-        assert_eq!(forced["ok"], json!(true));
-        assert_eq!(forced["data"]["refreshed"], json!(false));
-
-        assert_eq!(dns_agent_destroy(handle), 1);
-    }
-
-    static ALLOWLIST_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn allowlist_classify_and_sync_commands_round_trip() {
-        let _allowlist_guard = ALLOWLIST_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir = TempDir::new().unwrap();
-        let state_file = dir.path().join("state.json");
-        let allowlist_db = dir.path().join("allowlist.mdb");
-        crate::blocklist::set_allowlist_path(&allowlist_db);
-
-        std::fs::write(
-            &state_file,
-            r#"{"schemaVersion":1,"allowlist":[{"id":"550e8400-e29b-41d4-a716-446655440000","domain":"boot.example","enabled":true}]}"#,
-        )
-        .unwrap();
-
-        let handle = create_handle(&json!({
-            "state_file": state_file.to_string_lossy(),
-            "allowlist_db": allowlist_db.to_string_lossy(),
-        }));
-        assert_ne!(handle, 0);
-
-        let missing = cmd_call(
-            handle,
-            &json!({"op": "allowlist_classify"}),
-            Some(&json!({})),
-        );
-        assert_eq!(missing["ok"], json!(true));
-        assert_eq!(missing["data"]["status"], json!("missing"));
-        assert!(missing["data"]["domains"].is_null());
+        assert_eq!(saved["ok"], json!(true));
+        assert_eq!(saved["data"], json!({ "saved": true }));
+        let after = cmd_call(handle, &json!({"op": "blocklist_get_settings"}), None);
+        assert_eq!(after["data"]["enabled"], json!(false));
 
         let invalid = cmd_call(
             handle,
-            &json!({"op": "allowlist_classify"}),
-            Some(&json!({"allowlist": "bad"})),
+            &json!({"op": "blocklist_save_settings"}),
+            Some(&json!({"enabled": "yes"})),
         );
-        assert_eq!(invalid["ok"], json!(true));
-        assert_eq!(invalid["data"]["status"], json!("invalid"));
+        assert_eq!(invalid["ok"], json!(false));
+        assert_eq!(invalid["error"]["code"], json!("invalid_argument"));
+        let missing = cmd_call(handle, &json!({"op": "blocklist_save_settings"}), None);
+        assert_eq!(missing["ok"], json!(false));
+        assert_eq!(missing["error"]["code"], json!("null_input"));
+        let unchanged = cmd_call(handle, &json!({"op": "blocklist_get_settings"}), None);
+        assert_eq!(unchanged["data"]["enabled"], json!(false));
 
-        let valid = cmd_call(
-            handle,
-            &json!({"op": "allowlist_classify"}),
-            Some(&json!({
-                "allowlist": [{
-                    "id": "550e8400-e29b-41d4-a716-446655440000",
-                    "domain": "ok.example",
-                    "enabled": true
-                }]
-            })),
-        );
-        assert_eq!(valid["ok"], json!(true));
-        assert_eq!(valid["data"]["status"], json!("valid"));
-        assert_eq!(valid["data"]["domains"][0]["domain"], json!("ok.example"));
-
-        let boot = cmd_call(handle, &json!({"op": "allowlist_sync_boot"}), None);
-        assert_eq!(boot["ok"], json!(true));
-        assert_eq!(boot["data"]["synced"], json!(true));
-
-        let strict = cmd_call(
-            handle,
-            &json!({"op": "allowlist_sync_strict"}),
-            Some(&json!([
-                {"domain": "fresh.example", "enabled": true},
-                {"domain": "off.example", "enabled": false}
-            ])),
-        );
-        assert_eq!(strict["ok"], json!(true));
-        assert_eq!(strict["data"]["success"], json!(true));
-        assert_eq!(strict["data"]["added"], json!(["fresh.example"]));
-        assert_eq!(strict["data"]["removed"], json!(["boot.example"]));
+        // Rust reads the session itself. With blocklists off nothing refreshes.
+        let forced = cmd_call(handle, &json!({"op": "blocklist_force_update"}), None);
+        assert_eq!(forced["ok"], json!(true));
+        assert_eq!(forced["data"], json!({ "refreshed": false }));
 
         assert_eq!(dns_agent_destroy(handle), 1);
     }
@@ -2976,67 +2265,100 @@ mod tests {
     #[test]
     fn blocklist_bootstrap_reports_false_on_io_failure() {
         let dir = TempDir::new().unwrap();
-        let missing_parent_state = dir.path().join("nonexistent-dir").join("state.json");
+        let missing_parent = dir.path().join("nonexistent-dir");
+        let store = ResolverStateFileBlocklistSettingsStore::new(
+            missing_parent.join("state.json"),
+            missing_parent.join("blocklist_settings.json"),
+            dir.path().join("blocklists").to_string_lossy().into_owned(),
+        );
+        assert!(!store.bootstrap_settings());
+    }
+
+    static ALLOWLIST_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn engine_launch_syncs_the_state_allowlist_into_lmdb_and_restores_nothing_when_disabled() {
+        let _allowlist_guard = ALLOWLIST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = TempDir::new().unwrap();
+        let state_file = dir.path().join("state.json");
         let blocklists_dir = dir.path().join("blocklists");
+        let allowlist_db = blocklists_dir.join("allowlist.mdb");
+        std::fs::create_dir_all(&blocklists_dir).unwrap();
+        std::fs::write(
+            &state_file,
+            r#"{"schemaVersion":1,"isEnabled":false,"allowlist":[
+                {"id":"550e8400-e29b-41d4-a716-446655440000","domain":"b.example","enabled":true},
+                {"id":"550e8400-e29b-41d4-a716-446655440001","domain":"off.example","enabled":false},
+                {"id":"550e8400-e29b-41d4-a716-446655440002","domain":"a.example","enabled":true}
+            ]}"#,
+        )
+        .unwrap();
 
         let handle = create_handle(&json!({
-            "state_file": missing_parent_state.to_string_lossy(),
+            "state_file": state_file.to_string_lossy(),
             "blocklists_dir": blocklists_dir.to_string_lossy(),
+            "allowlist_db": allowlist_db.to_string_lossy(),
+            "test_license_allowed": true,
         }));
         assert_ne!(handle, 0);
+        let init = cmd_call(handle, &json!({"op": "engine_initialize_launch"}), None);
+        assert_eq!(init["ok"], json!(true));
 
-        let result = cmd_call(handle, &json!({"op": "blocklist_bootstrap"}), None);
-        assert_eq!(result["ok"], json!(true));
-        assert_eq!(result["data"]["bootstrapped"], json!(false));
+        let db = crate::blocklist::get_or_open_allowlist().unwrap().unwrap();
+        crate::blocklist::replace_allowlist_verified(&[DomainName::new("stale.example").unwrap()])
+            .unwrap();
+        assert_eq!(db.list_domains().unwrap(), vec!["stale.example"]);
+
+        let launched = cmd_call(handle, &json!({"op": "engine_launch"}), None);
+        assert_eq!(launched["ok"], json!(true));
+        assert_eq!(launched["data"], json!({ "restored": false }));
+
+        let mut listed = db.list_domains().unwrap();
+        listed.sort();
+        assert_eq!(listed, vec!["a.example", "b.example"]);
 
         assert_eq!(dns_agent_destroy(handle), 1);
     }
 
     #[test]
-    fn allowlist_sync_boot_rejects_mismatched_state_file_override() {
-        let _allowlist_guard = ALLOWLIST_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let dir_a = TempDir::new().unwrap();
-        let dir_b = TempDir::new().unwrap();
-        let state_a = dir_a.path().join("state.json");
-        let state_b = dir_b.path().join("state.json");
-        let allowlist_a = dir_a.path().join("allowlist.db");
-
-        std::fs::write(
-            &state_a,
-            r#"{"schemaVersion":1,"allowlist":[{"id":"550e8400-e29b-41d4-a716-446655440000","domain":"a.example","enabled":true}]}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            &state_b,
-            r#"{"schemaVersion":1,"allowlist":[{"id":"550e8400-e29b-41d4-a716-446655440001","domain":"b.example","enabled":true}]}"#,
-        )
-        .unwrap();
-        crate::blocklist::set_allowlist_path(&allowlist_a);
-
-        let handle_a = create_handle(&json!({
-            "state_file": state_a.to_string_lossy(),
-            "allowlist_db": allowlist_a.to_string_lossy(),
+    fn retired_engine_ops_are_unknown() {
+        let dir = TempDir::new().unwrap();
+        let handle = create_handle(&json!({
+            "state_file": dir.path().join("state.json").to_string_lossy(),
+            "blocklists_dir": dir.path().join("blocklists").to_string_lossy(),
         }));
-        assert_ne!(handle_a, 0);
-
-        let mismatched = cmd_call(
-            handle_a,
-            &json!({"op": "allowlist_sync_boot", "state_file": state_b.to_string_lossy()}),
-            None,
-        );
-        assert_eq!(mismatched["ok"], json!(false));
-        assert_eq!(mismatched["error"]["code"], json!("invalid_argument"));
-
-        let ok = cmd_call(handle_a, &json!({"op": "allowlist_sync_boot"}), None);
-        assert_eq!(ok["ok"], json!(true));
-        assert_eq!(ok["data"]["synced"], json!(true));
-
-        let db = crate::blocklist::get_or_open_allowlist().unwrap().unwrap();
-        assert_eq!(db.list_domains().unwrap(), vec!["a.example"]);
-
-        assert_eq!(dns_agent_destroy(handle_a), 1);
+        assert_ne!(handle, 0);
+        for op in [
+            "update_check_once",
+            "blocklist_bootstrap",
+            "blocklist_update_settings",
+            "blocklist_stage_settings",
+            "blocklist_finish_settings_refresh",
+            "blocklist_rollback",
+            "allowlist_sync_boot",
+            "allowlist_sync_strict",
+            "allowlist_classify",
+            "engine_begin_restore",
+            "engine_finish_restore",
+            "engine_abort_restore",
+            "engine_restore_services",
+            "engine_license_status_changed",
+            "engine_license_initialize",
+            "engine_license_cached_service_allowed",
+            "engine_license_set_services_running",
+            "engine_license_reconcile_after_wake",
+            "engine_is_network_ready_current",
+            "engine_lifecycle_snapshot",
+            "engine_captive_outcome_confirmed",
+            "engine_captive_resolver_prep_requested",
+            "engine_captive_bridge_update",
+        ] {
+            let reply = cmd_call(handle, &json!({ "op": op }), None);
+            assert_eq!(reply["error"]["code"], json!("unknown_op"), "{op}");
+        }
+        assert_eq!(dns_agent_destroy(handle), 1);
     }
 
     #[test]
@@ -3071,9 +2393,7 @@ mod tests {
                 "provider_version": "1.0.0",
                 "unreachable": false,
             }),
-            Some("license_cached_service_allowed") => json!({ "allowed": true }),
             Some("current_network_identity") => json!({ "identity": "wifi:test-net" }),
-            Some("captive_get_status") => json!({ "status": "captive" }),
             _ => json!({}),
         }
         .to_string();
@@ -3105,8 +2425,7 @@ mod tests {
             "resolver_cache_file": cache_file.to_string_lossy(),
             "query_history_db": history_db.to_string_lossy(),
             "network_ready_initially_open": false,
-            "use_host_captive_detector": true,
-            "use_host_license_admission": true,
+            "test_license_allowed": true,
         }));
         assert_ne!(handle, 0);
 
@@ -3141,20 +2460,11 @@ mod tests {
         assert_eq!(marked["ok"], json!(true));
         assert_eq!(marked["data"]["released"], json!(true));
 
-        let lic = cmd_call(
-            handle,
-            &json!({"op": "engine_license_status_changed", "allowed": true}),
-            None,
-        );
-        assert_eq!(lic["ok"], json!(true));
-        assert_eq!(lic["data"]["action"], json!("restore_services"));
-
-        // Captive status reads from the host detector and lifecycle flags.
+        // The live detector has not probed yet.
         let status = cmd_call(handle, &json!({"op": "engine_get_captive_status"}), None);
         assert_eq!(status["ok"], json!(true));
-        assert_eq!(status["data"]["status"], json!("captive|normal"));
-
-        // Approving captive bypass binds to `current_network_identity` and stores approval in Rust.
+        assert_eq!(status["data"]["status"], json!("unknown|normal"));
+        // Approval binds to the network identity the host reports.
         let approved = cmd_call(
             handle,
             &json!({"op": "engine_approve_captive_bypass"}),
@@ -3162,88 +2472,32 @@ mod tests {
         );
         assert_eq!(approved["ok"], json!(true));
         assert_eq!(approved["data"]["approved"], json!(true));
-        let snap = cmd_call(handle, &json!({"op": "engine_lifecycle_snapshot"}), None);
-        assert_eq!(
-            snap["data"]["has_captive_full_bypass_approval"],
-            json!(true)
-        );
-        assert_eq!(
-            snap["data"]["captive_full_bypass_approval"]["network_identity"],
-            json!("wifi:test-net")
-        );
 
-        // Network, wake, outcome, and prep commands validate arguments and dispatch cleanly.
-        let net_status = cmd_call(
-            handle,
-            &json!({
+        // Network and wake commands validate arguments and dispatch cleanly.
+        for cmd in [
+            json!({
                 "op": "engine_network_status_changed",
                 "is_connected": true,
                 "callback_lifecycle_generation": 0,
             }),
-            None,
-        );
-        assert_eq!(net_status["ok"], json!(true));
-
-        let net_cfg = cmd_call(
-            handle,
-            &json!({
+            json!({
                 "op": "engine_network_config_changed",
                 "is_connected": true,
                 "callback_lifecycle_generation": 0,
             }),
-            None,
-        );
-        assert_eq!(net_cfg["ok"], json!(true));
-
-        let wake = cmd_call(
-            handle,
-            &json!({
+            json!({
                 "op": "engine_system_did_wake",
                 "callback_lifecycle_generation": 0,
             }),
-            None,
+        ] {
+            let reply = cmd_call(handle, &cmd, None);
+            assert_eq!(reply["ok"], json!(true), "{cmd}");
+        }
+        let missing_generation = cmd_call(handle, &json!({"op": "engine_system_did_wake"}), None);
+        assert_eq!(
+            missing_generation["error"]["code"],
+            json!("invalid_argument")
         );
-        assert_eq!(wake["ok"], json!(true));
-
-        let outcome = cmd_call(
-            handle,
-            &json!({
-                "op": "engine_captive_outcome_confirmed",
-                "old_outcome": null,
-                "new_outcome": "captive",
-                "callback_lifecycle_generation": 0,
-            }),
-            None,
-        );
-        assert_eq!(outcome["ok"], json!(true));
-
-        let bad_outcome = cmd_call(
-            handle,
-            &json!({
-                "op": "engine_captive_outcome_confirmed",
-                "new_outcome": "not_a_real_outcome",
-                "callback_lifecycle_generation": 0,
-            }),
-            None,
-        );
-        assert_eq!(bad_outcome["ok"], json!(false));
-        assert_eq!(bad_outcome["error"]["code"], json!("invalid_argument"));
-
-        let prep = cmd_call(
-            handle,
-            &json!({
-                "op": "engine_captive_resolver_prep_requested",
-                "probe_generation": 1,
-                "callback_lifecycle_generation": 0,
-            }),
-            None,
-        );
-        assert_eq!(prep["ok"], json!(true));
-
-        // Retired Slice 3B bridge ops are gone.
-        let retired = cmd_call(handle, &json!({"op": "engine_captive_bridge_update"}), None);
-        assert_eq!(retired["ok"], json!(false));
-        assert_eq!(retired["error"]["code"], json!("unknown_op"));
 
         assert_eq!(dns_agent_destroy(handle), 1);
         assert_eq!(dns_agent_set_host_callback(None), 1);
@@ -3280,47 +2534,6 @@ mod tests {
         );
         assert_eq!(second["ok"], json!(true));
         assert_eq!(second["data"]["released"], json!(false));
-
-        // `engine_abort_restore` clears `is_restoring_services` via `AgentEngine::abort_restore()`.
-        let begin = cmd_call(handle, &json!({"op": "engine_begin_restore"}), None);
-        assert_eq!(begin["ok"], json!(true));
-        assert_eq!(begin["data"]["should_restore"], json!(true));
-        let aborted = cmd_call(handle, &json!({"op": "engine_abort_restore"}), None);
-        assert_eq!(aborted["ok"], json!(true));
-        assert_eq!(aborted["data"]["aborted"], json!(true));
-
-        // `engine_is_network_ready_current` matches live generations and rejects stale ones.
-        let snap = cmd_call(handle, &json!({"op": "engine_lifecycle_snapshot"}), None);
-        assert_eq!(snap["ok"], json!(true));
-        let stop_gen = snap["data"]["stop_generation"].as_u64().unwrap();
-        let outcome_gen = snap["data"]["captive_outcome_generation"].as_u64().unwrap();
-        let ready_gen = snap["data"]["network_ready_generation"].as_u64().unwrap();
-        let current = cmd_call(
-            handle,
-            &json!({
-                "op": "engine_is_network_ready_current",
-                "stop_generation": stop_gen,
-                "captive_outcome_generation": outcome_gen,
-                "network_ready_generation": ready_gen,
-            }),
-            None,
-        );
-        assert_eq!(current["ok"], json!(true));
-        assert_eq!(current["data"]["current"], json!(true));
-        let stale = cmd_call(
-            handle,
-            &json!({
-                "op": "engine_is_network_ready_current",
-                "stop_generation": stop_gen,
-                "captive_outcome_generation": outcome_gen,
-                "network_ready_generation": ready_gen + 1,
-            }),
-            None,
-        );
-        assert_eq!(stale["ok"], json!(true));
-        assert_eq!(stale["data"]["current"], json!(false));
-        let snap = cmd_call(handle, &json!({"op": "engine_lifecycle_snapshot"}), None);
-        assert_eq!(snap["data"]["is_restoring_services"], json!(false));
 
         assert_eq!(dns_agent_destroy(handle), 1);
     }
@@ -3400,26 +2613,12 @@ mod tests {
         let blocklists_dir = dir.path().join("blocklists");
         let license_file = dir.path().join("license.json");
 
-        // 1. Live mode without license_file fails closed on every command.
+        // 1. Without a license file every command fails closed.
         let no_lic = create_handle(&json!({
             "state_file": state_file.to_string_lossy(),
             "blocklists_dir": blocklists_dir.to_string_lossy(),
-            "use_host_captive_detector": true,
-            "use_host_license_admission": false,
         }));
         assert_ne!(no_lic, 0);
-
-        let init = cmd_call(no_lic, &json!({"op": "engine_license_initialize"}), None);
-        assert_eq!(init["ok"], json!(true));
-        assert_eq!(init["data"]["initialized"], json!(true));
-
-        let cached = cmd_call(
-            no_lic,
-            &json!({"op": "engine_license_cached_service_allowed"}),
-            None,
-        );
-        assert_eq!(cached["ok"], json!(true));
-        assert_eq!(cached["data"]["allowed"], json!(false));
 
         let ensured = cmd_call(no_lic, &json!({"op": "engine_license_ensure_valid"}), None);
         assert_eq!(ensured["ok"], json!(true));
@@ -3455,53 +2654,17 @@ mod tests {
 
         assert_eq!(dns_agent_destroy(no_lic), 1);
 
-        // 2. Live mode with license_file attaches an in-process LicenseManager using
-        // the registered HTTP transport callback (offline_http_cb here).
+        // 2. A license file attaches an in-process LicenseManager using the
+        // registered HTTP transport callback (offline_http_cb here).
         let with_lic = create_handle(&json!({
             "state_file": state_file.to_string_lossy(),
             "blocklists_dir": blocklists_dir.to_string_lossy(),
-            "use_host_captive_detector": true,
-            "use_host_license_admission": false,
             "license_file": license_file.to_string_lossy(),
             "keygen_trial_token": "test-token",
             "license_request_timeout_secs": 1.0,
             "license_validation_wait_timeout_secs": 2.0,
         }));
         assert_ne!(with_lic, 0);
-
-        let init = cmd_call(with_lic, &json!({"op": "engine_license_initialize"}), None);
-        assert_eq!(init["ok"], json!(true));
-
-        let cached = cmd_call(
-            with_lic,
-            &json!({"op": "engine_license_cached_service_allowed"}),
-            None,
-        );
-        assert_eq!(cached["ok"], json!(true));
-        assert_eq!(cached["data"]["allowed"], json!(false));
-
-        let set_run = cmd_call(
-            with_lic,
-            &json!({"op": "engine_license_set_services_running", "running": true}),
-            None,
-        );
-        assert_eq!(set_run["ok"], json!(true));
-        assert_eq!(set_run["data"]["updated"], json!(true));
-
-        let wake = cmd_call(
-            with_lic,
-            &json!({"op": "engine_license_reconcile_after_wake"}),
-            None,
-        );
-        assert_eq!(wake["ok"], json!(true));
-        assert_eq!(wake["data"]["reconciled"], json!(true));
-
-        let set_stop = cmd_call(
-            with_lic,
-            &json!({"op": "engine_license_set_services_running", "running": false}),
-            None,
-        );
-        assert_eq!(set_stop["ok"], json!(true));
 
         let act_env = cmd_call(
             with_lic,
@@ -3522,6 +2685,406 @@ mod tests {
 
         assert_eq!(dns_agent_destroy(with_lic), 1);
         assert_eq!(dns_agent_set_http_transport_callback(None), 1);
+    }
+
+    #[test]
+    fn test_license_allowed_key_installs_an_in_memory_verdict() {
+        let dir = TempDir::new().unwrap();
+        for allowed in [true, false] {
+            let handle = create_handle(&json!({
+                "state_file": dir.path().join("state.json").to_string_lossy(),
+                "blocklists_dir": dir.path().join("blocklists").to_string_lossy(),
+                "license_file": dir.path().join("license.json").to_string_lossy(),
+                "test_license_allowed": allowed,
+            }));
+            assert_ne!(handle, 0);
+
+            let ensured = cmd_call(handle, &json!({"op": "engine_license_ensure_valid"}), None);
+            assert_eq!(ensured["data"]["allowed"], json!(allowed));
+            let info_env = cmd_call(handle, &json!({"op": "engine_license_get_info"}), None);
+            let info: Value =
+                serde_json::from_str(info_env["data"]["info_json"].as_str().unwrap()).unwrap();
+            assert_eq!(info["isServiceAllowed"], json!(allowed));
+            assert_eq!(
+                info["status"],
+                json!(if allowed { "valid" } else { "expired" })
+            );
+            assert!(
+                !dir.path().join("license.json").exists(),
+                "the in-memory verdict must replace the Keygen manager"
+            );
+
+            assert_eq!(dns_agent_destroy(handle), 1);
+        }
+    }
+
+    // ---- Host callback contract: Tests/Fixtures/agent-abi/agent-host-callback.json ----
+
+    fn host_callback_fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../Tests/Fixtures/agent-abi/agent-host-callback.json"
+        ))
+        .expect("agent-host-callback.json is valid JSON")
+    }
+
+    static CONTRACT_REQUESTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+    static CONTRACT_REPLY: Mutex<Option<Value>> = Mutex::new(None);
+
+    extern "C" fn contract_host_cb(
+        _handle_id: u64,
+        req_ptr: *const u8,
+        req_len: usize,
+        reply_ctx: *mut c_void,
+        reply_sink: AgentHostReplySink,
+    ) {
+        let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
+        let req: Value = serde_json::from_slice(req_bytes).expect("valid host req JSON");
+        CONTRACT_REQUESTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(req);
+        let reply = CONTRACT_REPLY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_else(|| json!({}))
+            .to_string();
+        reply_sink(reply_ctx, reply.as_ptr(), reply.len());
+    }
+
+    /// Runs `host` with `reply` installed and returns every request it sent.
+    fn with_contract_reply<T>(reply: &Value, run: impl FnOnce() -> T) -> (T, Vec<Value>) {
+        *CONTRACT_REPLY.lock().unwrap_or_else(|p| p.into_inner()) = Some(reply.clone());
+        CONTRACT_REQUESTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        let out = run();
+        let requests =
+            std::mem::take(&mut *CONTRACT_REQUESTS.lock().unwrap_or_else(|p| p.into_inner()));
+        (out, requests)
+    }
+
+    fn darwin_wire_names(host: &FfiAgentPlatformHost) -> Vec<(DarwinNotificationKind, String)> {
+        DarwinNotificationKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let ((), requests) =
+                    with_contract_reply(&json!({}), || host.post_darwin_notification(kind));
+                let wire = requests[0]["kind"].as_str().expect("kind is a string");
+                (kind, wire.to_owned())
+            })
+            .collect()
+    }
+
+    fn project_ensure(result: Result<(), String>) -> Value {
+        match result {
+            Ok(()) => json!({ "ok": true }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        }
+    }
+
+    fn project_report(report: &ProxyControlStateReport) -> Value {
+        json!({
+            "interception_state": report.interception_state,
+            "interception_reason": report.interception_reason,
+            "provider_version": report.provider_version,
+            "unreachable": report.unreachable,
+        })
+    }
+
+    fn project_routes(routes: &[EphemeralRoute]) -> Value {
+        routes
+            .iter()
+            .map(|route| json!({ "domain": route.domain, "servers": route.servers }))
+            .collect()
+    }
+
+    fn project_profile(profile: &NetworkProfileSnapshot) -> Value {
+        json!({
+            "primary_interface": profile.primary_interface,
+            "interface_index": profile.interface_index,
+            "dns_servers": profile.dns_servers,
+            "has_ipv4": profile.has_ipv4,
+            "has_ipv6": profile.has_ipv6,
+        })
+    }
+
+    /// What the pure parser makes of `reply`, in the fixture's `expected` form.
+    fn parse_projection(op: &str, reply: &Value) -> Value {
+        match op {
+            "ensure_directories_exist" => project_ensure(parse_ensure_directories_reply(reply)),
+            "start_network_monitor" => json!(parse_started_reply(reply)),
+            "is_network_connected" => json!(parse_connected_reply(reply)),
+            "proxy_control_state_report" => {
+                project_report(&parse_proxy_control_state_report(reply))
+            }
+            "current_network_identity" => json!(parse_network_identity_reply(reply)),
+            "dhcp_dns_servers" => json!(parse_dhcp_dns_servers_reply(reply)),
+            "current_ephemeral_routes" => project_routes(&parse_ephemeral_routes_reply(reply)),
+            "current_network_profile" => project_profile(&parse_network_profile_reply(reply)),
+            other => panic!("{other} has no reply to parse"),
+        }
+    }
+
+    /// Calls the `AgentPlatformHost` method behind `request` the way the engine does.
+    fn invoke_host_op(
+        host: &FfiAgentPlatformHost,
+        request: &Value,
+        kinds: &[(DarwinNotificationKind, String)],
+    ) -> Value {
+        let generation = || request["lifecycle_generation"].as_u64().unwrap();
+        match request["op"].as_str().unwrap() {
+            "ensure_directories_exist" => project_ensure(host.ensure_directories_exist()),
+            "start_network_monitor" => json!(host.start_network_monitor(generation())),
+            "stop_network_monitor" => {
+                host.stop_network_monitor();
+                Value::Null
+            }
+            "start_wake_monitor" => {
+                host.start_wake_monitor(generation());
+                Value::Null
+            }
+            "stop_wake_monitor" => {
+                host.stop_wake_monitor();
+                Value::Null
+            }
+            "is_network_connected" => json!(host.is_network_connected()),
+            "proxy_control_ensure_session" => {
+                host.proxy_control_ensure_session();
+                Value::Null
+            }
+            "proxy_control_disconnect" => {
+                host.proxy_control_disconnect();
+                Value::Null
+            }
+            "proxy_control_state_report" => project_report(
+                &host.proxy_control_state_report(request["timeout_ms"].as_u64().unwrap()),
+            ),
+            "post_darwin_notification" => {
+                let wire = request["kind"].as_str().unwrap();
+                let (kind, _) = kinds
+                    .iter()
+                    .find(|(_, name)| name == wire)
+                    .unwrap_or_else(|| panic!("no DarwinNotificationKind posts {wire}"));
+                host.post_darwin_notification(*kind);
+                Value::Null
+            }
+            "current_network_identity" => json!(host.current_network_identity()),
+            "dhcp_dns_servers" => json!(host.dhcp_dns_servers()),
+            "current_ephemeral_routes" => project_routes(&host.current_ephemeral_routes()),
+            "current_network_profile" => project_profile(&host.current_network_profile()),
+            other => panic!("fixture names unknown host op {other}"),
+        }
+    }
+
+    /// The parse of a reply whose `key` is missing or wrong-typed.
+    fn safe_default(op: &str, expected: &Value, key: &str) -> Value {
+        match op {
+            "ensure_directories_exist" if key == "ok" => json!({ "ok": true }),
+            "ensure_directories_exist" => {
+                json!({ "ok": false, "error": "ensure_directories_exist failed" })
+            }
+            "start_network_monitor" | "is_network_connected" => json!(false),
+            "current_network_identity" => Value::Null,
+            "dhcp_dns_servers" | "current_ephemeral_routes" => json!([]),
+            "proxy_control_state_report" | "current_network_profile" => {
+                let mut fallback = expected.clone();
+                fallback[key] = match key {
+                    "interface_index" => json!(0),
+                    "dns_servers" => json!([]),
+                    "has_ipv4" | "has_ipv6" => json!(false),
+                    _ => Value::Null,
+                };
+                fallback
+            }
+            other => panic!("{other} has no reply keys"),
+        }
+    }
+
+    fn wrong_type(value: &Value) -> Value {
+        match value {
+            Value::String(_) | Value::Null => json!(1),
+            _ => json!("wrong"),
+        }
+    }
+
+    fn assert_logged_error(lines: &[(i32, String)], op: &str, key: &str) {
+        assert!(
+            lines
+                .iter()
+                .any(|(level, msg)| *level == 0 && msg.contains(op) && msg.contains(key)),
+            "expected an error naming {op} and {key}, got {lines:?}"
+        );
+    }
+
+    #[test]
+    fn host_callback_requests_and_parses_match_the_contract_fixture() {
+        let _host_guard = HOST_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(dns_agent_set_host_callback(Some(contract_host_cb)), 1);
+        let host = FfiAgentPlatformHost::new(7, "2.8.0".to_owned());
+        let kinds = darwin_wire_names(&host);
+        let fixture = host_callback_fixture();
+
+        let mut covered = std::collections::BTreeSet::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let op = case["op"].as_str().unwrap();
+            covered.insert(op.to_owned());
+            assert_eq!(case["request"]["op"], json!(op));
+            let (parsed, requests) = with_contract_reply(&case["reply"], || {
+                invoke_host_op(&host, &case["request"], &kinds)
+            });
+            assert_eq!(requests, vec![case["request"].clone()], "{op} request");
+            assert_eq!(parsed, case["expected"], "{op} parse of {}", case["reply"]);
+            if !case["expected"].is_null() {
+                assert_eq!(
+                    parse_projection(op, &case["reply"]),
+                    case["expected"],
+                    "{op}"
+                );
+            }
+        }
+        let sent: std::collections::BTreeSet<String> = [
+            "ensure_directories_exist",
+            "start_network_monitor",
+            "stop_network_monitor",
+            "start_wake_monitor",
+            "stop_wake_monitor",
+            "is_network_connected",
+            "proxy_control_ensure_session",
+            "proxy_control_disconnect",
+            "proxy_control_state_report",
+            "post_darwin_notification",
+            "current_network_identity",
+            "dhcp_dns_servers",
+            "current_ephemeral_routes",
+            "current_network_profile",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(covered, sent, "every host op Rust sends has a fixture case");
+
+        assert_eq!(dns_agent_set_host_callback(None), 1);
+    }
+
+    #[test]
+    fn host_callback_missing_or_wrong_typed_reply_keys_log_and_take_the_safe_default() {
+        let fixture = host_callback_fixture();
+        for case in fixture["cases"].as_array().unwrap() {
+            let op = case["op"].as_str().unwrap();
+            let expected = &case["expected"];
+            if expected.is_null() {
+                continue;
+            }
+            for (key, value) in case["reply"].as_object().unwrap() {
+                let fallback = safe_default(op, expected, key);
+
+                let mut dropped = case["reply"].clone();
+                dropped.as_object_mut().unwrap().remove(key);
+                let mut parsed = Value::Null;
+                let lines = crate::log_hooks::capture_logs(|| {
+                    parsed = parse_projection(op, &dropped);
+                });
+                assert_eq!(parsed, fallback, "{op} without {key}");
+                assert_logged_error(&lines, op, key);
+
+                let mut mistyped = case["reply"].clone();
+                mistyped[key] = wrong_type(value);
+                let lines = crate::log_hooks::capture_logs(|| {
+                    parsed = parse_projection(op, &mistyped);
+                });
+                assert_eq!(parsed, fallback, "{op} with a wrong-typed {key}");
+                assert_logged_error(&lines, op, key);
+            }
+        }
+
+        let nested = [
+            (
+                "dhcp_dns_servers",
+                "servers",
+                json!({ "servers": ["10.0.0.1", 53] }),
+            ),
+            (
+                "current_ephemeral_routes",
+                "routes",
+                json!({ "routes": ["corp.example"] }),
+            ),
+            (
+                "current_ephemeral_routes",
+                "routes",
+                json!({ "routes": [{ "domain": 1, "servers": ["10.0.0.53"] }] }),
+            ),
+            (
+                "current_ephemeral_routes",
+                "routes",
+                json!({ "routes": [{ "domain": "corp.example", "servers": "10.0.0.53" }] }),
+            ),
+            (
+                "current_ephemeral_routes",
+                "routes",
+                json!({ "routes": [{ "domain": "corp.example", "forwardIP": "10.0.0.53" }] }),
+            ),
+        ];
+        for (op, key, reply) in nested {
+            let mut parsed = Value::Null;
+            let lines = crate::log_hooks::capture_logs(|| parsed = parse_projection(op, &reply));
+            assert_eq!(parsed, json!([]), "{op} {reply}");
+            assert_logged_error(&lines, op, key);
+        }
+
+        let profile = json!({
+            "primary_interface": "en0",
+            "dns_servers": ["192.168.1.1"],
+            "has_ipv4": true,
+            "has_ipv6": false,
+        });
+        for index in [json!(4_294_967_296_u64), json!(-1), json!(1.5)] {
+            let mut reply = profile.clone();
+            reply["interface_index"] = index.clone();
+            let mut parsed = NetworkProfileSnapshot::default();
+            let lines = crate::log_hooks::capture_logs(|| {
+                parsed = parse_network_profile_reply(&reply);
+            });
+            assert_eq!(parsed.interface_index, 0, "{index}");
+            assert_eq!(parsed.primary_interface.as_deref(), Some("en0"));
+            assert_logged_error(&lines, "current_network_profile", "interface_index");
+        }
+
+        // The aliases the parser used to accept are gone.
+        let aliased = json!({
+            "interface": "en0",
+            "interfaceIndex": 4,
+            "resolvers": ["192.168.1.1"],
+            "ipv4": true,
+            "ipv6": true,
+        });
+        assert_eq!(
+            parse_network_profile_reply(&aliased),
+            NetworkProfileSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn darwin_notification_kinds_match_the_contract_fixture() {
+        let _host_guard = HOST_CB_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(dns_agent_set_host_callback(Some(contract_host_cb)), 1);
+        let host = FfiAgentPlatformHost::new(7, "2.8.0".to_owned());
+        let posted: Vec<String> = darwin_wire_names(&host)
+            .into_iter()
+            .map(|(_, wire)| wire)
+            .collect();
+        assert_eq!(dns_agent_set_host_callback(None), 1);
+
+        let listed: Vec<String> = host_callback_fixture()["darwin_notification_kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(posted, listed);
+        let unique: std::collections::BTreeSet<&String> = posted.iter().collect();
+        assert_eq!(unique.len(), posted.len(), "wire names are unique");
     }
 
     #[test]
@@ -3640,12 +3203,7 @@ mod tests {
             None,
             None,
         ));
-        let host = Arc::new(FfiAgentPlatformHost::new(
-            0,
-            false,
-            false,
-            Arc::new(Mutex::new("0.0.0".to_owned())),
-        ));
+        let host = Arc::new(FfiAgentPlatformHost::new(0, "0.0.0".to_owned()));
         let cfg = AgentEngineConfig::new(
             state_file.clone(),
             dir.path().join("blocklist_settings.json"),
@@ -3657,7 +3215,7 @@ mod tests {
             host,
             Arc::new(SystemAgentClock),
             NetworkReadyGate::new(),
-            None,
+            Arc::new(FfiUpdateHttpTransport::new(current_http_transport_callback)),
             Some(agent_runtime().handle().clone()),
         ));
 
@@ -3938,11 +3496,6 @@ mod tests {
         assert!(
             !engine.network_ready_gate().is_ready(),
             "stale confirmed Healthy event delivered after invalidation must NOT open network_ready"
-        );
-        assert_eq!(
-            host.on_network_ready_count.load(Ordering::SeqCst),
-            0,
-            "stale confirmed Healthy event must not invoke host on_network_ready"
         );
 
         // (b) Pause an in-flight delivery inside AgentCaptiveEventSink::emit

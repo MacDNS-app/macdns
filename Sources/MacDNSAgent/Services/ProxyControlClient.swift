@@ -68,7 +68,7 @@ final class ProxyControlClient {
     }
 
     /// Ensures the resolver has a control session that matches a live provider
-    /// session. Call after every resolver (re)start. `dns_init` wipes the
+    /// session. Call after every resolver (re)start. A resolver start wipes the
     /// resolver key, so a still-alive XPC connection would otherwise hold a
     /// session the resolver no longer has (permanent bypass). Connects if the
     /// link is down, otherwise re-fetches a fresh session over the live link.

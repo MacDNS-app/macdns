@@ -11,7 +11,7 @@ import XCTest
 /// When the Rust license core library cannot run, every live Swift licensing
 /// facade fails closed: `LicenseInfoFileFallback` denies service and
 /// `LicenseOp` returns a core failure. Also pins Swift Codable wire
-/// compatibility for `LicenseState` and `LicenseInfo`.
+/// compatibility for `LicenseInfo`.
 final class LicenseCoreUnavailableTests: XCTestCase {
     private let unavailable = CoreDylib(pathProvider: {
         .failure(.libraryNotFound(path: "/nonexistent", message: "no dylib in this test"))
@@ -26,7 +26,7 @@ final class LicenseCoreUnavailableTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let licensePath = dir.appendingPathComponent("license.json")
-        let validState = LicenseState(
+        let validState = LicenseFileFixture(
             status: .valid,
             expiresAt: Date().addingTimeInterval(30 * 24 * 3600)
         )
@@ -75,33 +75,5 @@ final class LicenseCoreUnavailableTests: XCTestCase {
             from: JSONCoding.encoder.encode(withReason)
         )
         XCTAssertEqual(roundTripped.blockReason, "reason")
-    }
-
-    func testLicenseStateNeverEncodesFingerprintAndDecodesLegacyFormats() throws {
-        let encoded = try JSONCoding.encoder.encode(
-            LicenseState(licenseKey: "key", status: .valid)
-        )
-        let object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
-        )
-        XCTAssertNil(object["machineFingerprint"])
-        XCTAssertNil(object["machineFingerprintVersion"])
-
-        let pinned = Data(
-            #"{"status":"valid","licenseKey":"key","machineFingerprint":"forged","machineFingerprintVersion":1}"#
-                .utf8
-        )
-        let decodedPinned = try JSONCoding.decoder.decode(LicenseState.self, from: pinned)
-        XCTAssertEqual(decodedPinned.status, .valid)
-        XCTAssertEqual(decodedPinned.licenseKey, "key")
-
-        let withoutReactivation = Data(
-            #"{"licenseKey":"paid-key","licenseId":"license-1","machineId":"machine-1","status":"valid"}"#
-                .utf8
-        )
-        let decodedLegacy = try JSONCoding.decoder.decode(
-            LicenseState.self, from: withoutReactivation
-        )
-        XCTAssertNil(decodedLegacy.machineReactivationPending)
     }
 }

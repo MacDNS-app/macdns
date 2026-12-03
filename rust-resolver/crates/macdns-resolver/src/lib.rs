@@ -61,7 +61,6 @@ pub use license_ffi::{dns_license_eval_json, dns_license_free_json};
 
 use crate::cache::DnsCache;
 use crate::forward::ForwardResolver;
-use crate::lmdb::DomainName;
 use crate::local_zones::LocalZones;
 use crate::overrides::OverrideStore;
 use crate::providers::ProviderPool;
@@ -73,7 +72,9 @@ use crate::zones::ForwardZones;
 use arc_swap::ArcSwap;
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, NS, PTR, TXT};
 use hickory_proto::rr::{RData, RecordType};
-use std::ffi::{CStr, CString};
+#[cfg(any(test, feature = "test-hooks"))]
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::net::IpAddr;
 use std::os::raw::{c_char, c_int, c_ushort};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -86,7 +87,7 @@ use std::time::{Duration, Instant};
 const SHUTDOWN_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(3);
 const DEFAULT_SHUTDOWN_DEADLINE_MS: u64 = 5_000;
 const SESSION_SCOPE_GRACE_PERIOD: Duration = Duration::from_millis(500);
-/// Window after `dns_init` publishes `Serving` during which captive detection
+/// Window after `dns_init_in_process` publishes `Serving` during which captive detection
 /// treats direct DoH failures as warm-up rather than DNS interception.
 const RESOLVER_WARMUP_WINDOW: Duration = Duration::from_secs(15);
 
@@ -118,9 +119,9 @@ const SNAPSHOT_BUSY: c_int = -3;
 /// generation superseded the dump before publication.
 type SnapshotAttempt = Result<std::io::Result<Option<usize>>, tokio::task::JoinError>;
 
-/// Serialises `dns_init` and `dns_shutdown` setup/teardown transitions.
-/// Backed by `TimedLock` so `dns_shutdown_with_timeout` can bound its wait
-/// when `dns_init` is slow (e.g., cache restore) and hand off to the single
+/// Serialises `dns_init_in_process` and `dns_shutdown` setup/teardown transitions.
+/// Backed by `TimedLock` so `dns_shutdown_with_timeout_inner` can bound its wait
+/// when `dns_init_in_process` is slow (e.g., cache restore) and hand off to the single
 /// generation finalizer if the deadline expires.
 static LIFECYCLE_LOCK: TimedLock = TimedLock::new();
 
@@ -155,9 +156,9 @@ static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 static BOUND_PORT: AtomicU16 = AtomicU16::new(0);
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 static TEST_SHUTDOWN_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 static TEST_INIT_RESTORE_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static FINALIZER_RUNS_BY_GEN: OnceLock<Mutex<std::collections::HashMap<u64, usize>>> =
@@ -301,7 +302,7 @@ fn pause_before_stopped_publication(generation: u64) {
 }
 
 fn default_shutdown_deadline_ms() -> u64 {
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(test)]
     {
         let override_ms = TEST_SHUTDOWN_DEADLINE_MS.load(Ordering::Acquire);
         if override_ms > 0 {
@@ -311,42 +312,14 @@ fn default_shutdown_deadline_ms() -> u64 {
     DEFAULT_SHUTDOWN_DEADLINE_MS
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn set_shutdown_deadline_ms(ms: u64) {
     TEST_SHUTDOWN_DEADLINE_MS.store(ms, Ordering::Release);
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(crate) fn set_init_restore_delay_ms(ms: u64) {
     TEST_INIT_RESTORE_DELAY_MS.store(ms, Ordering::Release);
-}
-
-#[cfg(feature = "test-hooks")]
-static TEST_FINALIZER_HOLD: Mutex<bool> = Mutex::new(false);
-#[cfg(feature = "test-hooks")]
-static TEST_FINALIZER_HOLD_CONDVAR: Condvar = Condvar::new();
-
-#[cfg(feature = "test-hooks")]
-pub(crate) fn set_finalizer_hold(hold: bool) {
-    *TEST_FINALIZER_HOLD
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = hold;
-    TEST_FINALIZER_HOLD_CONDVAR.notify_all();
-}
-
-/// Parks a generation finalizer before it publishes `Stopped` while the test
-/// hold is set, so a test keeps `Draining` for exactly as long as it needs.
-/// The wait is bounded so a test that never releases cannot wedge the process.
-fn wait_while_finalizer_held() {
-    #[cfg(feature = "test-hooks")]
-    {
-        let held = TEST_FINALIZER_HOLD
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let _ = TEST_FINALIZER_HOLD_CONDVAR
-            .wait_timeout_while(held, Duration::from_secs(30), |held| *held)
-            .unwrap_or_else(|p| p.into_inner());
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -375,7 +348,7 @@ fn snapshot_of(state: LifecycleState) -> SessionLifecycleSnapshot {
 }
 
 /// The lifecycle a session-scoped call was admitted against. `Stopped`
-/// carries the generation the next `dns_init` will take, so a stop and a
+/// carries the generation the next `dns_init_in_process` will take, so a stop and a
 /// restart and a stop in between never look like the same `Stopped`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionAdmission {
@@ -443,7 +416,7 @@ fn publish_stopped_if_generation(generation: u64) {
     }
 }
 
-/// Advanced by every `dns_init` that starts a new session and by every
+/// Advanced by every `dns_init_in_process` that starts a new session and by every
 /// `dns_shutdown` that ends one. `dns_flush_cache` and
 /// `dns_notify_network_change` block on the runtime, so they can still be
 /// running after a restart. They capture this generation next to the state
@@ -474,10 +447,10 @@ type FlushRebuild = (u64, Arc<ModuleState>, ServingSession);
 /// Clears the live cache and removes the dump in one hold of `LIFECYCLE_LOCK`,
 /// and returns the lines to log once it drops and the session to rebuild.
 ///
-/// The removal has to finish before the lock drops. A `dns_init` waiting on it
+/// The removal has to finish before the lock drops. A `dns_init_in_process` waiting on it
 /// would otherwise restore the dump first, and a stop of the captured
 /// generation would snapshot the uncleared cache, or, when forced, leave the
-/// old dump in place. Neither can run while the lock is held: `dns_init` and
+/// old dump in place. Neither can run while the lock is held: `dns_init_in_process` and
 /// every shutdown snapshot take it first, and the epoch bump discards a
 /// periodic or abandoned writer still in flight. So the dump on disk here
 /// always predates the flush, and no token check applies to it.
@@ -553,9 +526,9 @@ fn session_is_current(generation: u64) -> bool {
     SESSION_GENERATION.load(Ordering::Acquire) == generation
 }
 
-/// Optional on-disk path for cache snapshots, set by `dns_set_cache_path`
-/// before `dns_init`. Without a path the cache is in-memory only. It lives for
-/// the whole process so `dns_shutdown` dumps to the same location `dns_init`
+/// Optional on-disk path for cache snapshots, set by `dns_set_cache_path_in_process`
+/// before `dns_init_in_process`. Without a path the cache is in-memory only. It lives for
+/// the whole process so `dns_shutdown` dumps to the same location `dns_init_in_process`
 /// loaded from.
 static CACHE_PATH: OnceLock<arc_swap::ArcSwapOption<PathBuf>> = OnceLock::new();
 static CACHE_SNAPSHOT_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -566,8 +539,8 @@ static SHUTDOWN_SNAPSHOT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static SNAPSHOT_TMP_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static PROXY_BYPASS_REQUESTED: AtomicBool = AtomicBool::new(true);
-/// Location of `query-history.sqlite`, set by `dns_set_history_path` and
-/// handed to the history store on every `dns_configure_history`.
+/// Location of `query-history.sqlite`, set by `dns_set_history_path_in_process` and
+/// handed to the history store on every `dns_configure_history_in_process`.
 static HISTORY_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub(crate) fn proxy_interception_ready() -> bool {
@@ -628,7 +601,7 @@ impl Drop for SnapshotWriterGuard {
 
 /// Builds the temp-file name for one snapshot attempt.
 ///
-/// The epoch alone is not unique: it advances only on `dns_init` and cache
+/// The epoch alone is not unique: it advances only on `dns_init_in_process` and cache
 /// invalidation, and the temp file is opened with `create(true).truncate(true)`,
 /// so two snapshots in the same epoch would truncate the same inode and one
 /// could publish a partial dump. The per-attempt counter gives every write a
@@ -649,7 +622,7 @@ fn next_snapshot_tmp_name(tmp_extension: &str, epoch: u64) -> String {
 /// expensive work.
 ///
 /// Serialization, compression, and fsync run lock-free so a snapshot that
-/// shutdown abandoned after its timeout can never block the next `dns_init`.
+/// shutdown abandoned after its timeout can never block the next `dns_init_in_process`.
 /// The publication lock covers only the epoch check and the atomic rename, and
 /// a snapshot from a superseded epoch is discarded instead of published.
 fn snapshot_cache_blocking(
@@ -681,6 +654,7 @@ fn snapshot_cache_blocking(
 /// # Safety
 /// `ptr` must either be null or a valid, NUL-terminated UTF-8 C
 /// string for the call duration.
+#[cfg(any(test, feature = "test-hooks"))]
 unsafe fn cstr_to_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -708,12 +682,9 @@ pub(crate) fn dns_init_in_process(port: u16) -> bool {
     dns_init_guarded(port) == 1
 }
 
-#[no_mangle]
-pub extern "C" fn dns_init(port: c_ushort) -> c_int {
-    catch_ffi_panic("dns_init", || dns_init_guarded(port))
-}
-
-fn dns_init_guarded(port: c_ushort) -> c_int {
+/// Starts a session on `port` (`0` binds an ephemeral port). Returns `1` when
+/// serving, including when it already was, and `0` on any refusal or failure.
+pub(crate) fn dns_init_guarded(port: c_ushort) -> c_int {
     install_ffi_logger();
     log_hooks::install_panic_hook();
 
@@ -923,7 +894,7 @@ fn dns_init_inner(port: c_ushort, generation: u64) -> c_int {
         log::warn!("resolver cache path not configured — restore skipped (persistence disabled)");
     }
 
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(test)]
     {
         let delay_ms = TEST_INIT_RESTORE_DELAY_MS.load(Ordering::Acquire);
         if delay_ms > 0 {
@@ -931,8 +902,8 @@ fn dns_init_inner(port: c_ushort, generation: u64) -> c_int {
         }
     }
 
-    // If a concurrent `dns_shutdown_with_timeout` claimed `Initializing(G) -> Draining(G)`
-    // while `dns_init` held `LIFECYCLE_LOCK`, abort startup before exposing listeners
+    // If a concurrent `dns_shutdown_with_timeout_inner` claimed `Initializing(G) -> Draining(G)`
+    // while `dns_init_in_process` held `LIFECYCLE_LOCK`, abort startup before exposing listeners
     // or publishing `Serving`. That stop reports the abort once it released
     // `LIFECYCLE_LOCK`, which this call holds.
     let claimed_by_shutdown = matches!(
@@ -1023,7 +994,7 @@ fn log_shutdown_line((level, line): ShutdownLine) {
 }
 
 /// The line a stop that claimed an initializing generation reports for the
-/// `dns_init` it aborted. That `dns_init` holds `LIFECYCLE_LOCK` when it sees
+/// `dns_init_in_process` it aborted. That `dns_init_in_process` holds `LIFECYCLE_LOCK` when it sees
 /// the claim, so the stop logs it instead.
 fn init_aborted_line(claimed_initializing: bool, generation: u64) -> Option<ShutdownLine> {
     claimed_initializing.then(|| {
@@ -1180,7 +1151,6 @@ fn spawn_generation_finalizer(
         }
         // (d) Publish `Stopped` for generation `generation` and notify waiters,
         // after the last line: the Agent may exit as soon as it sees `Stopped`.
-        wait_while_finalizer_held();
         log::info!("resolver shutdown complete (finalizer)");
         publish_stopped_if_generation(generation);
     });
@@ -1201,22 +1171,15 @@ pub(crate) extern "C" fn dns_shutdown(skip_snapshot: c_int) -> c_int {
     })
 }
 
-#[no_mangle]
-pub extern "C" fn dns_shutdown_with_timeout(skip_snapshot: c_int, timeout_ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        dns_shutdown_with_timeout_inner(skip_snapshot != 0, timeout_ms)
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_shutdown_with_timeout: panic");
-        -1
-    })
-}
-
+/// Stops the live session within `timeout_ms`. Returns `1` once `Stopped`,
+/// `0` while it is still `Draining` and the generation finalizer owns the rest
+/// of the teardown.
+///
 /// The Agent exits right after a stop returns `1`. Every path here and in the
 /// generation finalizers logs its last line before it publishes `Stopped`, and
 /// never under `LIFECYCLE_LOCK`, `LIFECYCLE_STATE` or the scheduler slot, so
 /// a caller that sees `Stopped` has already had every line delivered.
-fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_int {
+pub(crate) fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_int {
     let shutdown_deadline = Instant::now() + Duration::from_millis(timeout_ms);
     // Step 1: claim `Serving(G) -> Draining(G)` before anything that can stall,
     // such as the host log callback. A stop that stalled before its claim
@@ -1227,7 +1190,7 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
         loop {
             match *st {
                 LifecycleState::Stopped => {
-                    // Cleared while holding `LIFECYCLE_STATE`, so a `dns_init`
+                    // Cleared while holding `LIFECYCLE_STATE`, so a `dns_init_in_process`
                     // that follows and the session it installs stay untouched.
                     set_proxy_bypass_requested(true);
                     proxy_control::clear();
@@ -1274,9 +1237,9 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
     };
 
     // Step 2: engage bypass and clear the HMAC session. `Draining(claimed_gen)`
-    // blocks any `dns_init` until this stop publishes `Stopped`, so this cannot
+    // blocks any `dns_init_in_process` until this stop publishes `Stopped`, so this cannot
     // reach a later session. The agent's fail-safe stop path calls
-    // `ResolverModule.stop()` without disconnecting the control XPC link first,
+    // `AgentResolverBackend::stop` without disconnecting the control XPC link first,
     // so the session has to be dropped here too. Idempotent: the normal Swift
     // clear stays safe.
     set_proxy_bypass_requested(true);
@@ -1293,7 +1256,7 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
 
     // Step 3: Acquire `LIFECYCLE_LOCK` bounded by `shutdown_deadline`.
     let Some(lifecycle_guard) = LIFECYCLE_LOCK.try_lock_until(shutdown_deadline) else {
-        // `dns_init` still holds `LIFECYCLE_LOCK` past `shutdown_deadline`.
+        // `dns_init_in_process` still holds `LIFECYCLE_LOCK` past `shutdown_deadline`.
         // Hand off teardown to the single generation finalizer and return Draining (0).
         mark_finalizer_spawned(claimed_gen);
         process_runtime().spawn_blocking(move || {
@@ -1333,7 +1296,6 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
             {
                 let _ = pending.wait_until_acknowledged();
             }
-            wait_while_finalizer_held();
             log::info!("resolver shutdown complete (init-contention finalizer)");
             publish_stopped_if_generation(claimed_gen);
         });
@@ -1382,7 +1344,6 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
             {
                 let _ = pending.wait_until_acknowledged();
             }
-            wait_while_finalizer_held();
             log::info!("resolver shutdown complete (cache-dump-contention finalizer)");
             publish_stopped_if_generation(claimed_gen);
         });
@@ -1392,7 +1353,7 @@ fn dns_shutdown_with_timeout_inner(skip_snapshot: bool, timeout_ms: u64) -> c_in
     drop(dump_guard);
     let scheduler_aborted = blocklist_scheduler::abort_scheduler_task();
     // Release `LIFECYCLE_LOCK` now that state & session slot are taken;
-    // `LIFECYCLE_STATE == Draining(claimed_gen)` prevents any concurrent `dns_init`.
+    // `LIFECYCLE_STATE == Draining(claimed_gen)` prevents any concurrent `dns_init_in_process`.
     drop(lifecycle_guard);
     if let Some(line) = init_aborted {
         log_shutdown_line(line);
@@ -1490,7 +1451,11 @@ pub(crate) fn dns_wait_until_stopped_in_process(timeout_ms: u64) -> bool {
     wait_until_stopped_inner(timeout_ms) == 1
 }
 
-fn wait_until_stopped_inner(timeout_ms: u64) -> c_int {
+/// Waits up to `timeout_ms` for an active teardown to reach `Stopped`.
+/// Returns `1` when Stopped, `0` on timeout (still Draining or active).
+/// A finalizer logs its last line before it publishes `Stopped`, so its lines
+/// have reached the host when this returns `1`.
+pub(crate) fn wait_until_stopped_inner(timeout_ms: u64) -> c_int {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut st = LIFECYCLE_STATE.lock().unwrap_or_else(|p| p.into_inner());
     loop {
@@ -1518,40 +1483,17 @@ fn wait_until_stopped_inner(timeout_ms: u64) -> c_int {
     }
 }
 
-/// Waits up to `timeout_ms` for an active teardown to reach `Stopped (0)`.
-/// Returns `1` when Stopped, `0` on timeout (still Draining or active), `-1` on panic.
-/// A finalizer logs its last line before it publishes `Stopped`, so its lines
-/// have reached the host when this returns `1`.
-#[no_mangle]
-pub extern "C" fn dns_wait_until_stopped(timeout_ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| wait_until_stopped_inner(timeout_ms))).unwrap_or_else(|_| {
-        log::error!("dns_wait_until_stopped: panic");
-        -1
-    })
-}
-
+/// The active session generation: `> 0` while `Serving`, `0` when
+/// Stopped/Initializing/Draining.
 pub(crate) fn current_session_generation_in_process() -> u64 {
     ACTIVE_SESSION_GENERATION.load(Ordering::Acquire)
 }
 
-/// Returns the active session generation (`> 0` while `Serving`, `0` when
-/// Stopped/Initializing/Draining or on panic).
-#[no_mangle]
-pub extern "C" fn dns_current_session_generation() -> u64 {
-    catch_unwind(AssertUnwindSafe(current_session_generation_in_process)).unwrap_or_else(|_| {
-        log::error!("dns_current_session_generation: panic");
-        0
-    })
-}
-
-/// Returns the loopback UDP/TCP port bound by the live session (`0` when
-/// stopped/draining or on panic).
-#[no_mangle]
-pub extern "C" fn dns_bound_port() -> u16 {
-    catch_unwind(AssertUnwindSafe(|| BOUND_PORT.load(Ordering::Acquire))).unwrap_or_else(|_| {
-        log::error!("dns_bound_port: panic");
-        0
-    })
+/// The loopback UDP/TCP port bound by the live session (`0` when
+/// stopped/draining).
+#[cfg(test)]
+pub(crate) fn bound_port_in_process() -> u16 {
+    BOUND_PORT.load(Ordering::Acquire)
 }
 
 /// Clears the cache of the state the caller captured. Takes the state rather
@@ -1636,35 +1578,6 @@ pub(crate) fn is_ready_in_process() -> bool {
 pub extern "C" fn dns_is_ready() -> c_int {
     catch_unwind(AssertUnwindSafe(|| i32::from(is_ready_in_process()))).unwrap_or_else(|_| {
         log::error!("dns_is_ready: panic");
-        0
-    })
-}
-
-/// Copies the process-wide resolver counters into `out`.
-///
-/// Read-only and allocation-free: the caller owns the destination struct, so
-/// there is no matching `dns_*_free_*`. The counters are process statics, not
-/// session state, so this answers whether or not `dns_init` has run. A stopped
-/// resolver reports the totals accumulated by the previous session.
-///
-/// Returns 1 on success, 0 on a NULL pointer or panic.
-///
-/// # Safety
-/// `out` must point to a writable `stats::StatsSnapshot` for the call duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_stats_snapshot(out: *mut stats::StatsSnapshot) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        if out.is_null() {
-            log::warn!("dns_stats_snapshot: null out pointer");
-            return 0;
-        }
-        // SAFETY: caller contract guarantees `out` is writable and correctly
-        // sized. `StatsSnapshot` is `Copy`, so nothing is dropped in place.
-        unsafe { std::ptr::write(out, stats::snapshot()) };
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_stats_snapshot: panic");
         0
     })
 }
@@ -1817,12 +1730,7 @@ fn parse_agent_resolver_options(
         return None;
     }
     let provider_ids = crate::config::canonicalize_provider_ids(&parsed_ids);
-    let dispatch_mode = match opts.doh_dispatch_mode.as_str() {
-        "parallel" => crate::config::DispatchMode::Parallel,
-        "staggeredParallel" => crate::config::DispatchMode::StaggeredParallel,
-        "sequentialTimeout" => crate::config::DispatchMode::SequentialTimeout,
-        _ => return None,
-    };
+    let dispatch_mode = crate::config::DispatchMode::parse_raw(&opts.doh_dispatch_mode)?;
     Some(crate::config::ResolverOptions {
         dnssec: opts.dnssec,
         log_queries: opts.log_queries,
@@ -1851,237 +1759,30 @@ pub(crate) fn dns_set_resolver_options_in_process(
     apply_resolver_options_checked(parsed)
 }
 
-/// Sets resolver options sourced from UI-owned `state.json` toggles. Must be
-/// called before `dns_init` for the initial values to influence `ProviderPool`
-/// construction. Runtime calls update the global store. DNSSEC changes also
-/// rebuild providers and flush the cache.
-///
-/// Returns 0 for invalid provider strings, invalid dispatch mode, null/invalid
-/// UTF-8 pointers, or live provider-list changes.
-///
-/// # Safety
-/// `provider_ids` must be null or a valid, NUL-terminated UTF-8 C string for
-/// the call duration. Null is rejected before dereference.
-#[no_mangle]
-pub unsafe extern "C" fn dns_set_resolver_options(
-    dnssec: c_int,
-    _case_randomization: c_int,
-    log_queries: c_int,
-    log_replies: c_int,
-    prefetch: c_int,
-    serve_expired: c_int,
-    _log_servfail: c_int,
-    provider_ids: *const c_char,
-    dispatch_mode: c_int,
-    answer_refinement: c_int,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        let Some(raw_provider_ids) = (unsafe { cstr_to_string(provider_ids) }) else {
-            log::error!("resolver options rejected: provider list pointer invalid");
-            return 0;
-        };
-        let parsed_ids: Option<Vec<_>> = raw_provider_ids
-            .split(',')
-            .map(str::trim)
-            .map(crate::config::DoHProviderId::parse_raw)
-            .collect();
-        let Some(parsed_ids) = parsed_ids else {
-            log::error!("resolver options rejected: unknown provider id");
-            return 0;
-        };
-        if parsed_ids.is_empty() {
-            log::error!("resolver options rejected: empty provider list");
-            return 0;
-        }
-        let provider_ids = crate::config::canonicalize_provider_ids(&parsed_ids);
-        let Some(dispatch_mode) = crate::config::DispatchMode::from_ffi(dispatch_mode) else {
-            log::error!(
-                "resolver options rejected: invalid dispatch mode {}",
-                dispatch_mode
-            );
-            return 0;
-        };
-
-        let opts = crate::config::ResolverOptions {
-            dnssec: dnssec != 0,
-            log_queries: log_queries != 0,
-            log_replies: log_replies != 0,
-            prefetch: prefetch != 0,
-            serve_expired: serve_expired != 0,
-            doh_providers: provider_ids,
-            dispatch_mode,
-            answer_refinement: answer_refinement != 0,
-        };
-
-        if apply_resolver_options_checked(opts) {
-            1
-        } else {
-            0
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_set_resolver_options: panic");
-        0
-    })
-}
-
-/// The body of the `_from_state` exports, which catch its panics: one C
-/// entrypoint per scheduler call, same arguments and codes.
-///
-/// # Safety
-/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
-/// strings for the call duration.
-unsafe fn blocklist_from_state(
-    name: &'static str,
-    state_path: *const c_char,
-    blocklists_dir: *const c_char,
-    expected_session: u64,
-    call: fn(
-        &std::path::Path,
-        &std::path::Path,
-        u64,
-    ) -> blocklist_scheduler::SessionBlocklistResult,
-) -> c_int {
-    // SAFETY: forwarded caller contract.
-    let Some(state) = (unsafe { cstr_to_string(state_path) }) else {
-        log::error!("{name}: state_path is NULL or not UTF-8");
-        return 0;
-    };
-    // SAFETY: forwarded caller contract.
-    let Some(dir) = (unsafe { cstr_to_string(blocklists_dir) }) else {
-        log::error!("{name}: blocklists_dir is NULL or not UTF-8");
-        return 0;
-    };
-    match call(
-        std::path::Path::new(&state),
-        std::path::Path::new(&dir),
-        expected_session,
-    ) {
+/// A session-bound blocklist call as the status the lifecycle tests compare:
+/// `1` applied, `3` session retired, `0` error.
+#[cfg(test)]
+pub(crate) fn blocklist_result_code(result: blocklist_scheduler::SessionBlocklistResult) -> c_int {
+    match result {
         blocklist_scheduler::SessionBlocklistResult::Ok => 1,
         blocklist_scheduler::SessionBlocklistResult::SessionRetired => 3,
-        blocklist_scheduler::SessionBlocklistResult::Error(e) => {
-            log::error!("{name}: {e}");
-            0
-        }
+        blocklist_scheduler::SessionBlocklistResult::Error(_) => 0,
     }
 }
 
-/// Reads the `blocklist` fragment of `state_path`, applies its category
-/// selection under `blocklists_dir` to the live `MultiCategoryDb`, and stores
-/// the paths in the scheduler slot without spawning the refresh loop.
-///
-/// Lock order: `state.json.lock` (reentrant, so a caller holding it keeps one
-/// hold) -> `commit_guard` -> `BLOCKLIST_PUBLISH_LOCK` -> `LIVE_GENERATION`.
-/// The read, the translation, the `.current` resolution and the publication
-/// all happen inside. `expected_session == 0` is admitted only while
-/// `Stopped` (`3` while `Draining` or `Serving`). `expected_session > 0`
-/// requires `Serving` with that live generation. A `state.json` this build
-/// cannot use configures the default profile in memory and writes nothing.
-///
-/// Returns `1` on success, `0` on error, `3` on `sessionRetired`, `-1` on panic.
-///
-/// # Safety
-/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
-/// strings for the call duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_configure_blocklist_from_state(
-    state_path: *const c_char,
-    blocklists_dir: *const c_char,
-    expected_session: u64,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: forwarded caller contract.
-        unsafe {
-            blocklist_from_state(
-                "dns_configure_blocklist_from_state",
-                state_path,
-                blocklists_dir,
-                expected_session,
-                blocklist_scheduler::configure_from_state,
-            )
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_configure_blocklist_from_state: panic");
-        -1
-    })
-}
-
-/// Rebuilds the live `MultiCategoryDb` from the `blocklist` fragment of
-/// `state_path`, with the locks, admission and fallback of
-/// `dns_configure_blocklist_from_state`.
-///
-/// Returns `1` on success, `0` on error, `3` on `sessionRetired`, `-1` on panic.
-///
-/// # Safety
-/// `state_path` and `blocklists_dir` must be NULL or valid NUL-terminated C
-/// strings for the call duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_reload_blocklist_from_state(
-    state_path: *const c_char,
-    blocklists_dir: *const c_char,
-    expected_session: u64,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: forwarded caller contract.
-        unsafe {
-            blocklist_from_state(
-                "dns_reload_blocklist_from_state",
-                state_path,
-                blocklists_dir,
-                expected_session,
-                blocklist_scheduler::reload_from_state,
-            )
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_reload_blocklist_from_state: panic");
-        -1
-    })
-}
-
-/// Stamps `last_updated = timestamp_cf_absolute_time` on the `blocklist`
-/// fragment of `state_path` as a refresh of the live generation completing
-/// now (`stamp_last_updated_if_current`). Returns `1` when the fragment holds
-/// the stamp, `0` when no generation is live, it retired, a later completion
-/// was stamped or `state.json` refused it, `-1` on a lock or write failure,
-/// an invalid path or a panic.
-///
-/// # Safety
-/// `state_path` must be NULL or a valid NUL-terminated C string for the call
-/// duration.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub unsafe extern "C" fn dns_test_blocklist_stamp_refresh_for_active_session(
-    state_path: *const c_char,
-    timestamp_cf_absolute_time: f64,
-) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: forwarded caller contract.
-        let Some(state) = (unsafe { cstr_to_string(state_path) }) else {
-            log::error!("dns_test_blocklist_stamp_refresh_for_active_session: invalid state_path");
-            return -1;
-        };
-        use blocklist_scheduler::StampResult;
-        match blocklist_scheduler::stamp_refresh_for_active_session(
-            std::path::Path::new(&state),
-            timestamp_cf_absolute_time,
-        ) {
-            Some(StampResult::Written | StampResult::Unchanged) => 1,
-            None
-            | Some(
-                StampResult::StaleGeneration | StampResult::Superseded | StampResult::Refused(_),
-            ) => 0,
-            Some(StampResult::Failed(reason)) => {
-                log::error!("dns_test_blocklist_stamp_refresh_for_active_session: {reason}");
-                -1
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_blocklist_stamp_refresh_for_active_session: panic");
-        -1
-    })
+/// `blocklist_scheduler::force_update_for_session` as the status the
+/// lifecycle tests compare: `1` changed, `0` unchanged, `2` loaded stale, `3`
+/// session retired, `-1` failed or stopped.
+#[cfg(test)]
+pub(crate) fn forced_refresh_code(expected_session: u64) -> c_int {
+    use blocklist_scheduler::ForcedRefresh;
+    match blocklist_scheduler::force_update_for_session(expected_session) {
+        Ok(ForcedRefresh::Refreshed { changed: true }) => 1,
+        Ok(ForcedRefresh::Refreshed { changed: false }) => 0,
+        Ok(ForcedRefresh::LoadedStale) => 2,
+        Ok(ForcedRefresh::SessionRetired) => 3,
+        Err(_) => -1,
+    }
 }
 
 /// Spawns the blocklist refresh task on the active session runtime for
@@ -2100,101 +1801,6 @@ pub(crate) extern "C" fn dns_start_blocklist_scheduler_for_session(expected_sess
         log::error!("dns_start_blocklist_scheduler_for_session: panic");
         -1
     })
-}
-
-/// Runs an immediate blocklist refresh for `expected_session` and blocks the
-/// caller until it finishes or the session shuts down.
-/// Returns `1` changed, `0` unchanged, `2` loadedStale, `3` sessionRetired,
-/// `-1` failed/stopped/panic.
-#[no_mangle]
-pub extern "C" fn dns_force_blocklist_update_for_session(expected_session: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(
-        || match blocklist_scheduler::force_update_for_session(expected_session) {
-            Ok(blocklist_scheduler::ForcedRefresh::Refreshed { changed: true }) => 1,
-            Ok(blocklist_scheduler::ForcedRefresh::Refreshed { changed: false }) => 0,
-            Ok(blocklist_scheduler::ForcedRefresh::LoadedStale) => 2,
-            Ok(blocklist_scheduler::ForcedRefresh::SessionRetired) => 3,
-            Err(e) => {
-                log::error!("blocklist scheduler force_update: {}", e);
-                -1
-            }
-        },
-    ))
-    .unwrap_or_else(|_| {
-        log::error!("dns_force_blocklist_update_for_session: panic");
-        -1
-    })
-}
-
-/// # Safety
-/// `path` must be a valid, NUL-terminated UTF-8 C string for the call
-/// duration. Stashes the allowlist LMDB path so later list/add/remove FFI
-/// calls can open it lazily. Does NOT open the env, because the resolver may
-/// still be stopped when the UI reads or writes the allowlist.
-#[no_mangle]
-pub unsafe extern "C" fn dns_allowlist_set_path(path: *const c_char) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        if path.is_null() {
-            return -1;
-        }
-        let s = match unsafe { CStr::from_ptr(path) }.to_str() {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("dns_allowlist_set_path: invalid path: {}", e);
-                return -1;
-            }
-        };
-        blocklist::set_allowlist_path(std::path::Path::new(s));
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_allowlist_set_path: panic");
-        -1
-    })
-}
-
-/// Returns a heap-allocated NUL-terminated JSON array of allowlisted
-/// domains (`["a.com","b.com"]`). The caller owns the pointer and must
-/// release it through `dns_allowlist_free_json`. Returns NULL on any error,
-/// which the caller treats as an empty list.
-#[no_mangle]
-pub extern "C" fn dns_allowlist_list() -> *mut c_char {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
-        let db = match blocklist::get_or_open_allowlist() {
-            Ok(Some(db)) => db,
-            Ok(None) => {
-                log::warn!("dns_allowlist_list: path not configured");
-                return None;
-            }
-            Err(e) => {
-                log::error!("dns_allowlist_list: {}", e);
-                return None;
-            }
-        };
-        let domains = match db.list_domains() {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("dns_allowlist_list: {}", e);
-                return None;
-            }
-        };
-        let json = match serde_json::to_string(&domains) {
-            Ok(s) => s,
-            Err(e) => {
-                log::error!("dns_allowlist_list: json {}", e);
-                return None;
-            }
-        };
-        CString::new(json).ok()
-    }));
-    match result {
-        Ok(Some(cs)) => cs.into_raw(),
-        Ok(None) => std::ptr::null_mut(),
-        Err(_) => {
-            log::error!("dns_allowlist_list: panic");
-            std::ptr::null_mut()
-        }
-    }
 }
 
 /// Copies `message` into a caller-owned buffer as a NUL-terminated C string,
@@ -2432,70 +2038,7 @@ pub(crate) fn dns_apply_network_snapshot_in_process(raw: Option<&str>) -> bool {
     }
 }
 
-/// # Safety
-/// `json` must be a valid, NUL-terminated UTF-8 C string valid for the call
-/// duration, holding the attached network's facts:
-/// `{"ipv4":bool,"ipv6":bool,"interface":"en0","interfaceIndex":11,
-/// # Safety
-/// `domains_json` must be a valid, NUL-terminated UTF-8 C string holding a
-/// JSON array of domain strings, valid for the call duration. Every domain is
-/// validated before any write begins, and the replacement commits in a single
-/// LMDB transaction, so the allowlist is never partially applied. Returns 1
-/// on success, -1 on any error (path not set, invalid JSON, invalid domain,
-/// LMDB failure, panic).
-#[no_mangle]
-pub unsafe extern "C" fn dns_allowlist_replace_json(domains_json: *const c_char) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        if domains_json.is_null() {
-            return -1;
-        }
-        let s = match unsafe { CStr::from_ptr(domains_json) }.to_str() {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("dns_allowlist_replace_json: {}", e);
-                return -1;
-            }
-        };
-        let raw: Vec<String> = match serde_json::from_str(s) {
-            Ok(v) => v,
-            Err(e) => {
-                log::error!("dns_allowlist_replace_json: invalid json: {}", e);
-                return -1;
-            }
-        };
-
-        // Validate the complete set before opening a write transaction so a
-        // malformed entry can never leave a partially replaced allowlist.
-        let mut names = Vec::with_capacity(raw.len());
-        for domain in &raw {
-            match DomainName::new(domain) {
-                Ok(n) => names.push(n),
-                Err(e) => {
-                    log::warn!(
-                        "dns_allowlist_replace_json: invalid domain {:?}: {}",
-                        domain,
-                        e
-                    );
-                    return -1;
-                }
-            }
-        }
-
-        match blocklist::replace_allowlist_verified(&names) {
-            Ok(()) => 1,
-            Err(e) => {
-                log::error!("dns_allowlist_replace_json: {}", e);
-                -1
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_allowlist_replace_json: panic");
-        -1
-    })
-}
-
-/// Makes the allowlist LMDB (the path set with `dns_allowlist_set_path`)
+/// Makes the allowlist LMDB (the path set with `blocklist::set_allowlist_path`)
 /// hold exactly the enabled `allowlist` entries of `state_path`, read under
 /// `state.json.lock` (reentrant). A missing `state.json` empties it.
 ///
@@ -2529,22 +2072,6 @@ pub(crate) unsafe extern "C" fn dns_config_sync_allowlist_from_state(
     })
 }
 
-/// # Safety
-/// `ptr` must be either NULL or a pointer previously returned by
-/// `dns_allowlist_list`. Passing any other value is undefined behaviour.
-/// Reclaims the CString heap buffer handed to the Swift side.
-#[no_mangle]
-pub unsafe extern "C" fn dns_allowlist_free_json(ptr: *mut c_char) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if ptr.is_null() {
-            return;
-        }
-        // SAFETY: caller contract guarantees ptr came from `CString::into_raw`.
-        let _ = unsafe { CString::from_raw(ptr) };
-    }))
-    .map_err(|_| log::error!("dns_allowlist_free_json: panic"));
-}
-
 // --- Blocked-query log sampler (F1A-02) ---
 
 /// Registers the callback that receives sampled BLOCKED lines on the
@@ -2574,7 +2101,7 @@ pub extern "C" fn dns_set_blocked_sampled_callback(
 /// `StandardErrorPath` in the LaunchAgent plist), making hickory and our own
 /// warn/error output invisible and leaving SERVFAIL investigations blind.
 /// It installs the logger and the panic hook too, so calls made before
-/// `dns_init`, such as the lookup history set up at agent launch, log as well.
+/// `dns_init_in_process`, such as the lookup history set up at agent launch, log as well.
 /// Returns 1 on success, 0 on panic. The host logs the failure so a silent
 /// downgrade to stderr-only output does not go unnoticed.
 ///
@@ -2625,7 +2152,7 @@ impl log::Log for FfiLogger {
 static FFI_LOGGER: FfiLogger = FfiLogger;
 
 fn install_ffi_logger() {
-    // `set_logger` succeeds only once per process. Later `dns_init` calls are
+    // `set_logger` succeeds only once per process. Later `dns_init_in_process` calls are
     // no-ops.
     if log::set_logger(&FFI_LOGGER).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
@@ -3067,57 +2594,30 @@ pub(crate) extern "C" fn dns_flush_cache() {
         .map_err(|_| log::error!("dns_flush_cache: panic"));
 }
 
+/// Configures the on-disk path for cache snapshots. Must be set BEFORE
+/// `dns_init_in_process` for the initial restore to fire, and kept set through
+/// the shutdown so the snapshot lands in the same location. `None` clears the
+/// path (disables persistence entirely).
 pub(crate) fn dns_set_cache_path_in_process(path: Option<&std::path::Path>) {
     let _dump = cache_dump_lock();
     cache_path_slot().store(path.map(|p| Arc::new(p.to_path_buf())));
 }
 
-/// # Safety
-/// `path` must be a valid, NUL-terminated UTF-8 C string for the call duration.
-///
-/// Configures the on-disk path for cache snapshots. Must be called BEFORE
-/// `dns_init` for the initial restore to fire, and kept set through
-/// `dns_shutdown` so the snapshot lands in the same location. Passing a
-/// NULL pointer clears the path (disables persistence entirely).
-#[no_mangle]
-pub unsafe extern "C" fn dns_set_cache_path(path: *const c_char) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if path.is_null() {
-            dns_set_cache_path_in_process(None);
-            return;
-        }
-        let Ok(s) = unsafe { CStr::from_ptr(path) }.to_str() else {
-            return;
-        };
-        dns_set_cache_path_in_process(Some(std::path::Path::new(s)));
-    }))
-    .map_err(|_| log::error!("dns_set_cache_path: panic"));
-}
-
+/// Sets the location of the lookup history database. The store picks it up on
+/// the next `dns_configure_history_in_process`.
 pub(crate) fn dns_set_history_path_in_process(path: &std::path::Path) {
     *HISTORY_PATH.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_path_buf());
 }
 
-/// # Safety
-/// `path` must be NULL or a valid, NUL-terminated C string for the call
-/// duration.
+/// Applies the lookup history settings live. `retention_days` is one of 7,
+/// 14, 30 or 90, `popular_count` one of 0, 100, 250, 500, 1000 or 2000, and
+/// `popular_days` one of 1, 7, 14 or 30, never longer than the retention.
+/// Turning history off stops recording and keeps the database.
+/// `dns_history_clear_in_process` is what deletes it.
 ///
-/// Sets the location of the lookup history database. Called before
-/// `dns_init`, like `dns_set_cache_path`. The store picks it up on the next
-/// `dns_configure_history`. A NULL or non-UTF-8 path is rejected and logged,
-/// and the previous path stays.
-#[no_mangle]
-pub unsafe extern "C" fn dns_set_history_path(path: *const c_char) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let Some(path) = (unsafe { cstr_to_string(path) }) else {
-            log::error!("dns_set_history_path: path is NULL or not UTF-8");
-            return;
-        };
-        dns_set_history_path_in_process(std::path::Path::new(&path));
-    }))
-    .map_err(|_| log::error!("dns_set_history_path: panic"));
-}
-
+/// Returns `true` as soon as the writer has the settings, without waiting for
+/// it, and `false`, leaving the previous settings in effect, when a value is
+/// outside its allowed set or the writer is gone.
 pub(crate) fn dns_configure_history_in_process(
     enabled: bool,
     retention_days: u32,
@@ -3137,103 +2637,16 @@ pub(crate) fn dns_configure_history_in_process(
     }
 }
 
-/// Applies the lookup history settings live. `retention_days` is one of 7,
-/// 14, 30 or 90, `popular_count` one of 0, 100, 250, 500, 1000 or 2000, and
-/// `popular_days` one of 1, 7, 14 or 30, never longer than the retention.
-/// Turning history off stops recording and keeps the database.
-/// `dns_history_clear` is what deletes it.
-///
-/// Returns 1 as soon as the writer has the settings, without waiting for it.
-/// Returns 0 when a value is outside its allowed set, when the writer is
-/// gone, or on panic. Except after a panic, a 0 leaves the previous settings
-/// in effect.
-#[no_mangle]
-pub extern "C" fn dns_configure_history(
-    enabled: c_int,
-    retention_days: c_int,
-    popular_count: c_int,
-    popular_days: c_int,
-) -> c_int {
-    catch_ffi_panic("dns_configure_history", || {
-        let (Ok(retention_days), Ok(popular_count), Ok(popular_days)) = (
-            u32::try_from(retention_days),
-            u32::try_from(popular_count),
-            u32::try_from(popular_days),
-        ) else {
-            log::error!(
-                "lookup history settings rejected: negative value (retention {}, popular {} over {} days)",
-                retention_days,
-                popular_count,
-                popular_days
-            );
-            return 0;
-        };
-        c_int::from(dns_configure_history_in_process(
-            enabled != 0,
-            retention_days,
-            popular_count,
-            popular_days,
-        ))
-    })
-}
-
+/// Answers one lookup history request (the JSON contract decoded by
+/// `Sources/Shared/QueryHistory.swift`).
 pub(crate) fn dns_history_query_in_process(request: &str) -> String {
     history::query(request, live_cache_stats_for(request))
-}
-
-/// Answers one lookup history request (the JSON contract decoded by
-/// `Sources/Shared/QueryHistory.swift`). The caller owns the returned string
-/// and must release it through `dns_history_free_json`. A NULL or non-UTF-8 request gets a
-/// `{"status":"error"}` answer. NULL is returned only on panic.
-///
-/// # Safety
-/// `request` must be NULL or a valid, NUL-terminated C string for the call
-/// duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_history_query(request: *const c_char) -> *mut c_char {
-    let result = catch_unwind(AssertUnwindSafe(|| -> Option<CString> {
-        let answer = match unsafe { cstr_to_string(request) } {
-            Some(request) => history::query(&request, live_cache_stats_for(&request)),
-            None => serde_json::json!({
-                "status": "error",
-                "reason": "request is NULL or not UTF-8",
-            })
-            .to_string(),
-        };
-        CString::new(answer).ok()
-    }));
-    match result {
-        Ok(Some(answer)) => answer.into_raw(),
-        Ok(None) => {
-            log::error!("dns_history_query: answer contains a NUL byte");
-            std::ptr::null_mut()
-        }
-        Err(_) => {
-            log::error!("dns_history_query: panic");
-            std::ptr::null_mut()
-        }
-    }
-}
-
-/// # Safety
-/// `ptr` must be either NULL or a pointer previously returned by
-/// `dns_history_query`. Passing any other value is undefined behaviour.
-#[no_mangle]
-pub unsafe extern "C" fn dns_history_free_json(ptr: *mut c_char) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if ptr.is_null() {
-            return;
-        }
-        // SAFETY: caller contract guarantees ptr came from `CString::into_raw`.
-        let _ = unsafe { CString::from_raw(ptr) };
-    }))
-    .map_err(|_| log::error!("dns_history_free_json: panic"));
 }
 
 // ---- Configuration ABI (`macdns_config::abi`) -------------------------------
 //
 // Pure entry points: no disk, no runtime, no global state. They work before
-// `dns_init` and in the App, which loads this dylib without starting the
+// `dns_init_in_process` and in the App, which loads this dylib without starting the
 // resolver. The protocol, its limits and its error codes live in
 // `macdns_config::abi`. These exports only turn raw pointers into slices.
 
@@ -3424,7 +2837,7 @@ pub unsafe extern "C" fn dns_config_store_json(
 /// `blocklist_mutate` carrying `meta.expected_session`, which only the
 /// resolver can check: `macdns_config` holds no session state. Under
 /// `state.json.lock` and then `commit_guard`, the session is admitted as
-/// `dns_configure_blocklist_from_state` admits it (`0` only while
+/// `blocklist_scheduler::configure_from_state` admits it (`0` only while
 /// `Stopped`, `G` only while `Serving(G)`), and the op runs with the field
 /// removed. A retired session answers `{"status": "session_retired"}` and
 /// writes nothing.
@@ -3480,83 +2893,16 @@ fn blocklist_mutate_for_session(
     )
 }
 
-/// Blocks until this thread holds the exclusive lock on `state_path`
-/// (`flock` on `<state_path>.lock`, created `0600`, reentrant per thread,
-/// parent directory never created). Returns a positive token for
-/// `dns_config_lock_release`, or `-1` when the path is refused, the lock
-/// cannot be taken, or on panic. The reason is logged.
-///
-/// # Safety
-/// `state_path` must be NULL or a valid NUL-terminated C string for the call
-/// duration.
-#[no_mangle]
-pub unsafe extern "C" fn dns_config_lock_acquire(state_path: *const c_char) -> i64 {
-    catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(test)]
-        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
-            panic!("dns_config_lock_acquire: injected test panic");
-        }
-        // SAFETY: forwarded caller contract.
-        let Some(path) = (unsafe { cstr_to_string(state_path) }) else {
-            log::error!("dns_config_lock_acquire: state_path is NULL or not UTF-8");
-            return -1;
-        };
-        match macdns_config::file_lock::acquire_token(std::path::Path::new(&path)) {
-            Ok(token) => token,
-            Err(error) => {
-                log::error!("dns_config_lock_acquire: {}", error);
-                -1
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_config_lock_acquire: panic");
-        -1
-    })
-}
-
-/// Releases the acquisition `token` stands for, from any thread. The `flock`
-/// is released with the thread's last acquisition of that lock. Returns `1`,
-/// or `-1` for a token that is not held (never issued or already released)
-/// and on panic.
-#[no_mangle]
-pub extern "C" fn dns_config_lock_release(token: i64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        #[cfg(test)]
-        if CONFIG_ABI_PANIC_NEXT.with(|flag| flag.replace(false)) {
-            panic!("dns_config_lock_release: injected test panic");
-        }
-        match macdns_config::file_lock::release_token(token) {
-            Ok(()) => 1,
-            Err(error) => {
-                log::error!("dns_config_lock_release: {}", error);
-                -1
-            }
-        }
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_config_lock_release: panic");
-        -1
-    })
-}
-
 // ---- end of configuration store ABI -----------------------------------------
 
 /// Deletes every stored lookup: pending events, the database file and its
 /// `-wal`/`-shm` sidecars, then, while history is on, recreates an empty
-/// database. Works while history is off too. Waits up to 5 s
-/// for the writer. Returns 1 when done, 0 when no store is configured yet
-/// (`dns_configure_history` never ran with a path), it failed, timed out or
-/// panicked.
+/// database. Works while history is off too. Waits up to 5 s for the writer.
+/// `true` when done, `false` when no store is configured yet
+/// (`dns_configure_history_in_process` never ran with a path), it failed or
+/// timed out.
 pub(crate) fn dns_history_clear_in_process() -> bool {
     history::clear()
-}
-
-#[no_mangle]
-pub extern "C" fn dns_history_clear() -> c_int {
-    catch_ffi_panic("dns_history_clear", || {
-        c_int::from(dns_history_clear_in_process())
-    })
 }
 
 /// The live cache figures a `summary` needs. Other kinds never read them, and
@@ -3611,8 +2957,7 @@ fn live_cache_stats(
 /// `PERIODIC_SNAPSHOT_TIMEOUT`, and -3 when a previous writer is still running
 /// and this call was coalesced into it. Safe to call on any thread: it bridges
 /// onto the Tokio runtime through `block_on`, like the `dns_shutdown` snapshot.
-#[no_mangle]
-pub extern "C" fn dns_snapshot_cache() -> c_int {
+pub(crate) fn dns_snapshot_cache() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         let (state, path_buf, epoch, writer) = {
             let _dump = cache_dump_lock();
@@ -3657,43 +3002,18 @@ pub extern "C" fn dns_snapshot_cache() -> c_int {
 
 // --- Maintenance timer (F1A-01): hourly `dns_snapshot_cache` in `maintenance.rs` ---
 
+/// Arms the hourly cache-snapshot timer on the persistent process runtime. The
+/// first tick fires one hour after the first call. Idempotent: a later call,
+/// and any resolver stop or start, keeps the armed timer and its origin.
 pub(crate) fn dns_start_maintenance_timer_in_process() {
     install_ffi_logger();
     maintenance::start_timer();
 }
 
+/// Disarms the maintenance timer. A snapshot already running finishes on its
+/// own. Idempotent.
 pub(crate) fn dns_stop_maintenance_timer_in_process() {
     maintenance::stop_timer();
-}
-
-/// Arms the hourly cache-snapshot timer on the persistent process runtime. The
-/// first tick fires one hour after the first call. Idempotent: a later call,
-/// and any resolver stop or start, keeps the armed timer and its origin.
-/// Returns `1`, or `-1` on panic.
-#[no_mangle]
-pub extern "C" fn dns_start_maintenance_timer() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        dns_start_maintenance_timer_in_process();
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_start_maintenance_timer: panic");
-        -1
-    })
-}
-
-/// Disarms the maintenance timer. A snapshot already running finishes on its
-/// own. Idempotent. Returns `1`, or `-1` on panic.
-#[no_mangle]
-pub extern "C" fn dns_stop_maintenance_timer() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        dns_stop_maintenance_timer_in_process();
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_stop_maintenance_timer: panic");
-        -1
-    })
 }
 
 // --- End maintenance timer (F1A-01) ---
@@ -3928,21 +3248,6 @@ pub unsafe extern "C" fn dns_test_set_local_doh_upstream(
     })
 }
 
-/// Clears any local DoH upstream override installed by
-/// `dns_test_set_local_doh_upstream`. Returns `1` on success, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_clear_local_doh_upstream() -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        providers::clear_local_doh_upstream();
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_clear_local_doh_upstream: panic");
-        -1
-    })
-}
-
 /// Overrides the base URL used by `blocklist_scheduler::sources::hagezi_urls`.
 /// Passing NULL or an empty string clears the override and returns `1`. Any
 /// non-empty string must be a valid `http://` or `https://` URL with a loopback
@@ -3981,65 +3286,69 @@ pub unsafe extern "C" fn dns_test_set_blocklist_base_url(url: *const c_char) -> 
     })
 }
 
-/// Overrides the default shutdown deadline used by `dns_shutdown`. Passing `0`
-/// restores the default `5000 ms`. Returns `1` on success, `-1` on panic.
+/// Fires every resolver callback the Agent registers, once each and
+/// synchronously on the caller's thread, with the fixed values the Swift
+/// resolver callback contract test (`ResolverCallbackContractTests`) asserts:
+///
+/// - log: one line per `log::Level` from target `macdns_resolver::contract`
+///   with message `level <n>` (`0` error through `4` trace), one notice
+///   (`5`) with message `level 5`, and one info line from target
+///   `macdns_license::contract` with message `license info`;
+/// - query: `query.contract.example` `AAAA`;
+/// - reply: `reply.contract.example` `HTTPS` `NXDOMAIN`, 7 answers, provider
+///   `quad9`, data `192.0.2.1,192.0.2.2`;
+/// - servfail: `servfail.contract.example` `MX` `upstream-timeout`;
+/// - blocked: `blocked.contract.example` rule `contract.example` category
+///   `ads_tracking` with nothing suppressed, then `malware.contract.example`
+///   rule `malware.contract.example` category `malware_security` after 3
+///   suppressed lines.
+///
+/// The log lines skip the `log` facade, so its level filter cannot hide the
+/// trace level. Returns `1`, or `-1` on panic.
 #[cfg(feature = "test-hooks")]
 #[no_mangle]
-pub extern "C" fn dns_test_set_shutdown_deadline_ms(ms: u64) -> c_int {
+pub extern "C" fn dns_test_emit_resolver_callbacks() -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
-        set_shutdown_deadline_ms(ms);
+        for (code, level) in [
+            log::Level::Error,
+            log::Level::Warn,
+            log::Level::Info,
+            log::Level::Debug,
+            log::Level::Trace,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            log_hooks::emit_log(level, "macdns_resolver::contract", &format!("level {code}"));
+        }
+        log_hooks::emit_notice("macdns_resolver::contract", "level 5");
+        log_hooks::emit_log(log::Level::Info, "macdns_license::contract", "license info");
+        log_hooks::emit_query("query.contract.example", "AAAA");
+        log_hooks::emit_reply(
+            "reply.contract.example",
+            "HTTPS",
+            "NXDOMAIN",
+            7,
+            "quad9",
+            "192.0.2.1,192.0.2.2",
+        );
+        log_hooks::emit_servfail("servfail.contract.example", "MX", "upstream-timeout");
+        blocklist::emit_blocked_to_callback(
+            "blocked.contract.example",
+            "contract.example",
+            "ads_tracking",
+            0,
+        );
+        blocklist::emit_blocked_to_callback(
+            "malware.contract.example",
+            "malware.contract.example",
+            "malware_security",
+            3,
+        );
         1
     }))
     .unwrap_or_else(|_| {
-        log::error!("dns_test_set_shutdown_deadline_ms: panic");
-        -1
-    })
-}
-
-/// Injects an artificial delay in `history::writer::Writer::flush` to exercise
-/// delayed writer acknowledgement across shutdown deadlines. Returns `1` on
-/// success, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_set_history_flush_delay_ms(ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        history::set_flush_delay_ms(ms);
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_set_history_flush_delay_ms: panic");
-        -1
-    })
-}
-
-/// While `hold` is non-zero, a generation finalizer parks before it publishes
-/// `Stopped`, so a stop that returned `0` stays `Draining` until the hold is
-/// released with `hold = 0`. Returns `1` on success, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_hold_drain_finalizer(hold: c_int) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        set_finalizer_hold(hold != 0);
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_hold_drain_finalizer: panic");
-        -1
-    })
-}
-
-/// Injects an artificial delay inside `dns_init` while holding `LIFECYCLE_LOCK`
-/// to exercise shutdown contention during initialization. Returns `1` on
-/// success, `-1` on panic.
-#[cfg(feature = "test-hooks")]
-#[no_mangle]
-pub extern "C" fn dns_test_set_init_restore_delay_ms(ms: u64) -> c_int {
-    catch_unwind(AssertUnwindSafe(|| {
-        set_init_restore_delay_ms(ms);
-        1
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("dns_test_set_init_restore_delay_ms: panic");
+        log::error!("dns_test_emit_resolver_callbacks: panic");
         -1
     })
 }
@@ -4158,7 +3467,7 @@ mod ffi_tests {
     fn rejected_policy_snapshot_keeps_previous_policy_active() {
         let _guard = ffi_lock();
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _init = InitGuard;
 
         let good = CString::new(
@@ -4256,7 +3565,7 @@ mod ffi_tests {
     fn policy_snapshot_publication_does_not_mutate_a_pinned_snapshot() {
         let _guard = ffi_lock();
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _init = InitGuard;
         let state = get_state().expect("state after init");
         let pinned = state.policy.load_full();
@@ -4290,7 +3599,7 @@ mod ffi_tests {
     fn policy_snapshot_rejects_invalid_owner_and_cname_conflict() {
         let _guard = ffi_lock();
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _init = InitGuard;
         let state = get_state().expect("state after init");
 
@@ -4352,7 +3661,7 @@ mod ffi_tests {
         unsafe { dns_enable_forwarding(pointers.as_ptr(), 1) }
     }
 
-    /// Sends a real DNS query to the listener started by `dns_init` and
+    /// Sends a real DNS query to the listener started by `dns_init_in_process` and
     /// returns the response wire.
     fn query_listener(port: u16, name: &str, qtype: u16) -> Option<Vec<u8>> {
         use std::net::{Ipv4Addr, UdpSocket};
@@ -4399,7 +3708,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let policy = CString::new(
@@ -4429,7 +3738,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let policy = CString::new(
@@ -4457,7 +3766,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let wire = query_listener(port, "printer.invalid", 1).expect("response");
@@ -4465,15 +3774,9 @@ mod ffi_tests {
         assert_eq!(response_code(&wire), 3);
     }
 
-    /// Sends one `dns_history_query` request and frees the answer through
-    /// `dns_history_free_json`, as the agent does.
+    /// Sends one lookup history request, as the agent engine does.
     fn history_query(request: &str) -> serde_json::Value {
-        let request = CString::new(request).unwrap();
-        let raw = unsafe { dns_history_query(request.as_ptr()) };
-        assert!(!raw.is_null(), "a request always gets a JSON answer");
-        let json = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
-        unsafe { dns_history_free_json(raw) };
-        serde_json::from_str(&json).unwrap()
+        serde_json::from_str(&dns_history_query_in_process(request)).unwrap()
     }
 
     fn history_log_names() -> Vec<String> {
@@ -4503,17 +3806,8 @@ mod ffi_tests {
                 _no_capture: crate::history::capture::suspend(),
                 dir: tempfile::TempDir::new().unwrap(),
             };
-            let path = CString::new(
-                guard
-                    .dir
-                    .path()
-                    .join("query-history.sqlite")
-                    .to_str()
-                    .unwrap(),
-            )
-            .unwrap();
-            unsafe { dns_set_history_path(path.as_ptr()) };
-            assert_eq!(dns_configure_history(1, 30, 0, 7), 1);
+            dns_set_history_path_in_process(&guard.dir.path().join("query-history.sqlite"));
+            assert!(dns_configure_history_in_process(true, 30, 0, 7));
             guard
         }
     }
@@ -4530,7 +3824,7 @@ mod ffi_tests {
 
     impl Drop for HistoryGuard {
         fn drop(&mut self) {
-            dns_configure_history(0, 30, 0, 7);
+            dns_configure_history_in_process(false, 30, 0, 7);
             let _ = flush_history();
         }
     }
@@ -4541,7 +3835,7 @@ mod ffi_tests {
         let _ = dns_shutdown(1);
         let history = HistoryGuard::enable();
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let wire = query_listener(port, "history-ffi.localhost", 1).expect("response");
@@ -4554,11 +3848,11 @@ mod ffi_tests {
         assert_eq!(status["enabled"], true);
         assert!(history.dir.path().join("query-history.sqlite").exists());
 
-        assert_eq!(dns_history_clear(), 1);
+        assert!(dns_history_clear_in_process());
         assert!(history_log_names().is_empty());
     }
 
-    /// The agent configures history at launch, before and without `dns_init`,
+    /// The agent configures history at launch, before and without a session,
     /// so the Queries tab and Clear History work while protection is off.
     #[test]
     fn history_works_while_the_resolver_is_stopped() {
@@ -4588,16 +3882,16 @@ mod ffi_tests {
         assert_eq!(history_log_names(), ["history-ffi-stopped.example"]);
         assert!(stored("history-ffi-stopped.example"));
 
-        assert_eq!(dns_history_clear(), 1);
+        assert!(dns_history_clear_in_process());
         assert!(!stored("history-ffi-stopped.example"));
         assert!(history_log_names().is_empty());
 
-        assert_eq!(dns_configure_history(0, 30, 0, 7), 1);
+        assert!(dns_configure_history_in_process(false, 30, 0, 7));
         assert!(flush_history());
         assert!(path.exists(), "turning history off keeps the database");
         assert_eq!(history_query(r#"{"kind":"status"}"#)["status"], "disabled");
 
-        assert_eq!(dns_history_clear(), 1);
+        assert!(dns_history_clear_in_process());
         for suffix in ["", "-wal", "-shm"] {
             let file = format!("{}{suffix}", path.display());
             assert!(!std::path::Path::new(&file).exists(), "{file} still exists");
@@ -4611,7 +3905,7 @@ mod ffi_tests {
         let _ = dns_shutdown(1);
         let _history = HistoryGuard::enable();
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         query_listener(port, "history-ffi-shutdown.localhost", 1).expect("response");
@@ -4622,17 +3916,9 @@ mod ffi_tests {
 
     #[test]
     fn history_configure_rejects_values_outside_the_allowed_choices() {
-        for (retention, count, days) in [
-            (8, 0, 7),
-            (-30, 0, 7),
-            (30, 50, 7),
-            (30, -100, 7),
-            (30, 0, 3),
-            (7, 100, 14),
-        ] {
-            assert_eq!(
-                dns_configure_history(1, retention, count, days),
-                0,
+        for (retention, count, days) in [(8, 0, 7), (30, 50, 7), (30, 0, 3), (7, 100, 14)] {
+            assert!(
+                !dns_configure_history_in_process(true, retention, count, days),
                 "retention {retention}, count {count}, days {days}"
             );
         }
@@ -4640,13 +3926,8 @@ mod ffi_tests {
 
     #[test]
     fn history_query_reports_caller_errors_as_json() {
-        let raw = unsafe { dns_history_query(std::ptr::null()) };
-        assert!(!raw.is_null());
-        let answer: serde_json::Value =
-            serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
-        unsafe { dns_history_free_json(raw) };
-        assert_eq!(answer["status"], "error", "{answer}");
         assert_eq!(history_query(r#"{"kind":"nope"}"#)["status"], "error");
+        assert_eq!(history_query("not json")["status"], "error");
     }
 
     #[test]
@@ -4657,7 +3938,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
         let domain = "_dns.resolver.arpa";
         let name = Name::from_str(domain).unwrap();
@@ -4708,7 +3989,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let state = get_state().expect("state");
@@ -4812,7 +4093,7 @@ mod ffi_tests {
     #[test]
     fn stale_forward_rebuild_after_disable_is_discarded() {
         let _g = ffi_lock();
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         assert_eq!(enable_test_forwarding("127.0.0.1"), 1);
         let state = get_state().unwrap();
@@ -4832,7 +4113,7 @@ mod ffi_tests {
     #[test]
     fn stale_forward_rebuild_after_replacement_is_discarded() {
         let _g = ffi_lock();
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         assert_eq!(enable_test_forwarding("127.0.0.1"), 1);
         let state = get_state().unwrap();
@@ -4856,7 +4137,7 @@ mod ffi_tests {
     fn full_init_then_shutdown_does_not_panic() {
         let _g = ffi_lock();
         std::env::set_var("RUST_BACKTRACE", "1");
-        let rc = dns_init(pick_test_port());
+        let rc = dns_init_guarded(pick_test_port());
         assert_eq!(rc, 1, "dns_init returned 0 — check stderr");
         let _shutdown = InitGuard;
         assert_eq!(dns_is_ready(), 1);
@@ -4870,7 +4151,7 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let policy = CString::new(
             r#"{"overrides":[{"domain":"leak.example","qtype":"A","value":"10.0.0.9"}],
                 "forwardZones":[{"domain":"leak.local","forwardIP":"10.0.0.53"}]}"#,
@@ -4893,7 +4174,7 @@ mod ffi_tests {
         assert_eq!(dns_is_ready(), 0);
         assert!(get_state().is_none());
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         let second_state = get_state().expect("state after reinit");
 
@@ -4912,12 +4193,12 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         let state = get_state().expect("state after init");
 
         // A duplicate init must not replace live state under running queries.
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let after = get_state().expect("state after duplicate init");
 
         assert!(std::sync::Arc::ptr_eq(&state, &after));
@@ -4928,16 +4209,16 @@ mod ffi_tests {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         assert_eq!(dns_shutdown(1), 1);
         assert_eq!(dns_shutdown(1), 1);
         assert_eq!(dns_is_ready(), 0);
     }
 
-    /// The agent's fail-safe stop path calls `ResolverModule.stop()` directly,
+    /// The agent's fail-safe stop path calls `AgentResolverBackend::stop` directly,
     /// without disconnecting the control XPC link first. Shutdown must therefore
     /// drop the HMAC session itself, otherwise the key stays resident until the
-    /// next `dns_init`.
+    /// next `dns_init_in_process`.
     #[test]
     fn shutdown_clears_the_proxy_control_session() {
         let _g = ffi_lock();
@@ -4966,9 +4247,8 @@ mod ffi_tests {
         let _ = dns_shutdown(1);
         let temp = tempfile::TempDir::new().unwrap();
         let cache_path = temp.path().join("cache.json");
-        let cache_path_c = CString::new(cache_path.to_string_lossy().as_bytes()).unwrap();
-        unsafe { dns_set_cache_path(cache_path_c.as_ptr()) };
-        assert_eq!(dns_init(pick_test_port()), 1);
+        dns_set_cache_path_in_process(Some(&cache_path));
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let attempts_before = SHUTDOWN_SNAPSHOT_ATTEMPTS.load(Ordering::Acquire);
 
         assert_eq!(dns_shutdown(1), 1);
@@ -4987,7 +4267,7 @@ mod ffi_tests {
     fn periodic_snapshot_abandons_the_wait_after_the_deadline() {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _init = InitGuard;
 
         let rc = snapshot_with_deadline(Duration::from_millis(10), async {
@@ -5002,7 +4282,7 @@ mod ffi_tests {
     fn periodic_snapshot_within_the_deadline_reports_the_entry_count() {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _init = InitGuard;
 
         let rc = snapshot_with_deadline(Duration::from_secs(30), async {
@@ -5012,11 +4292,9 @@ mod ffi_tests {
         assert_eq!(rc, 7);
     }
 
-    /// Points the process-wide dump path at `path`. `dns_set_cache_path` copies
-    /// the bytes out, so the `CString` only has to survive the call itself.
+    /// Points the process-wide dump path at `path`.
     fn use_test_cache_path(path: &std::path::Path) {
-        let c = CString::new(path.to_string_lossy().as_bytes()).unwrap();
-        unsafe { dns_set_cache_path(c.as_ptr()) };
+        dns_set_cache_path_in_process(Some(path));
     }
 
     fn positive_entry(name: &str) -> (crate::cache::CacheKey, crate::cache::CachedEntry) {
@@ -5050,14 +4328,14 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         // Exactly what a long-running flush or network change captured before
         // the restart below.
         let (stale_generation, stale_state) = capture_session();
         let stale_state = stale_state.expect("state after the first init");
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         let live = get_state().expect("state after the restart");
 
@@ -5087,12 +4365,12 @@ mod ffi_tests {
             "a stale session must not clear the new session's cache"
         );
 
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     /// The stop-to-init window. Work goes stale without a restart, because the
     /// session that admitted it ended at `dns_shutdown`. A flush completing
-    /// before the next `dns_init` must not delete the dump the shutdown snapshot
+    /// before the next `dns_init_in_process` must not delete the dump the shutdown snapshot
     /// just wrote, or the restart loses the warm cache.
     #[test]
     fn stale_session_work_cannot_delete_the_shutdown_dump() {
@@ -5102,7 +4380,7 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         // Exactly what a long-running flush captured before the shutdown below.
         let (stale_generation, stale_state) = capture_session();
         let stale_state = stale_state.expect("state after the init");
@@ -5129,7 +4407,7 @@ mod ffi_tests {
             "work admitted before the shutdown must not delete the dump that shutdown wrote"
         );
 
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     /// A stop can claim `Draining(G)` right after a network change was admitted
@@ -5145,7 +4423,7 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         let _clear_path = ClearCachePath;
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let state = get_state().expect("state after init");
 
         let (admitted_tx, admitted_rx) = std::sync::mpsc::sync_channel(1);
@@ -5168,7 +4446,7 @@ mod ffi_tests {
         admitted_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("the network change must be admitted against the serving generation");
-        let stop = std::thread::spawn(|| dns_shutdown_with_timeout(0, 5_000));
+        let stop = std::thread::spawn(|| dns_shutdown_with_timeout_inner(false, 5_000));
         claimed_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("the stop must claim Draining while the network change is admitted");
@@ -5199,7 +4477,7 @@ mod ffi_tests {
             "a network change admitted before the stop deleted the dump the stop wrote"
         );
 
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         let cache = get_state().expect("state after the restart").cache.clone();
         assert!(
@@ -5212,7 +4490,7 @@ mod ffi_tests {
 
     /// The generation check must not degrade into a permanent veto: a flush
     /// issued by the live session still has to make the dump disappear, or the
-    /// next `dns_init` restores the entries the user just evicted.
+    /// next `dns_init_in_process` restores the entries the user just evicted.
     #[test]
     fn live_session_flush_still_removes_the_dump() {
         let _g = ffi_lock();
@@ -5220,7 +4498,7 @@ mod ffi_tests {
         let temp = tempfile::TempDir::new().unwrap();
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         std::fs::write(&dump, b"live session dump").unwrap();
 
@@ -5230,7 +4508,7 @@ mod ffi_tests {
             !dump.exists(),
             "an explicit flush must stay sticky across restarts"
         );
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     /// Starts `dns_flush_cache` on its own thread and returns once it has
@@ -5251,7 +4529,7 @@ mod ffi_tests {
 
     /// Writes a dump holding `name` through a real session and stops it.
     fn stopped_with_dump_of(name: &str, dump: &std::path::Path) -> crate::cache::CacheKey {
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let (key, entry) = positive_entry(name);
         let cache = get_state().expect("state after init").cache.clone();
         let inserted = key.clone();
@@ -5283,7 +4561,7 @@ mod ffi_tests {
             .is_some()
     }
 
-    /// A flush that captured `Stopped` removes the dump before any `dns_init`
+    /// A flush that captured `Stopped` removes the dump before any `dns_init_in_process`
     /// can restore it. Otherwise a start racing the flush restores the evicted
     /// answers, the flush then sees the new session's token and keeps the
     /// dump, and the App is told the flush succeeded.
@@ -5300,7 +4578,7 @@ mod ffi_tests {
         let key = stopped_with_dump_of("evicted-while-stopped.example", &dump);
 
         let (flush, resume_flush) = flush_paused_after_capture();
-        let start = std::thread::spawn(|| dns_init(pick_test_port()));
+        let start = std::thread::spawn(|| dns_init_guarded(pick_test_port()));
         std::thread::sleep(Duration::from_millis(300));
         let start_waited = !start.is_finished();
         let _ = resume_flush.send(());
@@ -5334,7 +4612,7 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         let _clear_path = ClearCachePath;
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let (key, entry) = positive_entry("kept-while-draining.example");
         let cache = get_state().expect("state after init").cache.clone();
         let inserted = key.clone();
@@ -5357,7 +4635,7 @@ mod ffi_tests {
             dump.exists(),
             "a flush that landed while Draining deleted the dump the stop wrote"
         );
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         assert!(
             live_cache_holds(&key),
@@ -5380,7 +4658,7 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         let _clear_path = ClearCachePath;
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let (key, entry) = positive_entry("evicted-while-serving.example");
         let cache = get_state().expect("state after init").cache.clone();
         let inserted = key.clone();
@@ -5396,7 +4674,7 @@ mod ffi_tests {
         );
 
         let (flush, resume_flush) = flush_paused_after_capture();
-        let stop = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        let stop = std::thread::spawn(|| dns_shutdown_with_timeout_inner(true, 5_000));
         std::thread::sleep(Duration::from_millis(300));
         let stop_waited = !stop.is_finished();
         let _ = resume_flush.send(());
@@ -5407,7 +4685,7 @@ mod ffi_tests {
             !dump.exists(),
             "the flush must remove the periodic dump a forced stop leaves in place"
         );
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
         assert!(
             !live_cache_holds(&key),
@@ -5430,7 +4708,7 @@ mod ffi_tests {
         let temp = tempfile::TempDir::new().unwrap();
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _shutdown = InitGuard;
 
         let writer = SnapshotWriterGuard::try_acquire().expect("no writer may be active");
@@ -5448,7 +4726,7 @@ mod ffi_tests {
         );
         assert!(dump.exists());
 
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     /// Ownership has to survive the deadline. The timeout only ends the wait,
@@ -5457,7 +4735,7 @@ mod ffi_tests {
     fn snapshot_ownership_outlives_an_abandoned_deadline() {
         let _g = ffi_lock();
         let _ = dns_shutdown(1);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
         let _init = InitGuard;
 
         let writer = SnapshotWriterGuard::try_acquire().expect("no writer may be active");
@@ -5503,7 +4781,7 @@ mod ffi_tests {
         let temp = tempfile::TempDir::new().unwrap();
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
-        assert_eq!(dns_init(pick_test_port()), 1);
+        assert_eq!(dns_init_guarded(pick_test_port()), 1);
 
         let writer = SnapshotWriterGuard::try_acquire().expect("no writer may be active");
         let attempts_before = SHUTDOWN_SNAPSHOT_ATTEMPTS.load(Ordering::Acquire);
@@ -5518,7 +4796,7 @@ mod ffi_tests {
         assert!(!dump.exists());
 
         drop(writer);
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     /// Two snapshots inside the same epoch must not share a temp file: the
@@ -5627,7 +4905,7 @@ mod ffi_tests {
     fn dns_notify_network_change_rebuilds_provider_conns() {
         let _g = ffi_lock();
         crate::state::clear_state();
-        let rc = dns_init(pick_test_port());
+        let rc = dns_init_guarded(pick_test_port());
         assert_eq!(rc, 1, "dns_init returned 0 — check stderr");
         let _shutdown = InitGuard;
 
@@ -5665,7 +4943,26 @@ mod ffi_tests {
         let _ = dns_shutdown(1);
         blocklist_scheduler::stop();
 
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(forced_refresh_code(0), -1);
+    }
+
+    /// The resolver options the agent engine hands over, with `dnssec` and
+    /// the provider list and dispatch mode under test.
+    fn agent_options(
+        dnssec: bool,
+        providers: &[&str],
+        dispatch_mode: &str,
+    ) -> macdns_agent::traits::ResolverOptions {
+        macdns_agent::traits::ResolverOptions {
+            dnssec,
+            log_queries: false,
+            log_replies: false,
+            prefetch: true,
+            serve_expired: true,
+            doh_providers: providers.iter().map(|id| (*id).to_owned()).collect(),
+            doh_dispatch_mode: dispatch_mode.to_owned(),
+            dns_answer_refinement_enabled: true,
+        }
     }
 
     #[test]
@@ -5673,11 +4970,12 @@ mod ffi_tests {
         let _g = ffi_lock();
         crate::state::clear_state();
         crate::config::set(crate::config::ResolverOptions::default());
-        let providers = CString::new("cloudflare,google,quad9").unwrap();
 
-        let rc = unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 1, 1) };
-
-        assert_eq!(rc, 1);
+        assert!(dns_set_resolver_options_in_process(&agent_options(
+            true,
+            &["cloudflare", "google", "quad9"],
+            "staggeredParallel",
+        )));
         assert_eq!(
             crate::config::current().doh_providers,
             crate::config::default_provider_ids()
@@ -5685,18 +4983,13 @@ mod ffi_tests {
     }
 
     #[test]
-    fn dns_set_resolver_options_rejects_null_provider_pointer() {
+    fn dns_set_resolver_options_rejects_empty_provider_list() {
         let _g = ffi_lock();
-        let rc = unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, std::ptr::null(), 1, 1) };
-        assert_eq!(rc, 0);
-    }
-
-    #[test]
-    fn dns_set_resolver_options_rejects_empty_provider_string() {
-        let _g = ffi_lock();
-        let providers = CString::new("").unwrap();
-        let rc = unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 1, 1) };
-        assert_eq!(rc, 0);
+        assert!(!dns_set_resolver_options_in_process(&agent_options(
+            true,
+            &[],
+            "staggeredParallel",
+        )));
     }
 
     #[test]
@@ -5708,11 +5001,12 @@ mod ffi_tests {
             ..Default::default()
         };
         crate::config::set(before.clone());
-        let providers = CString::new("cloudflare,unknown").unwrap();
 
-        let rc = unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 1, 1) };
-
-        assert_eq!(rc, 0);
+        assert!(!dns_set_resolver_options_in_process(&agent_options(
+            true,
+            &["cloudflare", "unknown"],
+            "staggeredParallel",
+        )));
         assert_eq!(crate::config::current().log_queries, before.log_queries);
         assert_eq!(crate::config::current().doh_providers, before.doh_providers);
     }
@@ -5720,10 +5014,11 @@ mod ffi_tests {
     #[test]
     fn dns_set_resolver_options_rejects_invalid_dispatch_mode() {
         let _g = ffi_lock();
-        let providers = CString::new("cloudflare").unwrap();
-        let rc =
-            unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 99, 1) };
-        assert_eq!(rc, 0);
+        assert!(!dns_set_resolver_options_in_process(&agent_options(
+            true,
+            &["cloudflare"],
+            "roundRobin",
+        )));
     }
 
     #[test]
@@ -5733,17 +5028,18 @@ mod ffi_tests {
         crate::config::set(crate::config::ResolverOptions::default());
 
         assert_eq!(
-            dns_init(pick_test_port()),
+            dns_init_guarded(pick_test_port()),
             1,
-            "dns_init returned 0 — check stderr"
+            "dns_init_guarded returned 0 — check stderr"
         );
         let _shutdown = InitGuard;
         let before_ids = crate::config::current().doh_providers.clone();
 
-        let providers = CString::new("cloudflare").unwrap();
-        let rc = unsafe { dns_set_resolver_options(1, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 1, 1) };
-
-        assert_eq!(rc, 0);
+        assert!(!dns_set_resolver_options_in_process(&agent_options(
+            true,
+            &["cloudflare"],
+            "staggeredParallel",
+        )));
         assert_eq!(crate::config::current().doh_providers, before_ids);
     }
 
@@ -5756,11 +5052,12 @@ mod ffi_tests {
             ..Default::default()
         };
         crate::config::set(prev.clone());
-        let providers = CString::new("cloudflare,google,quad9").unwrap();
 
-        let rc = unsafe { dns_set_resolver_options(0, 0, 0, 0, 1, 1, 1, providers.as_ptr(), 1, 1) };
-
-        assert_eq!(rc, 1);
+        assert!(dns_set_resolver_options_in_process(&agent_options(
+            false,
+            &["cloudflare", "google", "quad9"],
+            "staggeredParallel",
+        )));
         let new = crate::config::current();
         assert!(!new.dnssec);
         assert!(needs_provider_rebuild(&prev, &new));
@@ -5768,21 +5065,13 @@ mod ffi_tests {
     }
 
     #[test]
-    fn dns_stats_snapshot_returns_zero_on_null_out() {
-        let rc = unsafe { dns_stats_snapshot(std::ptr::null_mut()) };
-        assert_eq!(rc, 0, "null out pointer must yield 0, not a write");
-    }
-
-    #[test]
-    fn dns_stats_snapshot_reports_counter_movement_without_init() {
-        // The counters are process statics, so the export answers with the
+    fn stats_snapshot_reports_counter_movement_without_init() {
+        // The counters are process statics, so the snapshot answers with the
         // resolver stopped. That is what lets `getRuntimeState` report totals
         // after a service stop.
-        let mut before = crate::stats::StatsSnapshot::default();
-        assert_eq!(unsafe { dns_stats_snapshot(&mut before) }, 1);
+        let before = crate::stats::snapshot();
         crate::stats::add(&crate::stats::counters().blocked, 3);
-        let mut after = crate::stats::StatsSnapshot::default();
-        assert_eq!(unsafe { dns_stats_snapshot(&mut after) }, 1);
+        let after = crate::stats::snapshot();
 
         assert_eq!(after.blocked - before.blocked, 3);
     }
@@ -5993,17 +5282,17 @@ mod ffi_tests {
 
         let blocker = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = blocker.local_addr().unwrap().port();
-        assert_eq!(dns_init(port), 0);
+        assert_eq!(dns_init_guarded(port), 0);
         assert_eq!(dns_lifecycle_state(), 0);
-        assert_eq!(dns_current_session_generation(), 0);
-        assert_eq!(dns_bound_port(), 0);
+        assert_eq!(current_session_generation_in_process(), 0);
+        assert_eq!(bound_port_in_process(), 0);
 
         drop(blocker);
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_bound_port(), port);
-        assert!(dns_current_session_generation() > 0);
+        assert_eq!(bound_port_in_process(), port);
+        assert!(current_session_generation_in_process() > 0);
     }
 
     /// Gate 5: every TLS/HTTP2 connection the resolver opened to the DoH
@@ -6087,7 +5376,7 @@ mod ffi_tests {
         providers::set_local_doh_upstream(&url, &ca_pem).unwrap();
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let weak_state = Arc::downgrade(&get_state().expect("live state"));
         let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
 
@@ -6363,7 +5652,9 @@ mod ffi_tests {
             .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
         // Releases the publisher even if `at_publication` panics.
         let resume = Resume(resume_tx);
-        let stop = std::thread::spawn(move || dns_shutdown_with_timeout(skip_snapshot, timeout_ms));
+        let stop = std::thread::spawn(move || {
+            dns_shutdown_with_timeout_inner(skip_snapshot != 0, timeout_ms)
+        });
         entered_rx
             .recv_timeout(Duration::from_millis(timeout_ms) + Duration::from_secs(10))
             .expect("the stop must reach Stopped publication");
@@ -6386,7 +5677,7 @@ mod ffi_tests {
         assert_eq!(dns_shutdown(1), 1);
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
 
         let (pending_tx, pending_rx) = std::sync::mpsc::sync_channel(1);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
@@ -6531,18 +5822,20 @@ mod ffi_tests {
         .unwrap();
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
-        let gen = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen = current_session_generation_in_process();
         let weak_state = Arc::downgrade(&get_state().expect("live state"));
         let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
-        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
-        let dir_c = CString::new(temp.path().to_string_lossy().as_bytes()).unwrap();
         assert_eq!(
-            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen) },
+            blocklist_result_code(blocklist_scheduler::configure_from_state(
+                &state_path,
+                temp.path(),
+                gen
+            )),
             1
         );
 
-        let worker = std::thread::spawn(move || dns_force_blocklist_update_for_session(gen));
+        let worker = std::thread::spawn(move || forced_refresh_code(gen));
         // A refresh covers more lists than `MAX_CONCURRENT` and every
         // response stalls, so exactly that many downloads end up in flight.
         let mut streaming = Vec::new();
@@ -6657,7 +5950,7 @@ mod ffi_tests {
         providers::set_skip_init_warmup_for_test(true);
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let weak_state = Arc::downgrade(&get_state().expect("live state"));
         let weak_scope = Arc::downgrade(&runtime::active_scope().expect("live scope"));
 
@@ -6742,7 +6035,7 @@ mod ffi_tests {
 
         forward::set_test_probe_port(silent_port);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
 
         let probe_thread =
             std::thread::spawn(|| probe_network_dns_in_process(&["127.0.0.1".to_string()]));
@@ -6890,8 +6183,8 @@ mod ffi_tests {
         .unwrap();
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
-        assert_eq!(dns_bound_port(), port);
+        assert_eq!(dns_init_guarded(port), 1);
+        assert_eq!(bound_port_in_process(), port);
 
         let query_thread =
             std::thread::spawn(move || query_listener(port, "held-query.macdns-test.com", 1));
@@ -6922,12 +6215,12 @@ mod ffi_tests {
         });
         assert_eq!(rc, 1);
         assert_eq!(dns_lifecycle_state(), 0);
-        assert_eq!(dns_bound_port(), 0);
+        assert_eq!(bound_port_in_process(), 0);
 
         // Immediate restart on the exact same port must succeed.
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
-        assert_eq!(dns_bound_port(), port);
+        assert_eq!(bound_port_in_process(), port);
         assert_eq!(dns_lifecycle_state(), 1);
 
         let _ = query_thread.join();
@@ -6940,8 +6233,8 @@ mod ffi_tests {
         assert_eq!(dns_shutdown(1), 1);
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen1 = current_session_generation_in_process();
         assert!(gen1 > 0);
 
         let commit = blocklist_scheduler::downloader::commit_guard();
@@ -6950,18 +6243,22 @@ mod ffi_tests {
         let b1 = barrier.clone();
         let t1 = std::thread::spawn(move || {
             b1.wait();
-            dns_shutdown_with_timeout(1, 100)
+            dns_shutdown_with_timeout_inner(true, 100)
         });
         let b2 = barrier.clone();
         let t2 = std::thread::spawn(move || {
             b2.wait();
-            dns_shutdown_with_timeout(1, 5_000)
+            dns_shutdown_with_timeout_inner(true, 5_000)
         });
 
         let rc1 = t1.join().unwrap();
         assert_eq!(rc1, 0, "short-deadline shutdown must return Draining (0)");
         assert_eq!(dns_lifecycle_state(), 2);
-        assert_eq!(dns_init(port), 0, "dns_init must be refused while Draining");
+        assert_eq!(
+            dns_init_guarded(port),
+            0,
+            "dns_init must be refused while Draining"
+        );
 
         drop(commit);
         let rc2 = t2.join().unwrap();
@@ -6974,8 +6271,8 @@ mod ffi_tests {
         assert!(finalizer_runs_for_generation(gen1) <= 1);
 
         // Immediate restart after Draining -> Stopped must keep G+1 Serving.
-        assert_eq!(dns_init(port), 1);
-        let gen2 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         assert_eq!(dns_lifecycle_state(), 1);
 
@@ -6986,19 +6283,19 @@ mod ffi_tests {
         let b2_1 = barrier2.clone();
         let s1 = std::thread::spawn(move || {
             b2_1.wait();
-            dns_shutdown_with_timeout(1, 100)
+            dns_shutdown_with_timeout_inner(true, 100)
         });
         let b2_2 = barrier2.clone();
         let s2 = std::thread::spawn(move || {
             b2_2.wait();
-            dns_shutdown_with_timeout(1, 100)
+            dns_shutdown_with_timeout_inner(true, 100)
         });
         assert_eq!(s1.join().unwrap(), 0);
         assert_eq!(s2.join().unwrap(), 0);
         assert_eq!(dns_lifecycle_state(), 2);
 
         drop(commit2);
-        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(wait_until_stopped_inner(5_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
         assert_eq!(
             finalizer_runs_for_generation(gen2),
@@ -7012,9 +6309,9 @@ mod ffi_tests {
         );
 
         // Restart to G+2 stays Serving.
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
-        let gen3 = dns_current_session_generation();
+        let gen3 = current_session_generation_in_process();
         assert!(gen3 > gen2);
         assert_eq!(dns_lifecycle_state(), 1);
     }
@@ -7025,20 +6322,20 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
 
-        // Case A: waiter 2 blocked in `dns_shutdown_with_timeout` for G while G
+        // Case A: waiter 2 blocked in `dns_shutdown_with_timeout_inner` for G while G
         // finishes draining and G+1 immediately starts before waiter 2 resumes.
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen1 = current_session_generation_in_process();
         let commit = blocklist_scheduler::downloader::commit_guard();
-        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 80), 0);
         assert_eq!(dns_lifecycle_state(), 2);
 
         let (woke_tx, woke_rx) = std::sync::mpsc::sync_channel(1);
         let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
         *DRAIN_WAKE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = Some((woke_tx, resume_rx));
 
-        let waiter2 = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        let waiter2 = std::thread::spawn(|| dns_shutdown_with_timeout_inner(true, 5_000));
         // Give waiter2 a moment to enter wait_timeout on Draining(gen1).
         std::thread::sleep(Duration::from_millis(40));
         drop(commit);
@@ -7050,8 +6347,8 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 0);
 
         // Restart immediately to G+1 BEFORE waiter 2 resumes.
-        assert_eq!(dns_init(port), 1);
-        let gen2 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         assert_eq!(dns_lifecycle_state(), 1);
 
@@ -7066,19 +6363,19 @@ mod ffi_tests {
             1,
             "G+1 must remain Serving after waiter 2 resumes"
         );
-        assert_eq!(dns_current_session_generation(), gen2);
+        assert_eq!(current_session_generation_in_process(), gen2);
 
-        // Case B: waiter blocked in `dns_wait_until_stopped` for G+1 while G+1
+        // Case B: waiter blocked in `wait_until_stopped_inner` for G+1 while G+1
         // finishes draining and G+2 immediately starts before waiter resumes.
         let commit2 = blocklist_scheduler::downloader::commit_guard();
-        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 80), 0);
         assert_eq!(dns_lifecycle_state(), 2);
 
         let (woke_tx, woke_rx) = std::sync::mpsc::sync_channel(1);
         let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
         *DRAIN_WAKE_HOOK.lock().unwrap_or_else(|p| p.into_inner()) = Some((woke_tx, resume_rx));
 
-        let waiter_stop = std::thread::spawn(|| dns_wait_until_stopped(5_000));
+        let waiter_stop = std::thread::spawn(|| wait_until_stopped_inner(5_000));
         std::thread::sleep(Duration::from_millis(40));
         drop(commit2);
 
@@ -7087,9 +6384,9 @@ mod ffi_tests {
             .expect("dns_wait_until_stopped waiter must wake when G+1 reaches Stopped");
         assert_eq!(finalizer_runs_for_generation(gen2), 1);
 
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
-        let gen3 = dns_current_session_generation();
+        let gen3 = current_session_generation_in_process();
         assert!(gen3 > gen2);
 
         let _ = resume_tx.send(());
@@ -7097,7 +6394,7 @@ mod ffi_tests {
         // G+2 stays Serving untouched.
         assert_eq!(waiter_stop.join().unwrap(), 0);
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_current_session_generation(), gen3);
+        assert_eq!(current_session_generation_in_process(), gen3);
     }
 
     #[test]
@@ -7108,7 +6405,7 @@ mod ffi_tests {
 
         set_init_restore_delay_ms(400);
         let port = pick_test_port();
-        let init_thread = std::thread::spawn(move || dns_init(port));
+        let init_thread = std::thread::spawn(move || dns_init_guarded(port));
 
         // Wait until dns_init enters Initializing (state 1) while holding LIFECYCLE_LOCK.
         let wait_start = Instant::now();
@@ -7118,7 +6415,7 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 1);
 
         let started = Instant::now();
-        let rc = dns_shutdown_with_timeout(1, 80);
+        let rc = dns_shutdown_with_timeout_inner(true, 80);
         let elapsed = started.elapsed();
         assert_eq!(rc, 0, "shutdown must return Draining (0) at deadline");
         assert!(
@@ -7127,7 +6424,7 @@ mod ffi_tests {
             elapsed
         );
 
-        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(wait_until_stopped_inner(3_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
         assert_eq!(init_thread.join().unwrap(), 0);
     }
@@ -7141,9 +6438,9 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
-        let gen1 = dns_current_session_generation();
+        let gen1 = current_session_generation_in_process();
         assert!(gen1 > 0);
 
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
@@ -7151,7 +6448,7 @@ mod ffi_tests {
         *TEST_SHUTDOWN_REQUESTED_HOOK
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
-        let stop_a = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        let stop_a = std::thread::spawn(|| dns_shutdown_with_timeout_inner(true, 5_000));
         entered_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("stop A must reach its log callback");
@@ -7160,17 +6457,17 @@ mod ffi_tests {
         let started = Instant::now();
         // The budget is long enough for a complete teardown, so stop B
         // returning 0 means it joined stop A's drain rather than ran out of time.
-        let stop_b = dns_shutdown_with_timeout(1, 1_500);
+        let stop_b = dns_shutdown_with_timeout_inner(true, 1_500);
         let stop_b_elapsed = started.elapsed();
-        let restarted = dns_init(port);
-        let restarted_gen = dns_current_session_generation();
+        let restarted = dns_init_guarded(port);
+        let restarted_gen = current_session_generation_in_process();
 
         let _ = resume_tx.send(());
         let stop_a_rc = stop_a.join().unwrap();
 
         if restarted == 1 {
             assert_eq!(
-                dns_current_session_generation(),
+                current_session_generation_in_process(),
                 restarted_gen,
                 "stalled stop A drained generation {restarted_gen}, started after A was called"
             );
@@ -7187,8 +6484,8 @@ mod ffi_tests {
         assert_eq!(stop_a_rc, 1);
         assert_eq!(dns_lifecycle_state(), 0);
 
-        assert_eq!(dns_init(port), 1);
-        let gen2 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         let policy = CString::new(
             r#"{"overrides":[{"domain":"stall.corp.test","qtype":"A","value":"10.9.9.8"}],
@@ -7205,7 +6502,7 @@ mod ffi_tests {
             Some(std::net::Ipv4Addr::new(10, 9, 9, 8))
         );
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_current_session_generation(), gen2);
+        assert_eq!(current_session_generation_in_process(), gen2);
     }
 
     /// Publishing `Stopped` rests on the generation check in `LIFECYCLE_STATE`.
@@ -7219,7 +6516,7 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
 
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
@@ -7234,7 +6531,7 @@ mod ffi_tests {
         let stop_thread = std::thread::spawn(move || {
             let stop_id = std::thread::current().id();
             let started = Instant::now();
-            let rc = dns_shutdown_with_timeout(1, BUDGET_MS);
+            let rc = dns_shutdown_with_timeout_inner(true, BUDGET_MS);
             let elapsed = started.elapsed();
             let _ = returned_tx.send((rc, elapsed));
             stop_id
@@ -7260,7 +6557,7 @@ mod ffi_tests {
         let _ = resume_tx.send(());
 
         assert_eq!(
-            dns_wait_until_stopped(BUDGET_MS),
+            wait_until_stopped_inner(BUDGET_MS),
             1,
             "publication must complete while another thread holds LIFECYCLE_LOCK"
         );
@@ -7317,18 +6614,18 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
         assert_eq!(dns_shutdown(1), 1);
 
         set_init_restore_delay_ms(600);
-        let init_thread = std::thread::spawn(move || dns_init(port));
+        let init_thread = std::thread::spawn(move || dns_init_guarded(port));
         let wait_start = Instant::now();
         while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_current_session_generation(), 0);
+        assert_eq!(current_session_generation_in_process(), 0);
 
         let apply = std::thread::spawn(|| {
             let policy = CString::new(
@@ -7340,14 +6637,14 @@ mod ffi_tests {
         });
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
-            dns_current_session_generation(),
+            current_session_generation_in_process(),
             0,
             "the policy call must start before generation 2 serves"
         );
 
         assert_eq!(init_thread.join().unwrap(), 1);
         set_init_restore_delay_ms(0);
-        assert!(dns_current_session_generation() > 0);
+        assert!(current_session_generation_in_process() > 0);
         assert_eq!(
             apply.join().unwrap(),
             0,
@@ -7369,30 +6666,30 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
         assert_eq!(dns_shutdown(1), 1);
 
         set_init_restore_delay_ms(600);
-        let init_thread = std::thread::spawn(move || dns_init(port));
+        let init_thread = std::thread::spawn(move || dns_init_guarded(port));
         let wait_start = Instant::now();
         while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_current_session_generation(), 0);
+        assert_eq!(current_session_generation_in_process(), 0);
 
         let disable = std::thread::spawn(|| dns_disable_forwarding());
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(
-            dns_current_session_generation(),
+            current_session_generation_in_process(),
             0,
             "the disable call must start before generation 2 serves"
         );
 
         assert_eq!(init_thread.join().unwrap(), 1);
         set_init_restore_delay_ms(0);
-        assert!(dns_current_session_generation() > 0);
+        assert!(current_session_generation_in_process() > 0);
         assert_eq!(
             disable.join().unwrap(),
             0,
@@ -7481,7 +6778,7 @@ mod ffi_tests {
         .unwrap();
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
 
         let qthread = std::thread::spawn(move || {
             query_listener(port, "history-ffi-inflight.macdns-test.com", 1)
@@ -7490,7 +6787,7 @@ mod ffi_tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("in-flight query must reach DoH upstream");
 
-        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 5_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
         let _ = qthread.join();
 
@@ -7512,13 +6809,13 @@ mod ffi_tests {
         assert!(flush_history());
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         query_listener(port, "history-ffi-delayed.localhost", 1).expect("response");
 
         // Delay > shutdown_deadline (200ms) AND strictly > the old 2s flush wait.
         history::set_flush_delay_ms(2_500);
         let started = Instant::now();
-        assert_eq!(dns_shutdown_with_timeout(1, 200), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 200), 0);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(dns_lifecycle_state(), 2);
 
@@ -7534,9 +6831,9 @@ mod ffi_tests {
             2,
             "shutdown must stay Draining strictly past 2s until the writer acks"
         );
-        assert_eq!(dns_wait_until_stopped(50), 0);
+        assert_eq!(wait_until_stopped_inner(50), 0);
 
-        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(wait_until_stopped_inner(5_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
         assert!(history_log_names().contains(&"history-ffi-delayed.localhost".to_string()));
         history::set_flush_delay_ms(0);
@@ -7557,9 +6854,9 @@ mod ffi_tests {
 
         let failed_before = history::failed_commit_count_for_test();
         let port2 = pick_test_port();
-        assert_eq!(dns_init(port2), 1);
+        assert_eq!(dns_init_guarded(port2), 1);
         query_listener(port2, "history-ffi-commit-fail.localhost", 1).expect("response");
-        assert_eq!(dns_shutdown_with_timeout(1, 3_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 3_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
         assert!(
             history::failed_commit_count_for_test() > failed_before,
@@ -7577,16 +6874,16 @@ mod ffi_tests {
         assert_eq!(dns_shutdown(1), 1);
 
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let commit = blocklist_scheduler::downloader::commit_guard();
 
-        assert_eq!(dns_shutdown_with_timeout(1, 100), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 100), 0);
         assert_eq!(dns_lifecycle_state(), 2);
-        assert_eq!(dns_init(port), 0);
-        assert_eq!(dns_wait_until_stopped(100), 0);
+        assert_eq!(dns_init_guarded(port), 0);
+        assert_eq!(wait_until_stopped_inner(100), 0);
 
         drop(commit);
-        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(wait_until_stopped_inner(3_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
     }
 
@@ -7623,20 +6920,25 @@ mod ffi_tests {
         )
         .unwrap();
 
-        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
-        let dir_c = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
-
         assert_eq!(
-            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0) },
+            blocklist_result_code(blocklist_scheduler::configure_from_state(
+                &state_path,
+                dir,
+                0
+            )),
             1
         );
         assert_eq!(
-            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 0) },
+            blocklist_result_code(blocklist_scheduler::reload_from_state(&state_path, dir, 0)),
             1
         );
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(forced_refresh_code(0), -1);
         assert_eq!(
-            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), 999) },
+            blocklist_result_code(blocklist_scheduler::configure_from_state(
+                &state_path,
+                dir,
+                999
+            )),
             3
         );
 
@@ -7677,38 +6979,51 @@ mod ffi_tests {
         )
         .unwrap();
 
-        let state_c = CString::new(state_path.to_string_lossy().as_bytes()).unwrap();
-        let dir_c = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
-
         let port = pick_test_port();
-        assert_eq!(dns_init(port), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(port), 1);
+        let gen1 = current_session_generation_in_process();
         assert_eq!(dns_shutdown(1), 1);
 
-        assert_eq!(dns_init(port), 1);
+        assert_eq!(dns_init_guarded(port), 1);
         let _shutdown = InitGuard;
-        let gen2 = dns_current_session_generation();
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
 
         // Old session rejected everywhere.
         assert_eq!(
-            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen1) },
+            blocklist_result_code(blocklist_scheduler::configure_from_state(
+                &state_path,
+                dir,
+                gen1
+            )),
             3
         );
         assert_eq!(
-            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen1) },
+            blocklist_result_code(blocklist_scheduler::reload_from_state(
+                &state_path,
+                dir,
+                gen1
+            )),
             3
         );
         assert_eq!(dns_start_blocklist_scheduler_for_session(gen1), 0);
-        assert_eq!(dns_force_blocklist_update_for_session(gen1), 3);
+        assert_eq!(forced_refresh_code(gen1), 3);
 
         // Current session accepted.
         assert_eq!(
-            unsafe { dns_configure_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen2) },
+            blocklist_result_code(blocklist_scheduler::configure_from_state(
+                &state_path,
+                dir,
+                gen2
+            )),
             1
         );
         assert_eq!(
-            unsafe { dns_reload_blocklist_from_state(state_c.as_ptr(), dir_c.as_ptr(), gen2) },
+            blocklist_result_code(blocklist_scheduler::reload_from_state(
+                &state_path,
+                dir,
+                gen2
+            )),
             1
         );
 
@@ -7722,15 +7037,15 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 0);
 
         // Stopped: force_update ALWAYS returns -1 for both 0 and non-zero session IDs.
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
-        assert_eq!(dns_force_blocklist_update_for_session(999), -1);
+        assert_eq!(forced_refresh_code(0), -1);
+        assert_eq!(forced_refresh_code(999), -1);
 
         // A held commit guard makes dns_init wait until it is released.
         let stopped_commit = blocklist_scheduler::downloader::commit_guard();
         let init_done = Arc::new(AtomicBool::new(false));
         let init_done_bg = Arc::clone(&init_done);
         let init_thread = std::thread::spawn(move || {
-            let rc = dns_init(0);
+            let rc = dns_init_guarded(0);
             init_done_bg.store(true, Ordering::Release);
             rc
         });
@@ -7743,25 +7058,25 @@ mod ffi_tests {
         assert_eq!(init_thread.join().unwrap(), 1);
         assert_eq!(dns_lifecycle_state(), 1);
 
-        let gen = dns_current_session_generation();
+        let gen = current_session_generation_in_process();
         assert!(gen > 0);
 
         // Hold teardown open in Draining(gen) with the commit guard.
         let commit = blocklist_scheduler::downloader::commit_guard();
-        assert_eq!(dns_shutdown_with_timeout(1, 80), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 80), 0);
         assert_eq!(dns_lifecycle_state(), 2);
 
         // During Draining(gen): force_update(gen) MUST return 3 (SessionRetired),
         // and force_update(0) MUST return -1.
         assert_eq!(
-            dns_force_blocklist_update_for_session(gen),
+            forced_refresh_code(gen),
             3,
             "force_update(G) during Draining(G) must return SessionRetired (3)"
         );
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(forced_refresh_code(0), -1);
 
         drop(commit);
-        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(wait_until_stopped_inner(3_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
     }
 
@@ -7775,7 +7090,7 @@ mod ffi_tests {
         let dump = temp.path().join("cache.dump");
         use_test_cache_path(&dump);
 
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let old_state = get_state().expect("session G state");
         let (key, entry) = positive_entry("retired-session-entry.example");
         let old_cache = old_state.cache.clone();
@@ -7791,14 +7106,14 @@ mod ffi_tests {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some((captured_tx, resume_rx));
 
-        let snap_thread = std::thread::spawn(|| dns_snapshot_cache());
+        let snap_thread = std::thread::spawn(dns_snapshot_cache);
         captured_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("dns_snapshot_cache must capture (state, path, epoch) before write");
 
         // Restart to G+1 while G's snapshot is poised to write.
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         std::fs::write(&dump, b"new-session-dump-sentinel").unwrap();
 
@@ -7813,7 +7128,7 @@ mod ffi_tests {
             b"new-session-dump-sentinel",
             "retired session's cache must never overwrite new session's dump"
         );
-        unsafe { dns_set_cache_path(std::ptr::null()) };
+        dns_set_cache_path_in_process(None);
     }
 
     #[test]
@@ -7823,7 +7138,7 @@ mod ffi_tests {
         assert_eq!(dns_shutdown(1), 1);
 
         // Policy snapshot built on G must be rejected if G restarts to G+1 before publish.
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let (built_tx, built_rx) = std::sync::mpsc::sync_channel(1);
         let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
         *TEST_POLICY_BEFORE_PUBLISH_HOOK
@@ -7843,7 +7158,7 @@ mod ffi_tests {
             .expect("policy build on G must reach publish hook");
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _ = resume_tx.send(());
         assert_eq!(
             policy_thread.join().unwrap(),
@@ -7875,7 +7190,7 @@ mod ffi_tests {
             .expect("ephemeral routes build on G+1 must reach publish hook");
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         let _ = resume_tx.send(());
         assert_eq!(
@@ -7899,7 +7214,7 @@ mod ffi_tests {
 
         // Policy snapshot captured in gen 1 BEFORE JSON decode must be rejected
         // after restart to gen 2 and must not overwrite gen 2's policy.
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
         let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
         *TEST_POLICY_BEFORE_DECODE_HOOK
@@ -7919,7 +7234,7 @@ mod ffi_tests {
             .expect("policy call on G must pause before JSON decode");
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let g2_policy_json = CString::new(
             r#"{"overrides":[{"domain":"gen2.example","qtype":"A","value":"10.2.0.2"}],
                 "forwardZones":[]}"#,
@@ -7966,7 +7281,7 @@ mod ffi_tests {
             .expect("ephemeral routes call on gen 2 must pause before JSON decode");
 
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         let g3_eph_json =
             CString::new(r#"[{"domain":"gen3.lan","forwardIP":"192.0.2.54"}]"#).unwrap();
@@ -8077,8 +7392,8 @@ mod ffi_tests {
             &ca_pem,
         )
         .unwrap();
-        assert_eq!(dns_init(0), 1);
-        let port1 = dns_bound_port();
+        assert_eq!(dns_init_guarded(0), 1);
+        let port1 = bound_port_in_process();
         assert!(query_listener(port1, "gen1-check.macdns-test.com", 1).is_some());
         assert!(server1_accepts.load(Ordering::SeqCst) >= 1);
 
@@ -8094,7 +7409,7 @@ mod ffi_tests {
             .expect("gen 1 dns_notify_network_change must pause right after cache clear");
 
         // Shut down gen 1 completely and restart gen 2 against server 2.
-        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 5_000), 1);
         let server1_accepts_after_gen1_stop = server1_accepts.load(Ordering::SeqCst);
 
         providers::set_local_doh_upstream(
@@ -8102,9 +7417,9 @@ mod ffi_tests {
             &ca_pem,
         )
         .unwrap();
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let port2 = dns_bound_port();
+        let port2 = bound_port_in_process();
 
         // Resume retired gen 1's dns_notify_network_change while gen 2 is active.
         let _ = resume_tx.send(());
@@ -8130,8 +7445,8 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
 
-        assert_eq!(dns_init(0), 1);
-        let gen = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(0), 1);
+        let gen = current_session_generation_in_process();
         assert!(gen > 0);
 
         let (locked_tx, locked_rx) = std::sync::mpsc::sync_channel(1);
@@ -8145,7 +7460,7 @@ mod ffi_tests {
             .expect("holder thread must acquire CACHE_DUMP_LOCK");
 
         let started = Instant::now();
-        let rc = dns_shutdown_with_timeout(1, 50);
+        let rc = dns_shutdown_with_timeout_inner(true, 50);
         let elapsed = started.elapsed();
         assert_eq!(
             rc, 0,
@@ -8159,7 +7474,7 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 2);
 
         assert_eq!(
-            dns_wait_until_stopped(2_000),
+            wait_until_stopped_inner(2_000),
             1,
             "shutdown finalizer must reach Stopped (0) once CACHE_DUMP_LOCK releases"
         );
@@ -8177,47 +7492,47 @@ mod ffi_tests {
         assert_eq!(dns_lifecycle_state(), 0);
 
         // 1. Stopped: both force(0) and force(999) MUST return -1.
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
-        assert_eq!(dns_force_blocklist_update_for_session(999), -1);
+        assert_eq!(forced_refresh_code(0), -1);
+        assert_eq!(forced_refresh_code(999), -1);
 
         // 2. Serving(G) unconfigured: force(G) MUST return -1.
-        assert_eq!(dns_init(0), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(0), 1);
+        let gen1 = current_session_generation_in_process();
         assert!(gen1 > 0);
         assert!(!blocklist_scheduler::has_scheduler_slot_for_test());
         assert_eq!(
-            dns_force_blocklist_update_for_session(gen1),
+            forced_refresh_code(gen1),
             -1,
             "unconfigured Serving(G) must return -1"
         );
 
         // 3. Draining(G) with scheduler slot cleared during drain: force(G) MUST return 3.
         let commit = blocklist_scheduler::downloader::commit_guard();
-        assert_eq!(dns_shutdown_with_timeout(1, 50), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 50), 0);
         assert_eq!(dns_lifecycle_state(), 2);
         assert!(
             !blocklist_scheduler::has_scheduler_slot_for_test(),
             "scheduler slot must be cleared during Draining(G)"
         );
         assert_eq!(
-            dns_force_blocklist_update_for_session(gen1),
+            forced_refresh_code(gen1),
             3,
             "Draining(G) must return SessionRetired (3) even when scheduler slot is cleared"
         );
-        assert_eq!(dns_force_blocklist_update_for_session(0), -1);
+        assert_eq!(forced_refresh_code(0), -1);
 
         drop(commit);
-        assert_eq!(dns_wait_until_stopped(3_000), 1);
+        assert_eq!(wait_until_stopped_inner(3_000), 1);
         assert_eq!(dns_lifecycle_state(), 0);
-        assert_eq!(dns_force_blocklist_update_for_session(gen1), -1);
+        assert_eq!(forced_refresh_code(gen1), -1);
 
         // 4. Serving(G+1): force(G) MUST return 3.
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let gen2 = dns_current_session_generation();
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         assert_eq!(
-            dns_force_blocklist_update_for_session(gen1),
+            forced_refresh_code(gen1),
             3,
             "Serving(G+1) must return SessionRetired (3) for stale session G"
         );
@@ -8231,10 +7546,13 @@ mod ffi_tests {
         let _g = ffi_lock();
         assert_eq!(dns_shutdown(1), 1);
 
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let port = dns_bound_port();
-        assert!(port > 0, "dns_init(0) must publish the actual bound port");
+        let port = bound_port_in_process();
+        assert!(
+            port > 0,
+            "dns_init_guarded(0) must publish the actual bound port"
+        );
 
         // UDP query to 127.0.0.1:port.
         let udp_wire = query_listener(port, "ephemeral-udp.localhost", 1)
@@ -8345,7 +7663,7 @@ mod ffi_tests {
             unsafe { dns_test_set_local_doh_upstream(valid_doh.as_ptr(), pem_c.as_ptr()) },
             1
         );
-        assert_eq!(dns_test_clear_local_doh_upstream(), 1);
+        providers::clear_local_doh_upstream();
 
         // dns_test_set_blocklist_base_url: invalid/non-loopback -> -1; NULL/empty -> 1 & clear.
         let example_url = CString::new("http://example.com/").unwrap();
@@ -8391,7 +7709,7 @@ mod ffi_tests {
     }
 
     thread_local! {
-        /// Set on threads whose lines the lock probe ignores: `dns_init` logs
+        /// Set on threads whose lines the lock probe ignores: `dns_init_in_process` logs
         /// under `LIFECYCLE_LOCK` by design, and only stop paths are probed.
         /// The line that reports a stop aborting an init is a stop line and
         /// stays probed (`INIT_ABORTED_BY_STOP`).
@@ -8450,7 +7768,7 @@ mod ffi_tests {
 
     fn exempt_dns_init(port: c_ushort) -> c_int {
         LOCK_PROBE_EXEMPT.with(|e| e.set(true));
-        let rc = dns_init(port);
+        let rc = dns_init_guarded(port);
         LOCK_PROBE_EXEMPT.with(|e| e.set(false));
         rc
     }
@@ -8465,7 +7783,7 @@ mod ffi_tests {
 
     /// The host log callback runs synchronously. A stop path or a finalizer
     /// that logged under `LIFECYCLE_LOCK` or `LIFECYCLE_STATE` would hold every
-    /// other stop, `dns_init` and `dns_wait_until_stopped` for as long as the
+    /// other stop, `dns_init_in_process` and `wait_until_stopped_inner` for as long as the
     /// host takes.
     #[test]
     fn stop_paths_never_log_under_the_lifecycle_locks() {
@@ -8489,7 +7807,7 @@ mod ffi_tests {
 
         // Fast path, with a snapshot.
         assert_eq!(exempt_dns_init(0), 1);
-        assert_eq!(dns_shutdown_with_timeout(0, 5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(false, 5_000), 1);
         assert!(lock_probe_saw("resolver shutdown complete"));
 
         // A stop that joins another stop's drain.
@@ -8499,11 +7817,11 @@ mod ffi_tests {
         *TEST_SHUTDOWN_REQUESTED_HOOK
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
-        let owner = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        let owner = std::thread::spawn(|| dns_shutdown_with_timeout_inner(true, 5_000));
         entered_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("the owning stop must claim the drain");
-        let joiner = std::thread::spawn(|| dns_shutdown_with_timeout(1, 5_000));
+        let joiner = std::thread::spawn(|| dns_shutdown_with_timeout_inner(true, 5_000));
         std::thread::sleep(Duration::from_millis(50));
         let _ = resume_tx.send(());
         assert_eq!(owner.join().unwrap(), 1);
@@ -8518,8 +7836,8 @@ mod ffi_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_shutdown_with_timeout(0, 80), 0);
-        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(false, 80), 0);
+        assert_eq!(wait_until_stopped_inner(5_000), 1);
         assert_eq!(init_thread.join().unwrap(), 0);
         set_init_restore_delay_ms(0);
         assert!(lock_probe_saw(
@@ -8545,8 +7863,8 @@ mod ffi_tests {
         locked_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("holder thread must acquire CACHE_DUMP_LOCK");
-        assert_eq!(dns_shutdown_with_timeout(1, 50), 0);
-        assert_eq!(dns_wait_until_stopped(2_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 50), 0);
+        assert_eq!(wait_until_stopped_inner(2_000), 1);
         holder.join().unwrap();
         assert!(lock_probe_saw(
             "resolver shutdown complete (cache-dump-contention finalizer)"
@@ -8557,8 +7875,8 @@ mod ffi_tests {
         assert_eq!(exempt_dns_init(port), 1);
         query_listener(port, "lock-probe.localhost", 1).expect("response");
         history::set_flush_delay_ms(600);
-        assert_eq!(dns_shutdown_with_timeout(1, 200), 0);
-        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 200), 0);
+        assert_eq!(wait_until_stopped_inner(5_000), 1);
         history::set_flush_delay_ms(0);
         assert!(lock_probe_saw("resolver shutdown complete (finalizer)"));
         drop(history);
@@ -8605,7 +7923,7 @@ mod ffi_tests {
     struct ClearCachePath;
     impl Drop for ClearCachePath {
         fn drop(&mut self) {
-            unsafe { dns_set_cache_path(std::ptr::null()) };
+            dns_set_cache_path_in_process(None);
         }
     }
 
@@ -8623,13 +7941,13 @@ mod ffi_tests {
         std::fs::write(&blocker, b"").unwrap();
         let _clear_path = ClearCachePath;
         use_test_cache_path(&blocker.join("cache.bin"));
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         SNAPSHOT_FAILURE_SEEN.store(false, Ordering::SeqCst);
         SHUTDOWN_COMPLETE_SEEN.store(false, Ordering::SeqCst);
         let _callback = log_hooks::install_test_log_callback(slow_on_final_stop_lines);
 
-        assert_eq!(dns_shutdown_with_timeout(0, 5_000), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(false, 5_000), 1);
         assert!(
             SNAPSHOT_FAILURE_SEEN.load(Ordering::SeqCst),
             "`resolver cache snapshot failed` had not reached the host when the stop returned"
@@ -8641,7 +7959,7 @@ mod ffi_tests {
 
         // A second stop joins the drain the first one owns and returns `1`
         // only after the owner's report reached the host.
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         SNAPSHOT_FAILURE_SEEN.store(false, Ordering::SeqCst);
         SHUTDOWN_COMPLETE_SEEN.store(false, Ordering::SeqCst);
         let (entered_tx, entered_rx) = std::sync::mpsc::sync_channel(1);
@@ -8649,12 +7967,12 @@ mod ffi_tests {
         *TEST_SHUTDOWN_REQUESTED_HOOK
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some((entered_tx, resume_rx));
-        let owner = std::thread::spawn(|| dns_shutdown_with_timeout(0, 5_000));
+        let owner = std::thread::spawn(|| dns_shutdown_with_timeout_inner(false, 5_000));
         entered_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("the owning stop must claim the drain");
         let joiner = std::thread::spawn(|| {
-            let rc = dns_shutdown_with_timeout(1, 5_000);
+            let rc = dns_shutdown_with_timeout_inner(true, 5_000);
             (
                 rc,
                 SNAPSHOT_FAILURE_SEEN.load(Ordering::SeqCst),
@@ -8677,7 +7995,7 @@ mod ffi_tests {
     }
 
     /// Lines a finalizer logs after the stop returned `0` reach the host
-    /// before `dns_wait_until_stopped` reports `Stopped`.
+    /// before `wait_until_stopped_inner` reports `Stopped`.
     #[test]
     fn wait_until_stopped_returns_after_the_finalizer_lines_reached_the_host() {
         let _g = ffi_lock();
@@ -8689,15 +8007,15 @@ mod ffi_tests {
 
         set_init_restore_delay_ms(400);
         let port = pick_test_port();
-        let init_thread = std::thread::spawn(move || dns_init(port));
+        let init_thread = std::thread::spawn(move || dns_init_guarded(port));
         let wait_start = Instant::now();
         while dns_lifecycle_state() == 0 && wait_start.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(dns_lifecycle_state(), 1);
-        assert_eq!(dns_shutdown_with_timeout(0, 80), 0);
+        assert_eq!(dns_shutdown_with_timeout_inner(false, 80), 0);
 
-        assert_eq!(dns_wait_until_stopped(5_000), 1);
+        assert_eq!(wait_until_stopped_inner(5_000), 1);
         assert!(
             CONTENTION_SNAPSHOT_SKIP_SEEN.load(Ordering::SeqCst),
             "the finalizer's snapshot warning had not reached the host"
@@ -8726,7 +8044,7 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         providers::set_skip_init_warmup_for_test(true);
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         let state = get_state().expect("state initialized");
         let before = conn_generations(&state);
@@ -8751,8 +8069,8 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         providers::set_skip_init_warmup_for_test(true);
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(0), 1);
+        let gen1 = current_session_generation_in_process();
         let gen1_state = get_state().expect("generation 1 state");
         let (gen1_key, gen1_entry) = positive_entry("flushed.example");
         let cache = gen1_state.cache.clone();
@@ -8781,10 +8099,10 @@ mod ffi_tests {
             "the flush must clear generation {gen1}'s cache"
         );
 
-        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 5_000), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let gen2 = dns_current_session_generation();
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         let gen2_state = get_state().expect("generation 2 state");
         let (gen2_key, gen2_entry) = positive_entry("kept.example");
@@ -8818,7 +8136,7 @@ mod ffi_tests {
             conns_before,
             "a flush captured by generation {gen1} rebuilt generation {gen2}'s providers"
         );
-        assert_eq!(dns_current_session_generation(), gen2);
+        assert_eq!(current_session_generation_in_process(), gen2);
     }
 
     /// A `dns_notify_network_change` admitted by generation 1 that stalls
@@ -8830,8 +8148,8 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         providers::set_skip_init_warmup_for_test(true);
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
-        let gen1 = dns_current_session_generation();
+        assert_eq!(dns_init_guarded(0), 1);
+        let gen1 = current_session_generation_in_process();
         assert!(gen1 > 0);
 
         let (paused_tx, paused_rx) = std::sync::mpsc::sync_channel(1);
@@ -8844,10 +8162,10 @@ mod ffi_tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("generation 1's network change must pause before LIFECYCLE_LOCK");
 
-        assert_eq!(dns_shutdown_with_timeout(1, 5_000), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_shutdown_with_timeout_inner(true, 5_000), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let gen2 = dns_current_session_generation();
+        let gen2 = current_session_generation_in_process();
         assert!(gen2 > gen1);
         let state = get_state().expect("generation 2 state");
         let key = crate::cache::CacheKey::from("kept.example", RecordType::A);
@@ -8891,7 +8209,7 @@ mod ffi_tests {
             conns_before,
             "a network change admitted by generation {gen1} rebuilt generation {gen2}'s providers"
         );
-        assert_eq!(dns_current_session_generation(), gen2);
+        assert_eq!(current_session_generation_in_process(), gen2);
     }
 
     static STALLING_ALREADY_INITIALIZED_ENTERED: AtomicBool = AtomicBool::new(false);
@@ -8908,20 +8226,20 @@ mod ffi_tests {
         }
     }
 
-    /// `dns_init` on a serving resolver logs its idempotent answer. If that
+    /// `dns_init_in_process` on a serving resolver logs its idempotent answer. If that
     /// log ran while holding `LIFECYCLE_STATE`, a slow host would hold every
-    /// stop and every `dns_wait_until_stopped` past its deadline.
+    /// stop and every `wait_until_stopped_inner` past its deadline.
     #[test]
     fn idempotent_init_log_never_holds_a_stop_past_its_deadline() {
         let _g = ffi_lock();
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
         STALLING_ALREADY_INITIALIZED_ENTERED.store(false, Ordering::SeqCst);
         let _callback = log_hooks::install_test_log_callback(stall_on_already_initialized);
 
-        let second_init = std::thread::spawn(|| dns_init(0));
+        let second_init = std::thread::spawn(|| dns_init_guarded(0));
         let wait_started = Instant::now();
         while !STALLING_ALREADY_INITIALIZED_ENTERED.load(Ordering::SeqCst) {
             assert!(wait_started.elapsed() < Duration::from_secs(3));
@@ -8929,23 +8247,23 @@ mod ffi_tests {
         }
 
         let started = Instant::now();
-        let waited = dns_wait_until_stopped(100);
+        let waited = wait_until_stopped_inner(100);
         let wait_elapsed = started.elapsed();
         assert_eq!(waited, 0, "the resolver is still serving");
         assert!(
             wait_elapsed < Duration::from_millis(300),
-            "dns_wait_until_stopped(100) returned after {wait_elapsed:?}"
+            "wait_until_stopped_inner(100) returned after {wait_elapsed:?}"
         );
         let started = Instant::now();
-        let rc = dns_shutdown_with_timeout(1, 300);
+        let rc = dns_shutdown_with_timeout_inner(true, 300);
         let stop_elapsed = started.elapsed();
         assert!(
             stop_elapsed < Duration::from_millis(500),
-            "dns_shutdown_with_timeout(1, 300) returned after {stop_elapsed:?}"
+            "dns_shutdown_with_timeout_inner(true, 300) returned after {stop_elapsed:?}"
         );
         assert_eq!(second_init.join().unwrap(), 1);
         if rc == 0 {
-            assert_eq!(dns_wait_until_stopped(5_000), 1);
+            assert_eq!(wait_until_stopped_inner(5_000), 1);
         }
     }
 
@@ -8974,9 +8292,9 @@ mod ffi_tests {
         let _reset = TestHookResetGuard;
         assert_eq!(dns_shutdown(1), 1);
         blocklist_scheduler::stop();
-        assert_eq!(dns_init(0), 1);
+        assert_eq!(dns_init_guarded(0), 1);
         let _shutdown = InitGuard;
-        let gen = dns_current_session_generation();
+        let gen = current_session_generation_in_process();
         STALLING_SCHEDULER_ERROR_ENTERED.store(false, Ordering::SeqCst);
         let _callback = log_hooks::install_test_log_callback(stall_on_scheduler_error);
 
@@ -8988,11 +8306,11 @@ mod ffi_tests {
         }
 
         let started = Instant::now();
-        let rc = dns_shutdown_with_timeout(1, 300);
+        let rc = dns_shutdown_with_timeout_inner(true, 300);
         let elapsed = started.elapsed();
         assert!(
             elapsed < Duration::from_millis(500),
-            "dns_shutdown_with_timeout(1, 300) returned after {elapsed:?}"
+            "dns_shutdown_with_timeout_inner(true, 300) returned after {elapsed:?}"
         );
         assert_eq!(
             start.join().unwrap(),
@@ -9000,7 +8318,7 @@ mod ffi_tests {
             "the scheduler was never configured"
         );
         if rc == 0 {
-            assert_eq!(dns_wait_until_stopped(5_000), 1);
+            assert_eq!(wait_until_stopped_inner(5_000), 1);
         }
     }
 }

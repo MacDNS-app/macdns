@@ -5,7 +5,7 @@
 //!
 //! The timer lives on the persistent `process_runtime()`, so it is armed once
 //! when the Agent boots and a resolver stop/start never resets it: the first
-//! tick fires one hour after `dns_start_maintenance_timer`, and every tick
+//! tick fires one hour after `dns_start_maintenance_timer_in_process`, and every tick
 //! after that one hour later (`MissedTickBehavior::Delay`). A tick that finds
 //! the resolver stopped is skipped without a log line.
 //!
@@ -898,17 +898,14 @@ mod tests {
     impl Drop for Shutdown {
         fn drop(&mut self) {
             crate::dns_shutdown(1);
-            // SAFETY: NULL clears the cache path.
-            unsafe { crate::dns_set_cache_path(std::ptr::null()) };
+            crate::dns_set_cache_path_in_process(None);
         }
     }
 
     fn serve_with_cache_path(dump: &std::path::Path) -> Shutdown {
         assert_eq!(crate::dns_shutdown(1), 1);
-        let c = std::ffi::CString::new(dump.to_string_lossy().as_bytes()).unwrap();
-        // SAFETY: `c` is a valid NUL-terminated string for the call.
-        unsafe { crate::dns_set_cache_path(c.as_ptr()) };
-        assert_eq!(crate::dns_init(0), 1);
+        crate::dns_set_cache_path_in_process(Some(dump));
+        assert_eq!(crate::dns_init_guarded(0), 1);
         Shutdown
     }
 
@@ -959,7 +956,7 @@ mod tests {
         let armed = TIMER.task_id().expect("timer armed");
 
         assert_eq!(crate::dns_shutdown(1), 1);
-        assert_eq!(crate::dns_init(0), 1);
+        assert_eq!(crate::dns_init_guarded(0), 1);
         assert_eq!(crate::dns_shutdown(1), 1);
         start_timer();
 

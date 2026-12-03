@@ -3,18 +3,15 @@
 
 //! Pure-Rust license lifecycle integration for [`AgentEngine`].
 //!
-//! Owns an optional in-process [`macdns_license::manager::LicenseManager`].
-//! When attached (production `.live` mode), all admission checks, validation
-//! timers, wake reconciliation, XPC info/validate/activate queries, and
-//! status-change lifecycle reactions run directly in Rust without bouncing
-//! through Swift. When no manager is attached and
-//! `config.use_host_license_admission` is `true` (hermetic tests), lifecycle
-//! hooks delegate to [`crate::traits::AgentPlatformHost`]. When no manager is
-//! attached and `config.use_host_license_admission` is `false`, every check
-//! fails closed.
+//! The engine consults one optional [`LicenseAdmission`]. Production attaches
+//! the in-process Keygen [`LicenseManager`], so admission checks, validation
+//! timers, wake reconciliation, XPC info/validate/activate queries and
+//! status-change reactions all run in Rust. With no admission attached, every
+//! check fails closed.
 
 use crate::engine::AgentEngine;
 use crate::policies::LicenseStatusChangeAction;
+use crate::traits::{BoxFuture, LicenseAdmission};
 use macdns_license::manager::{LicenseActivationResult, LicenseManager};
 use macdns_license::models::LicenseInfo;
 use serde_json::json;
@@ -64,6 +61,66 @@ pub fn encode_license_activation_result_json(result: &LicenseActivationResult) -
     .to_string()
 }
 
+fn activation_failed_json() -> String {
+    encode_license_activation_result_json(&LicenseActivationResult::Error(
+        "License activation failed".to_owned(),
+    ))
+}
+
+impl LicenseAdmission for LicenseManager {
+    fn initialize(&self) -> BoxFuture<'_, ()> {
+        Box::pin(LicenseManager::initialize(self))
+    }
+
+    fn cached_service_allowed(&self) -> bool {
+        LicenseManager::cached_service_allowed(self)
+    }
+
+    fn ensure_valid(&self) -> BoxFuture<'_, bool> {
+        Box::pin(self.ensure_valid_license())
+    }
+
+    fn set_services_running(&self, running: bool) {
+        LicenseManager::set_services_running(self, running);
+    }
+
+    fn reconcile_after_wake(&self) {
+        LicenseManager::reconcile_after_wake(self);
+    }
+
+    fn info_json(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            self.get_license_info_json()
+                .await
+                .unwrap_or_else(|(_, err)| {
+                    log::error!("Failed to encode LicenseInfo: {err}");
+                    fail_closed_license_info_json()
+                })
+        })
+    }
+
+    fn validate_json(&self) -> BoxFuture<'_, String> {
+        Box::pin(async move {
+            self.validate_license_json()
+                .await
+                .unwrap_or_else(|(_, err)| {
+                    log::error!("Failed to encode LicenseInfo after validation: {err}");
+                    fail_closed_license_info_json()
+                })
+        })
+    }
+
+    fn activate_json<'a>(&'a self, key: &'a str) -> BoxFuture<'a, String> {
+        Box::pin(
+            async move { encode_license_activation_result_json(&self.activate_license(key).await) },
+        )
+    }
+
+    fn shutdown(&self) {
+        LicenseManager::shutdown(self);
+    }
+}
+
 /// RAII guard ensuring `is_restoring_services` is cleared via `abort_restore()`
 /// if an async restore panics, unwinds, or is cancelled before handing off to
 /// `finish_restore_after_license_check`.
@@ -94,20 +151,20 @@ impl Drop for RestoreAbortGuard {
 }
 
 impl AgentEngine {
-    /// Installs or replaces the in-process [`LicenseManager`].
-    pub fn set_license_manager(&self, manager: LicenseManager) {
+    /// Installs or replaces the license admission, shutting down the previous one.
+    pub fn set_license_admission(&self, admission: Arc<dyn LicenseAdmission>) {
         let previous = self
-            .license_manager
+            .license
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .replace(manager);
+            .replace(admission);
         if let Some(old) = previous {
             old.shutdown();
         }
     }
 
-    /// Installs or replaces the in-process [`LicenseManager`] along with the
-    /// dedicated Tokio runtime handle it should use for timers and async ops.
+    /// Installs the in-process Keygen [`LicenseManager`] along with the
+    /// dedicated Tokio runtime it uses for timers and async operations.
     pub fn set_license_manager_with_runtime(
         &self,
         manager: LicenseManager,
@@ -117,32 +174,32 @@ impl AgentEngine {
             .license_runtime
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(runtime);
-        self.set_license_manager(manager);
+        self.set_license_admission(Arc::new(manager));
     }
 
-    /// Returns whether an in-process [`LicenseManager`] is attached.
-    pub fn has_license_manager(&self) -> bool {
-        self.license_manager
+    /// Returns whether a license admission is attached.
+    pub fn has_license_admission(&self) -> bool {
+        self.license
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
 
-    /// Permanently shuts down any attached [`LicenseManager`], cancelling its
-    /// background periodic validation timers and retry loops.
+    /// Permanently shuts down the attached license admission, cancelling its
+    /// periodic validation timers and retry loops.
     pub fn shutdown_license_manager(&self) {
         let removed = self
-            .license_manager
+            .license
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(manager) = removed {
-            manager.shutdown();
+        if let Some(admission) = removed {
+            admission.shutdown();
         }
     }
 
-    fn license_manager(&self) -> Option<LicenseManager> {
-        self.license_manager
+    fn license_admission(&self) -> Option<Arc<dyn LicenseAdmission>> {
+        self.license
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -156,54 +213,46 @@ impl AgentEngine {
             .or_else(|| self.async_handle())
     }
 
-    /// Loads persisted license state from disk once. No-op if no in-process
-    /// [`LicenseManager`] or runtime handle is attached.
+    /// Loads persisted license state from disk once. No-op without an attached
+    /// license admission.
     pub fn license_initialize(&self) {
-        let Some(manager) = self.license_manager() else {
+        let Some(admission) = self.license_admission() else {
             return;
         };
         let Some(rt) = self.license_rt_handle() else {
             log::error!("Cannot initialize license manager: no async runtime attached");
             return;
         };
-        rt.block_on(manager.initialize());
+        rt.block_on(admission.initialize());
     }
 
-    /// Synchronous cached service admission decision.
-    ///
-    /// Uses the attached [`LicenseManager`] when present; falls back to
-    /// `self.host` only when `use_host_license_admission` is enabled; fails
-    /// closed (`false`) otherwise.
+    /// Synchronous cached service admission decision. Fails closed (`false`)
+    /// without an attached license admission.
     pub fn license_cached_service_allowed(&self) -> bool {
-        if let Some(manager) = self.license_manager() {
-            return manager.cached_service_allowed();
-        }
-        if self.config.use_host_license_admission {
-            return self.host.license_cached_service_allowed();
-        }
-        false
+        self.license_admission()
+            .is_some_and(|admission| admission.cached_service_allowed())
     }
 
     /// Runs full license verification / first-run trial registration.
-    /// Fails closed (`false`) if no [`LicenseManager`] or runtime is attached.
+    /// Fails closed (`false`) without an attached license admission or runtime.
     pub fn license_ensure_valid(&self) -> bool {
-        let Some(manager) = self.license_manager() else {
+        let Some(admission) = self.license_admission() else {
             return false;
         };
         let Some(rt) = self.license_rt_handle() else {
             log::error!("Cannot validate license: no async runtime attached");
             return false;
         };
-        rt.block_on(manager.ensure_valid_license())
+        rt.block_on(admission.ensure_valid())
     }
 
     /// Async counterpart of [`Self::license_ensure_valid`] safe to `.await`
     /// from inside a Tokio worker thread.
     pub async fn license_ensure_valid_async(&self) -> bool {
-        let Some(manager) = self.license_manager() else {
+        let Some(admission) = self.license_admission() else {
             return false;
         };
-        manager.ensure_valid_license().await
+        admission.ensure_valid().await
     }
 
     /// Updates whether periodic license validation should run.
@@ -211,88 +260,62 @@ impl AgentEngine {
     /// Callers in [`crate::lifecycle`] MUST invoke this ONLY while holding
     /// `lifecycle_mu` so a stop racing a start always leaves validation stopped.
     pub fn license_set_services_running(&self, running: bool) {
-        if let Some(manager) = self.license_manager() {
-            if let Some(rt) = self.license_rt_handle() {
-                let _guard = rt.enter();
-                manager.set_services_running(running);
-            } else {
-                log::warn!(
-                    "Cannot update license validation timer (running={running}): no async runtime attached"
-                );
-            }
+        let Some(admission) = self.license_admission() else {
             return;
-        }
-        if self.config.use_host_license_admission {
-            self.host.license_set_services_running(running);
-        }
+        };
+        // The Keygen manager arms its validation timer on the current runtime.
+        let rt = self.license_rt_handle();
+        let _guard = rt.as_ref().map(tokio::runtime::Handle::enter);
+        admission.set_services_running(running);
     }
 
     /// Re-evaluates wall-clock license deadlines after macOS wakes from sleep.
     pub fn license_reconcile_after_wake(&self) {
-        if let Some(manager) = self.license_manager() {
-            if let Some(rt) = self.license_rt_handle() {
-                let _guard = rt.enter();
-                manager.reconcile_after_wake();
-            } else {
-                log::warn!("Cannot reconcile license after wake: no async runtime attached");
-            }
+        let Some(admission) = self.license_admission() else {
             return;
-        }
-        if self.config.use_host_license_admission {
-            self.host.license_reconcile_after_wake();
-        }
+        };
+        let rt = self.license_rt_handle();
+        let _guard = rt.as_ref().map(tokio::runtime::Handle::enter);
+        admission.reconcile_after_wake();
     }
 
     /// Returns the current `LicenseInfo` serialized as `Shared.LicenseInfo` JSON.
     /// Fails closed with `.unknown` / `isServiceAllowed: false` when unavailable.
     pub fn license_get_info_json(&self) -> String {
-        let Some(manager) = self.license_manager() else {
+        let Some(admission) = self.license_admission() else {
             return fail_closed_license_info_json();
         };
         let Some(rt) = self.license_rt_handle() else {
             log::error!("Cannot read license info: no async runtime attached");
             return fail_closed_license_info_json();
         };
-        rt.block_on(manager.get_license_info_json())
-            .unwrap_or_else(|(_, err)| {
-                log::error!("Failed to encode LicenseInfo: {err}");
-                fail_closed_license_info_json()
-            })
+        rt.block_on(admission.info_json())
     }
 
     /// Activates `key` and returns the result serialized as
     /// `Shared.LicenseActivationResult` JSON. Fails closed when unavailable.
     pub fn license_activate_json(&self, key: &str) -> String {
-        let Some(manager) = self.license_manager() else {
-            return encode_license_activation_result_json(&LicenseActivationResult::Error(
-                "License activation failed".to_owned(),
-            ));
+        let Some(admission) = self.license_admission() else {
+            return activation_failed_json();
         };
         let Some(rt) = self.license_rt_handle() else {
             log::error!("Cannot activate license: no async runtime attached");
-            return encode_license_activation_result_json(&LicenseActivationResult::Error(
-                "License activation failed".to_owned(),
-            ));
+            return activation_failed_json();
         };
-        let result = rt.block_on(manager.activate_license(key));
-        encode_license_activation_result_json(&result)
+        rt.block_on(admission.activate_json(key))
     }
 
     /// Triggers an on-demand license validation / refresh and returns the
     /// updated `LicenseInfo` serialized as `Shared.LicenseInfo` JSON.
     pub fn license_validate_json(&self) -> String {
-        let Some(manager) = self.license_manager() else {
+        let Some(admission) = self.license_admission() else {
             return fail_closed_license_info_json();
         };
         let Some(rt) = self.license_rt_handle() else {
             log::error!("Cannot refresh license: no async runtime attached");
             return fail_closed_license_info_json();
         };
-        rt.block_on(manager.validate_license_json())
-            .unwrap_or_else(|(_, err)| {
-                log::error!("Failed to encode LicenseInfo after validation: {err}");
-                fail_closed_license_info_json()
-            })
+        rt.block_on(admission.validate_json())
     }
 
     /// Async restore flow invoked on license recovery: claims restore ownership,
@@ -367,6 +390,7 @@ mod tests {
     use super::*;
     use crate::engine::AgentEngineConfig;
     use crate::network_ready::NetworkReadyGate;
+    use crate::test_support::{NoUpdateTransport, TestLicense};
     use crate::traits::{
         AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
         BlocklistResolverBackend, DarwinNotificationKind, ProxyControlStateReport,
@@ -499,23 +523,9 @@ mod tests {
         fn stop_maintenance_timer(&self) {}
     }
 
-    struct RecordingHost {
-        allowed: AtomicBool,
-        set_running_calls: AtomicUsize,
-        reconcile_calls: AtomicUsize,
-    }
+    struct QuietHost;
 
-    impl RecordingHost {
-        fn new(allowed: bool) -> Self {
-            Self {
-                allowed: AtomicBool::new(allowed),
-                set_running_calls: AtomicUsize::new(0),
-                reconcile_calls: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl AgentPlatformHost for RecordingHost {
+    impl AgentPlatformHost for QuietHost {
         fn ensure_directories_exist(&self) -> Result<(), String> {
             Ok(())
         }
@@ -534,15 +544,6 @@ mod tests {
             ProxyControlStateReport::default()
         }
         fn post_darwin_notification(&self, _kind: DarwinNotificationKind) {}
-        fn license_cached_service_allowed(&self) -> bool {
-            self.allowed.load(Ordering::SeqCst)
-        }
-        fn license_set_services_running(&self, _running: bool) {
-            self.set_running_calls.fetch_add(1, Ordering::SeqCst);
-        }
-        fn license_reconcile_after_wake(&self) {
-            self.reconcile_calls.fetch_add(1, Ordering::SeqCst);
-        }
     }
 
     struct OfflineTransport;
@@ -556,44 +557,35 @@ mod tests {
         }
     }
 
-    fn make_engine(
-        dir: &TempDir,
-        use_host_license_admission: bool,
-        host: Arc<RecordingHost>,
-        rt: Option<tokio::runtime::Handle>,
-    ) -> Arc<AgentEngine> {
-        let mut cfg = AgentEngineConfig::new(
+    fn make_engine(dir: &TempDir, rt: Option<tokio::runtime::Handle>) -> Arc<AgentEngine> {
+        let cfg = AgentEngineConfig::new(
             dir.path().join("state.json"),
             dir.path().join("blocklist_settings.json"),
             dir.path().join("blocklists").to_string_lossy().into_owned(),
         );
-        cfg.use_host_license_admission = use_host_license_admission;
         Arc::new(AgentEngine::new(
             cfg,
             Arc::new(DummyResolver::new()),
-            host,
+            Arc::new(QuietHost),
             Arc::new(SystemAgentClock),
             NetworkReadyGate::already_ready(),
-            None,
+            Arc::new(NoUpdateTransport),
             rt,
         ))
     }
 
     #[test]
-    fn without_license_manager_and_host_disabled_everything_fails_closed() {
+    fn without_license_admission_everything_fails_closed() {
         let dir = TempDir::new().unwrap();
-        let host = Arc::new(RecordingHost::new(true));
-        let engine = make_engine(&dir, false, Arc::clone(&host), None);
+        let engine = make_engine(&dir, None);
 
-        assert!(!engine.has_license_manager());
+        assert!(!engine.has_license_admission());
         assert!(!engine.license_cached_service_allowed());
         assert!(!engine.license_ensure_valid());
 
         engine.license_initialize();
         engine.license_set_services_running(true);
         engine.license_reconcile_after_wake();
-        assert_eq!(host.set_running_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(host.reconcile_calls.load(Ordering::SeqCst), 0);
 
         let info: Value = serde_json::from_str(&engine.license_get_info_json()).unwrap();
         assert_eq!(info["status"], json!("unknown"));
@@ -609,28 +601,32 @@ mod tests {
     }
 
     #[test]
-    fn host_routing_forwards_when_no_manager_attached_and_host_enabled() {
+    fn attached_admission_answers_admission_and_lifecycle_calls() {
         let dir = TempDir::new().unwrap();
-        let host = Arc::new(RecordingHost::new(true));
-        let engine = make_engine(&dir, true, Arc::clone(&host), None);
+        let engine = make_engine(&dir, None);
+        let license = Arc::new(TestLicense::new(true));
+        engine.set_license_admission(Arc::clone(&license) as Arc<dyn LicenseAdmission>);
 
+        assert!(engine.has_license_admission());
         assert!(engine.license_cached_service_allowed());
         engine.license_set_services_running(true);
         engine.license_reconcile_after_wake();
-        assert_eq!(host.set_running_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(host.reconcile_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(license.set_running_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(license.reconcile_calls.load(Ordering::SeqCst), 1);
+
+        license.allowed.store(false, Ordering::SeqCst);
+        assert!(!engine.license_cached_service_allowed());
     }
 
     #[test]
-    fn attached_license_manager_bypasses_host_and_controls_validation_timer() {
+    fn attached_license_manager_controls_validation_timer() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
         let dir = TempDir::new().unwrap();
-        let host = Arc::new(RecordingHost::new(true));
-        let engine = make_engine(&dir, true, Arc::clone(&host), Some(rt.handle().clone()));
+        let engine = make_engine(&dir, Some(rt.handle().clone()));
 
         let lic_cfg = LicenseEngineConfig {
             license_path: dir.path().join("license.json").display().to_string(),
@@ -666,8 +662,8 @@ mod tests {
         let mgr_observer = manager.clone();
         engine.set_license_manager_with_runtime(manager, rt.handle().clone());
 
-        assert!(engine.has_license_manager());
-        // Host says true, but attached LicenseManager starts fail-closed (false).
+        assert!(engine.has_license_admission());
+        // An attached LicenseManager starts fail-closed (false).
         assert!(!engine.license_cached_service_allowed());
 
         engine.license_initialize();
@@ -677,16 +673,12 @@ mod tests {
         engine.license_set_services_running(false);
         assert!(!mgr_observer.is_validation_scheduled());
 
-        // Host must never be called when LicenseManager is attached.
-        assert_eq!(host.set_running_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(host.reconcile_calls.load(Ordering::SeqCst), 0);
-
         let info: Value = serde_json::from_str(&engine.license_get_info_json()).unwrap();
         assert_eq!(info["status"], json!("unknown"));
         assert_eq!(info["isServiceAllowed"], json!(false));
 
         engine.shutdown_license_manager();
-        assert!(!engine.has_license_manager());
+        assert!(!engine.has_license_admission());
     }
 
     #[test]
@@ -753,25 +745,24 @@ mod tests {
         let state_file = dir.path().join("state.json");
         std::fs::write(&state_file, r#"{"schemaVersion":1,"isEnabled":true}"#).unwrap();
 
-        let host = Arc::new(RecordingHost::new(true));
         let resolver = Arc::new(DummyResolver::new());
         resolver.stop_delay_ms.store(40, Ordering::SeqCst);
 
-        let mut cfg = AgentEngineConfig::new(
+        let cfg = AgentEngineConfig::new(
             state_file,
             dir.path().join("blocklist_settings.json"),
             dir.path().join("blocklists").display().to_string(),
         );
-        cfg.use_host_license_admission = true;
         let engine = Arc::new(AgentEngine::new(
             cfg,
             Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
-            Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+            Arc::new(QuietHost),
             Arc::new(SystemAgentClock),
             NetworkReadyGate::already_ready(),
-            None,
+            Arc::new(NoUpdateTransport),
             Some(rt.handle().clone()),
         ));
+        engine.set_license_admission(Arc::new(TestLicense::new(true)));
 
         assert!(engine.start_services(false, None, None, false));
         assert!(resolver.is_running());
@@ -807,8 +798,7 @@ mod tests {
         )
         .unwrap();
 
-        let host = Arc::new(RecordingHost::new(false));
-        let engine = make_engine(&dir, false, Arc::clone(&host), Some(rt.handle().clone()));
+        let engine = make_engine(&dir, Some(rt.handle().clone()));
         let lic_cfg = LicenseEngineConfig {
             license_path: license_path.display().to_string(),
             account_id: "acct-test".to_owned(),

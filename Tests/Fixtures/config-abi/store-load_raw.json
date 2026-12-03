@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Reads state.json under its lock unless assume_locked. Swift: StateFileStore.loadRaw.",
+    "Reads state.json under its lock unless assume_locked. Exercised by the Rust fixture runner.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "load_raw",

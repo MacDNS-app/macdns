@@ -117,7 +117,7 @@ final class FullConfigReadBoundaryTests: XCTestCase {
     }
 
     private func xpcRead(_ url: URL) -> FullConfigReadResponse {
-        MacDNSAgent.fullConfigReadResponse(stateFile: url)
+        AgentFullConfigRead.response(stateFile: url)
     }
 
     private func fallbackRead(_ url: URL) -> StateFileFallbackRead {

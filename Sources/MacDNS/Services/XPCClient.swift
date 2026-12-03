@@ -712,7 +712,7 @@ class XPCClient {
 
     // MARK: - Lookup History
 
-    /// Sends one `dns_history_query` request through the agent. A transport
+    /// Sends one lookup history request through the agent. A transport
     /// failure, a timeout or an undecodable answer is an `XPCError`. The
     /// resolver's own `disabled`, `unavailable` and `error` answers are a
     /// successful `QueryHistoryResponse`.

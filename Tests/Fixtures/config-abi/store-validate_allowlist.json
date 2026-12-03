@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: AgentAllowlistConfigPolicy.classify.",
+    "Rust caller: classify_allowlist in macdns-agent/src/allowlist_ops.rs.",
     "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
   ],
   "op": "validate_allowlist",

@@ -1,6 +1,6 @@
 # J16 — the service lifecycle order:
-#   start  ResolverModule.start() -> proxyEnable -> bypassDisable
-#   stop   bypassEnable -> proxyDisable -> ResolverModule.stop()
+#   start  resolver.start() -> proxyEnable -> bypassDisable
+#   stop   bypassEnable -> proxyDisable -> resolver.stop()
 #
 # The order lives in two Rust files: `lifecycle.rs` orders the resolver against
 # the readiness action list, and `policies.rs` orders the signals inside each

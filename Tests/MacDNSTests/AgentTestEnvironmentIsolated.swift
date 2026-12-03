@@ -10,115 +10,6 @@ import Shared
 // Test doubles for the external dependency seams of `AgentTestEnvironment`,
 // and the isolated environment built from them.
 
-final class StubAgentLicenseController: AgentLicenseControlling, @unchecked Sendable {
-    private let lock = NSLock()
-    private var allowed: Bool
-    private var _servicesRunning = false
-    private var _reconcileAfterWakeCount = 0
-    private var _onStatusChange: ((LicenseStatus, Bool) -> Void)?
-
-    init(allowed: Bool = true) {
-        self.allowed = allowed
-    }
-
-    var onStatusChange: ((LicenseStatus, Bool) -> Void)? {
-        get { lock.withLock { _onStatusChange } }
-        set { lock.withLock { _onStatusChange = newValue } }
-    }
-
-    var servicesRunning: Bool {
-        lock.withLock { _servicesRunning }
-    }
-
-    var reconcileAfterWakeCount: Int {
-        lock.withLock { _reconcileAfterWakeCount }
-    }
-
-    func setAllowed(_ allowed: Bool) {
-        lock.withLock { self.allowed = allowed }
-    }
-
-    func cachedServiceAllowed() -> Bool {
-        lock.withLock { allowed }
-    }
-
-    func ensureValidLicense() async -> Bool {
-        lock.withLock { allowed }
-    }
-
-    func setServicesRunning(_ running: Bool) {
-        lock.withLock { _servicesRunning = running }
-    }
-
-    func reconcileAfterWake() {
-        lock.withLock { _reconcileAfterWakeCount += 1 }
-    }
-
-    func getLicenseInfo() async -> LicenseInfo {
-        let serviceAllowed = cachedServiceAllowed()
-        return LicenseInfo(
-            status: serviceAllowed ? .valid : .expired,
-            statusDescription: serviceAllowed ? "Licensed" : "License expired",
-            licenseKey: "TEST-LICENSE",
-            isServiceAllowed: serviceAllowed
-        )
-    }
-
-    func activateLicense(key _: String) async -> LicenseActivationResult {
-        cachedServiceAllowed() ? .success(message: "Activated") : .error(message: "Denied")
-    }
-
-    func validateLicense() async -> LicenseInfo {
-        await getLicenseInfo()
-    }
-}
-
-final class StubAgentCaptivePortalDetector: AgentCaptivePortalDetecting {
-    private let lock = NSLock()
-    weak var delegate: CaptivePortalDetectorDelegate?
-    private var status: CaptivePortalStatus = .unknown
-    private var _invalidationCount = 0
-    private var _recheckTriggers: [CaptivePortalRecheckTrigger] = []
-
-    var invalidationCount: Int {
-        lock.withLock { _invalidationCount }
-    }
-
-    var recheckTriggers: [CaptivePortalRecheckTrigger] {
-        lock.withLock { _recheckTriggers }
-    }
-
-    func setStatus(_ status: CaptivePortalStatus) {
-        lock.withLock { self.status = status }
-    }
-
-    func invalidateForNetworkTransition() {
-        lock.withLock {
-            _invalidationCount += 1
-            status = .unknown
-        }
-    }
-
-    func getCurrentStatus() -> CaptivePortalStatus {
-        lock.withLock { status }
-    }
-
-    func forceRecheck(
-        trigger: CaptivePortalRecheckTrigger,
-        callbackLifecycleGeneration _: UInt64
-    ) {
-        lock.withLock {
-            _recheckTriggers.append(trigger)
-        }
-    }
-
-    func scheduleRetryAfterResolverPreparationFailure(
-        callbackLifecycleGeneration _: UInt64,
-        failureCount _: Int,
-        maxFailures _: Int
-    ) {}
-}
-
 final class StubAgentProxyControlClient: AgentProxyControlHandling {
     private let lock = NSLock()
     private var _ensureSessionInstalledCount = 0
@@ -190,7 +81,6 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     private var _wakeStopCount = 0
     private var _networkIdentity: String?
     private var _dhcpDNSServers: [String] = []
-    private var _onStopNetworkMonitor: (() -> Void)?
 
     init(
         isConnected: Bool = false,
@@ -200,11 +90,6 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
         self._isConnected = isConnected
         self._networkIdentity = networkIdentity
         self._dhcpDNSServers = dhcpDNSServers
-    }
-
-    var onStopNetworkMonitor: (() -> Void)? {
-        get { lock.withLock { _onStopNetworkMonitor } }
-        set { lock.withLock { _onStopNetworkMonitor = newValue } }
     }
 
     var isConnected: Bool {
@@ -233,11 +118,7 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     }
 
     func stopNetworkMonitor() {
-        let hook = lock.withLock { () -> (() -> Void)? in
-            _networkStopCount += 1
-            return _onStopNetworkMonitor
-        }
-        hook?()
+        lock.withLock { _networkStopCount += 1 }
     }
 
     func startWakeMonitor(callbackLifecycleGeneration _: UInt64) {
@@ -255,25 +136,33 @@ final class StubAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
     func dhcpDNSServers() -> [String] {
         lock.withLock { _dhcpDNSServers }
     }
+
+    func setConnected(_ connected: Bool) {
+        lock.withLock { _isConnected = connected }
+    }
+
+    func setNetworkIdentity(_ identity: String?) {
+        lock.withLock { _networkIdentity = identity }
+    }
+
+    func setDHCPDNSServers(_ servers: [String]) {
+        lock.withLock { _dhcpDNSServers = servers }
+    }
 }
 
 extension AgentTestEnvironment {
     static func isolated(
         stateRoot: URL,
         resolverPort: UInt16,
-        licenseAdmission: AgentLicenseControlling = StubAgentLicenseController(allowed: true),
-        captivePortalDetector: AgentCaptivePortalDetecting = StubAgentCaptivePortalDetector(),
+        licensed: Bool = true,
         proxyControlClient: AgentProxyControlHandling = StubAgentProxyControlClient(),
         updateCheckerEnabled: Bool = false,
         appcastFeedURL: String? = nil,
         currentBundleVersion: String? = nil,
-        onNetworkReady: (@Sendable (String) async -> Void)? = { _ in },
         networkProfileProvider: @escaping () -> NetworkProfileSnapshot = { .disconnected },
         readinessNotifier: AgentReadinessNotifying = RecordingAgentReadinessNotifier(),
         ephemeralRoutesProvider: @escaping () -> EphemeralSearchDomainRoutes = { .empty },
-        networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor(),
-        configCore: CoreDylib = .shared,
-        captiveProtectionRestoreRetryInterval: TimeInterval? = nil
+        networkAndWakeMonitor: AgentNetworkAndWakeMonitoring = StubAgentNetworkAndWakeMonitor()
     ) -> AgentTestEnvironment {
         let stateFile = stateRoot.appendingPathComponent(
             PathResolver.stateFile.lastPathComponent
@@ -305,21 +194,17 @@ extension AgentTestEnvironment {
             resolverCacheFile: resolverCacheFile,
             queryHistoryDB: queryHistoryDB,
             allowlistDB: allowlistDB,
-            licenseAdmission: licenseAdmission,
-            captivePortalDetector: captivePortalDetector,
+            testLicenseAllowed: licensed,
             proxyControlClient: proxyControlClient,
             updateCheckerEnabled: updateCheckerEnabled,
             maintenanceEnabled: false,
             armNetworkReadyTimeoutFallback: false,
             appcastFeedURL: appcastFeedURL,
             currentBundleVersion: currentBundleVersion,
-            onNetworkReady: onNetworkReady,
             networkProfileProvider: networkProfileProvider,
             readinessNotifier: readinessNotifier,
             ephemeralRoutesProvider: ephemeralRoutesProvider,
-            networkAndWakeMonitor: networkAndWakeMonitor,
-            configCore: configCore,
-            captiveProtectionRestoreRetryInterval: captiveProtectionRestoreRetryInterval
+            networkAndWakeMonitor: networkAndWakeMonitor
         )
     }
 

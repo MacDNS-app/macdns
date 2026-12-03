@@ -6,150 +6,6 @@ import Shared
 
 // MARK: - External Dependency Seams for Hermetic Agent Testing
 
-protocol AgentLicenseControlling: AnyObject, Sendable {
-    var onStatusChange: ((LicenseStatus, Bool) -> Void)? { get set }
-    func cachedServiceAllowed() -> Bool
-    func ensureValidLicense() async -> Bool
-    func setServicesRunning(_ running: Bool)
-    func reconcileAfterWake()
-    func getLicenseInfo() async -> LicenseInfo
-    func activateLicense(key: String) async -> LicenseActivationResult
-    func validateLicense() async -> LicenseInfo
-}
-
-extension AgentLicenseControlling {
-    func reconcileAfterWake() {}
-}
-
-final class LiveAgentLicenseController: AgentLicenseControlling, @unchecked Sendable {
-    var onStatusChange: ((LicenseStatus, Bool) -> Void)? {
-        get { nil }
-        set {}
-    }
-
-    func cachedServiceAllowed() -> Bool {
-        MacDNSAgent.shared.licenseCachedServiceAllowed()
-    }
-
-    func ensureValidLicense() async -> Bool {
-        await MacDNSAgent.shared.licenseEnsureValid()
-    }
-
-    func setServicesRunning(_ running: Bool) {
-        MacDNSAgent.shared.licenseSetServicesRunning(running)
-    }
-
-    func reconcileAfterWake() {
-        MacDNSAgent.shared.licenseReconcileAfterWake()
-    }
-
-    func getLicenseInfo() async -> LicenseInfo {
-        await MacDNSAgent.shared.licenseGetInfo()
-    }
-
-    func activateLicense(key: String) async -> LicenseActivationResult {
-        await MacDNSAgent.shared.licenseActivate(key: key)
-    }
-
-    func validateLicense() async -> LicenseInfo {
-        await MacDNSAgent.shared.licenseValidate()
-    }
-}
-
-enum CaptivePortalStatus: String, Equatable, CustomStringConvertible {
-    case unknown
-    case normal
-    case captive
-    case dnsIntercepted
-
-    var description: String { rawValue }
-}
-
-enum CaptivePortalRecheckTrigger: String, Equatable {
-    case serviceStart = "service-start"
-    case wake
-    case networkConfiguration = "network-configuration"
-}
-
-enum CaptiveConnectivityOutcome: Equatable, CustomStringConvertible {
-    case healthy
-    case captive
-    case compatibilityRequired(portalCleared: Bool)
-
-    var wireValue: String {
-        switch self {
-        case .healthy:
-            return "healthy"
-        case .captive:
-            return "captive"
-        case .compatibilityRequired(portalCleared: false):
-            return "compatibility_required_not_cleared"
-        case .compatibilityRequired(portalCleared: true):
-            return "compatibility_required_cleared"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .healthy:
-            return "healthy"
-        case .captive:
-            return "captive"
-        case .compatibilityRequired(let portalCleared):
-            return "compatibility-required(portal-cleared=\(portalCleared))"
-        }
-    }
-}
-
-protocol CaptivePortalDetectorDelegate: AnyObject {
-    func captiveConnectivityOutcomeConfirmed(
-        from oldOutcome: CaptiveConnectivityOutcome?,
-        to newOutcome: CaptiveConnectivityOutcome,
-        callbackLifecycleGeneration: UInt64
-    )
-
-    func captivePortalResolverPreparationRequested(
-        probeGeneration: UInt64,
-        callbackLifecycleGeneration: UInt64
-    )
-}
-
-protocol AgentCaptivePortalDetecting: AnyObject {
-    var delegate: CaptivePortalDetectorDelegate? { get set }
-    func invalidateForNetworkTransition()
-    func supersedePendingCallbacks()
-    func getCurrentStatus() -> CaptivePortalStatus
-    func forceRecheck(
-        trigger: CaptivePortalRecheckTrigger,
-        callbackLifecycleGeneration: UInt64
-    )
-    func scheduleRetryAfterResolverPreparationFailure(
-        callbackLifecycleGeneration: UInt64,
-        failureCount: Int,
-        maxFailures: Int
-    )
-}
-
-extension AgentCaptivePortalDetecting {
-    func supersedePendingCallbacks() {}
-}
-
-/// No-op host seam used by `AgentTestEnvironment.live`: production runs the
-/// real Rust `macdns_captive::detector::CaptiveDetectorHandle` directly inside
-/// `AgentEngine`.
-final class NoopAgentCaptivePortalDetector: AgentCaptivePortalDetecting {
-    weak var delegate: CaptivePortalDetectorDelegate?
-
-    func invalidateForNetworkTransition() {}
-    func getCurrentStatus() -> CaptivePortalStatus { .unknown }
-    func forceRecheck(trigger _: CaptivePortalRecheckTrigger, callbackLifecycleGeneration _: UInt64) {}
-    func scheduleRetryAfterResolverPreparationFailure(
-        callbackLifecycleGeneration _: UInt64,
-        failureCount _: Int,
-        maxFailures _: Int
-    ) {}
-}
-
 protocol AgentProxyControlHandling: AnyObject {
     func ensureSessionInstalled()
     func disconnect()
@@ -221,9 +77,12 @@ final class LiveAgentNetworkAndWakeMonitor: AgentNetworkAndWakeMonitoring {
 ///
 /// Production uses `.live`, which binds every external dependency to the real
 /// process singletons and `PathResolver` locations. Tests construct an isolated
-/// instance rooted in a temporary directory with stubbed/recorded external
-/// dependencies so host `HOME`, port 5335, `SCDynamicStore`, Keygen, Apple
-/// captive probe, Sparkle, Mach XPC, and Darwin notifications are never touched.
+/// instance rooted in a temporary directory with stubbed/recorded macOS
+/// dependencies so host `HOME`, port 5335, `SCDynamicStore`, Keygen, Sparkle,
+/// Mach XPC, and Darwin notifications are never touched. The engine runs the
+/// same Rust paths in both: the Rust captive detector probes only after a
+/// forced recheck while the network monitor reports a connection, which the
+/// stubs never do unless a test asks for it.
 struct AgentTestEnvironment {
     let isLive: Bool
     let resolverPort: UInt16
@@ -235,33 +94,21 @@ struct AgentTestEnvironment {
     let resolverCacheFile: URL
     let queryHistoryDB: URL
     let allowlistDB: URL
-    let licenseAdmission: AgentLicenseControlling
-    let captivePortalDetector: AgentCaptivePortalDetecting
+    /// In-memory license verdict of a hermetic Agent, sent as the engine's
+    /// `test_license_allowed` key (compiled only into the debug dylib), so no
+    /// Keygen request and no `license.json` exist. `nil` in production, which
+    /// runs the Keygen license manager on `PathResolver.licenseFile`.
+    let testLicenseAllowed: Bool?
     let proxyControlClient: AgentProxyControlHandling?
     let updateCheckerEnabled: Bool
     let maintenanceEnabled: Bool
     let armNetworkReadyTimeoutFallback: Bool
     let appcastFeedURL: String?
     let currentBundleVersion: String?
-    let onNetworkReady: (@Sendable (String) async -> Void)?
     let networkProfileProvider: () -> NetworkProfileSnapshot
     let readinessNotifier: AgentReadinessNotifying?
     let ephemeralRoutesProvider: () -> EphemeralSearchDomainRoutes
     let networkAndWakeMonitor: AgentNetworkAndWakeMonitoring
-    /// The configuration core behind admission and the runtime policy
-    /// snapshot. Production uses `CoreDylib.shared`.
-    let configCore: CoreDylib
-    /// Optional override for the approval-lapsed restoration retry delay in tests.
-    let captiveProtectionRestoreRetryInterval: TimeInterval?
-
-    var resolverPaths: ResolverModule.Paths {
-        ResolverModule.Paths(
-            resolverCacheFile: resolverCacheFile,
-            queryHistoryDB: queryHistoryDB,
-            stateFile: stateFile,
-            blocklistsDir: blocklistsDir
-        )
-    }
 
     func ensureDirectoriesExist() throws {
         if isLive {
@@ -288,21 +135,17 @@ struct AgentTestEnvironment {
             resolverCacheFile: PathResolver.resolverCacheFile,
             queryHistoryDB: PathResolver.queryHistoryDB,
             allowlistDB: PathResolver.allowlistDB,
-            licenseAdmission: LiveAgentLicenseController(),
-            captivePortalDetector: NoopAgentCaptivePortalDetector(),
+            testLicenseAllowed: nil,
             proxyControlClient: nil,
             updateCheckerEnabled: true,
             maintenanceEnabled: true,
             armNetworkReadyTimeoutFallback: true,
             appcastFeedURL: nil,
             currentBundleVersion: nil,
-            onNetworkReady: nil,
             networkProfileProvider: { NetworkMonitor.currentProfileSnapshot() },
             readinessNotifier: nil,
             ephemeralRoutesProvider: { NetworkMonitor.currentSearchDomainRoutes() },
-            networkAndWakeMonitor: LiveAgentNetworkAndWakeMonitor(),
-            configCore: .shared,
-            captiveProtectionRestoreRetryInterval: nil
+            networkAndWakeMonitor: LiveAgentNetworkAndWakeMonitor()
         )
     }
 }

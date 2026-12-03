@@ -217,7 +217,7 @@ impl std::ops::Deref for CachedAllowlist {
 
 static ALLOWLIST: OnceLock<ArcSwap<Option<Arc<CachedAllowlist>>>> = OnceLock::new();
 static ALLOWLIST_INIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-/// Path set by the host (`dns_allowlist_set_path`) so the allowlist opens
+/// Path set by the host (`blocklist::set_allowlist_path`) so the allowlist opens
 /// lazily on the first add/remove/list call. That must work while the
 /// resolver is stopped, because the Preferences allowlist UI works before
 /// start.
@@ -1067,6 +1067,27 @@ fn invoke_blocked_callback(
     }
 }
 
+/// Hands one BLOCKED line straight to the registered callback, past the queue
+/// and the log budget, so the host's handling of every field, including
+/// `suppressed_before`, is testable without a flood.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn emit_blocked_to_callback(
+    domain: &str,
+    rule: &str,
+    category: &str,
+    suppressed_before: u64,
+) {
+    let cb_guard = callback_slot().load();
+    if let Some(cb) = **cb_guard {
+        let event = BlockedEvent {
+            domain: domain.to_owned(),
+            rule: rule.to_owned(),
+            category: category.to_owned(),
+        };
+        invoke_blocked_callback(cb, &event, suppressed_before);
+    }
+}
+
 /// Sampler driven by `dns_test_blocked_sampler_configure` and
 /// `dns_test_blocked_emit_at` under a manual clock. It runs the same
 /// `deliver_sampled` as the consumer, synchronously on the caller's thread,
@@ -1539,9 +1560,10 @@ mod tests {
         );
     }
 
-    /// Every `ResolverModule.start()` registers the callback again. That is a
-    /// resolver restart, not a new process, so the window and the carried
-    /// suppression count must survive it.
+    /// The host registers the callback again while the process lives
+    /// (`ResolverModule.ensureCallbacksRegistered`). That is not a new
+    /// process, so the window and the carried suppression count must survive
+    /// it.
     #[test]
     fn re_registering_the_callback_keeps_the_window_and_the_carried_count() {
         let _guard = lock();
@@ -2252,7 +2274,7 @@ mod tests {
     }
 
     /// `<tmp>/MacDNS/{state.json, blocklists/allowlist.db}`, the layout the
-    /// Agent registers with `dns_allowlist_set_path`.
+    /// Agent registers with `blocklist::set_allowlist_path`.
     struct AllowlistLayout {
         tmp: tempfile::TempDir,
         state: PathBuf,

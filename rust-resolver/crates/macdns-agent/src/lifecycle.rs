@@ -6,7 +6,7 @@
 //! coalescing, shutdown termination budget, restore-after-license-check, and
 //! policy replay on start (`J19`).
 
-use crate::config_tx::validate_dns_policy;
+use crate::config_tx::{build_runtime_policy_snapshot, validate_dns_policy};
 use crate::engine::AgentEngine;
 use crate::policies::{self, LicenseStatusChangeAction, ProxyReadinessAction};
 use crate::traits::{
@@ -20,7 +20,6 @@ use macdns_config::normalization;
 use macdns_config::state_file::{self, StateRead};
 use macdns_config::store_revision::{self, SchemaCompatibility};
 use serde_json::{json, Value};
-use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -91,7 +90,7 @@ pub enum CommitCaptiveBypassExitResult {
 /// The mutex is NEVER held across `resolver.start()`, `resolver.stop()`,
 /// `file_lock::acquire()`, or blocking `host.*` calls. Only lock-free atomic
 /// operations (`resolver.is_running()`, `resolver.set_proxy_bypass_requested()`)
-/// and `host.license_set_services_running()` (per the periodic-validation lock
+/// and `license_set_services_running()` (per the periodic-validation lock
 /// invariant) run under `lifecycle_mu`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LifecycleState {
@@ -374,26 +373,16 @@ impl AgentEngine {
             "timestamp": self.clock.now_cf_absolute_secs(),
         });
         let meta_text = meta.to_string();
-        let raw = match self
-            .host
-            .config_store_override(meta_text.as_bytes(), None, None)
-        {
-            Some(Ok(raw)) => raw,
-            Some(Err(err)) => {
+        let raw = match config_abi::store_json(
+            AbiPart::Bytes(meta_text.as_bytes()),
+            AbiPart::Absent,
+            AbiPart::Absent,
+        ) {
+            Ok(raw) => raw,
+            Err(err) => {
                 log::error!("Failed to bootstrap state.json: {err}");
                 return None;
             }
-            None => match config_abi::store_json(
-                AbiPart::Bytes(meta_text.as_bytes()),
-                AbiPart::Absent,
-                AbiPart::Absent,
-            ) {
-                Ok(raw) => raw,
-                Err(err) => {
-                    log::error!("Failed to bootstrap state.json: {err}");
-                    return None;
-                }
-            },
         };
         let envelope: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -478,12 +467,11 @@ impl AgentEngine {
     /// Replays `dnsOverrides` and `customZones` from `config` into the resolver
     /// as one atomic validated snapshot (`J19`).
     pub(crate) fn apply_overrides_and_zones(&self, config: &JsonObject) -> bool {
-        match self.build_runtime_policy_snapshot_with_host(config) {
+        match build_runtime_policy_snapshot(config) {
             Ok(snapshot) => self.publish_policy_snapshot(&snapshot),
-            Err(err) => {
+            Err(reason) => {
                 log::error!(
-                    "resolver: overrides/zones candidate not applied — previous overrides and zones retained: {}",
-                    err.reason()
+                    "resolver: overrides/zones candidate not applied — previous overrides and zones retained: {reason}"
                 );
                 false
             }
@@ -1125,29 +1113,6 @@ impl AgentEngine {
             &self.lifecycle_cv,
             LifecycleFlag::Restoring,
         );
-    }
-
-    /// Full async `restoreServicesIfEnabled` helper that guarantees
-    /// `is_restoring_services` is cleared even if the future is cancelled while
-    /// awaiting `ensure_valid_license`.
-    pub async fn restore_services_if_enabled<F, Fut>(&self, ensure_valid_license: F) -> bool
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = bool>,
-    {
-        let Some(session) = self.begin_restore_if_enabled() else {
-            return false;
-        };
-        let mut cancel_guard = LifecycleTransitionGuard::new(
-            &self.lifecycle_mu,
-            &self.lifecycle_cv,
-            LifecycleFlag::Restoring,
-        );
-        let allowed = ensure_valid_license().await;
-        // Hand the flag back to `finish_restore_after_license_check` so it
-        // clears `is_restoring_services` only after `start_services` / `stop_all_services`.
-        cancel_guard.disarm();
-        self.finish_restore_after_license_check(session, allowed)
     }
 
     fn is_enabled_in_config(&self) -> bool {

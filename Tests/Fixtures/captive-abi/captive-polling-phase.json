@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: CaptivePollingPhase in Sources/MacDNSAgent/Services/CaptivePortalDetector.swift.",
+    "Rust: CaptivePollingPhase in macdns-captive/src/polling.rs.",
     "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
   ],
   "baseline_source": "swift",

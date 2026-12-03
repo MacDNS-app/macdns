@@ -3,7 +3,6 @@
 
 import Darwin
 import Foundation
-import os
 
 /// Codes of the configuration ABI's `{"ok": false}` envelope. Each one means
 /// the request itself is invalid, so resending the same bytes fails the same
@@ -62,27 +61,11 @@ public enum ConfigBindingsError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
-/// Why `ConfigBindings.withStateFileLock` did not run its body.
-public enum ConfigStateLockError: Error, Equatable, LocalizedError, Sendable {
-    case core(ConfigBindingsError)
-    /// The core refused the path or could not take the lock. It logs why.
-    case refused(path: String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .core(let error):
-            return error.localizedDescription
-        case .refused(let path):
-            return "could not lock \(path)"
-        }
-    }
-}
-
 /// Function pointers into `libmacdns_resolver.dylib` for the configuration ABI.
 ///
 /// Loads through `CoreDylib`, which has no side effects, so the App and the
 /// Agent can both use the core without starting the resolver. The exports
-/// work before `dns_init`. Every answer is released through
+/// work while the resolver is stopped. Every answer is released through
 /// `dns_config_free_json` in a `defer`.
 public struct ConfigBindings {
     typealias DnsConfigValidateJsonFn =
@@ -91,16 +74,10 @@ public struct ConfigBindings {
         ) -> UnsafeMutablePointer<CChar>?
     typealias DnsConfigStoreJsonFn = DnsConfigValidateJsonFn
     typealias DnsConfigFreeJsonFn = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
-    typealias DnsConfigLockAcquireFn = @convention(c) (UnsafePointer<CChar>?) -> Int64
-    typealias DnsConfigLockReleaseFn = @convention(c) (Int64) -> Int32
-
-    private static let logger = Logger(subsystem: "app.macdns", category: "ConfigBindings")
 
     let fnConfigValidateJson: DnsConfigValidateJsonFn
     let fnConfigStoreJson: DnsConfigStoreJsonFn
     let fnConfigFreeJson: DnsConfigFreeJsonFn
-    let fnConfigLockAcquire: DnsConfigLockAcquireFn
-    let fnConfigLockRelease: DnsConfigLockReleaseFn
 
     /// Resolves the bindings. A failed load is never cached, so a later call
     /// succeeds once `CoreDylib` can load the dylib.
@@ -125,19 +102,11 @@ public struct ConfigBindings {
         guard let fnConfigFreeJson: DnsConfigFreeJsonFn = sym("dns_config_free_json") else {
             return .failure(.symbolMissing("dns_config_free_json"))
         }
-        guard let fnConfigLockAcquire: DnsConfigLockAcquireFn = sym("dns_config_lock_acquire") else {
-            return .failure(.symbolMissing("dns_config_lock_acquire"))
-        }
-        guard let fnConfigLockRelease: DnsConfigLockReleaseFn = sym("dns_config_lock_release") else {
-            return .failure(.symbolMissing("dns_config_lock_release"))
-        }
         return .success(
             ConfigBindings(
                 fnConfigValidateJson: fnConfigValidateJson,
                 fnConfigStoreJson: fnConfigStoreJson,
-                fnConfigFreeJson: fnConfigFreeJson,
-                fnConfigLockAcquire: fnConfigLockAcquire,
-                fnConfigLockRelease: fnConfigLockRelease
+                fnConfigFreeJson: fnConfigFreeJson
             )
         )
     }
@@ -222,34 +191,6 @@ public struct ConfigBindings {
             return .failure(.noAnswer)
         }
         return Self.decodeEnvelope(answer)
-    }
-
-    /// Runs `body` while this thread holds the exclusive `state.json` lock of
-    /// `stateFile` (`flock` on `<stateFile>.lock`, created `0600`, its parent
-    /// directory never created). Reentrant on the calling thread. Other
-    /// threads and processes wait.
-    public static func withStateFileLock<T>(
-        stateFile: URL,
-        dylib: CoreDylib = .shared,
-        _ body: () throws -> T
-    ) throws -> T {
-        let bindings: ConfigBindings
-        switch load(from: dylib) {
-        case .success(let loaded):
-            bindings = loaded
-        case .failure(let error):
-            throw ConfigStateLockError.core(error)
-        }
-        let token = stateFile.withUnsafeFileSystemRepresentation { bindings.fnConfigLockAcquire($0) }
-        guard token > 0 else {
-            throw ConfigStateLockError.refused(path: stateFile.path)
-        }
-        defer {
-            if bindings.fnConfigLockRelease(token) != 1 {
-                logger.error("releasing the state lock of \(stateFile.path, privacy: .public) failed")
-            }
-        }
-        return try body()
     }
 
     /// Passes `data` as `(pointer, length)`: `nil` as `(NULL, 0)`, an empty

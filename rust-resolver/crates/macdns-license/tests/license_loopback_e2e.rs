@@ -9,6 +9,9 @@
 //! signing, isolated temporary directories, and `abi::eval_json_bytes` App
 //! fallback interoperability.
 
+#[path = "support/reqwest_transport.rs"]
+mod reqwest_transport;
+
 use macdns_config::base64;
 use macdns_license::abi;
 use macdns_license::budget;
@@ -31,6 +34,8 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+
+use reqwest_transport::ReqwestKeygenTransport;
 
 const TEST_TRIAL_TOKEN: &str = "test-trial-token";
 const DEFAULT_FINGERPRINT: &str =
@@ -404,6 +409,12 @@ fn make_manager(
         username: "tester".to_string(),
         hostname: "test.local".to_string(),
     };
+    let transport = ReqwestKeygenTransport::new(
+        Duration::from_secs_f64(request_timeout_secs.max(0.1)),
+        config.base_url_override.clone(),
+        config.expected_host.clone(),
+    )
+    .expect("construct ReqwestKeygenTransport");
     let fp = fingerprint.to_string();
     LicenseManager::from_config_with_platform_hooks(
         config,
@@ -412,10 +423,9 @@ fn make_manager(
         Arc::new(move || Some(fp.clone())),
         None,
         None,
-        None,
+        Arc::new(transport),
         None,
     )
-    .expect("construct LicenseManager with ReqwestKeygenTransport")
 }
 
 fn extract_nonce(body: &[u8]) -> i64 {

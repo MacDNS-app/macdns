@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: JSONCoding + LicenseState, LicenseFailClosedState, LicenseAdmissionJournalEntry, LicenseTrustedTimeMark, and LicenseInfoFileFallback.",
+    "Rust: macdns-license/src/models.rs and store.rs. The App reads the files through LicenseInfoFileFallback.",
     "Foundation JSONEncoder encodes Date as seconds since Apple reference date 2001-01-01T00:00:00Z (unix_epoch - 978307200.0) and Data as standard base64.",
     "Schema and comparison rules: Tests/Fixtures/license-abi/README.md."
   ],

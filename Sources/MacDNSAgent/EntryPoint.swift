@@ -89,25 +89,11 @@ class AgentMain: NSObject, NSXPCListenerDelegate {
         listener.resume()
         AgentLogger.shared.info("MacDNSAgent XPC listener registered")
 
-        // The resolver builds its configuration from state.json at start().
-        // Only the allowlist, which lives in LMDB, is synced here.
-        let allowlistSyncStartedAt = ProcessInfo.processInfo.systemUptime
-        MacDNSAgent.shared.syncAllowlistToLMDB()
-        let allowlistSyncElapsed =
-            ProcessInfo.processInfo.systemUptime - allowlistSyncStartedAt
-        AgentLogger.shared.info(
-            String(
-                format: "Allowlist startup sync completed in %.1fs",
-                allowlistSyncElapsed
-            )
-        )
-
-        // initializeLicense() loads license state from disk and must finish before
-        // restoreServicesIfEnabled() reads it.
-        Task {
-            await MacDNSAgent.shared.initializeLicense()
-
-            await MacDNSAgent.shared.restoreServicesIfEnabled()
+        // The engine syncs the allowlist into LMDB, loads the license and
+        // restores services that were enabled, in that order. It blocks on
+        // the license check, so it runs off the main thread.
+        DispatchQueue.global(qos: .userInitiated).async {
+            MacDNSAgent.shared.launch()
             AgentLogger.shared.info("MacDNSAgent fully initialized")
         }
 

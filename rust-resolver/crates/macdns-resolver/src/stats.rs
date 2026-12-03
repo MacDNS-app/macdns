@@ -62,13 +62,8 @@ pub fn add(c: &AtomicU64, n: u64) {
     c.fetch_add(n, Ordering::Relaxed);
 }
 
-/// Wire-stable struct exposed across the FFI boundary. `#[repr(C)]` + `u64`
-/// fields keep the layout identical between Swift and Rust: the agent passes
-/// `dns_stats_snapshot` a pointer to its own eleven-`UInt64` mirror
-/// (`RawResolverStats` in `ResolverModule.swift`) and reads the fields back in
-/// declaration order, so adding, removing or reordering a field here is an ABI
-/// change that must land on both sides together.
-#[repr(C)]
+/// The process-wide counters at one instant. The agent engine reports them as
+/// `ResolverStatsSnapshot` (`agent_ffi.rs`).
 #[derive(Debug, Default, Copy, Clone)]
 pub struct StatsSnapshot {
     pub queries_total: u64,
@@ -135,15 +130,5 @@ mod tests {
         assert_eq!(after.below_nxdomain_hits - before.below_nxdomain_hits, 9);
         assert_eq!(after.udp_overload_drops - before.udp_overload_drops, 10);
         assert_eq!(after.tcp_overload_drops - before.tcp_overload_drops, 11);
-    }
-
-    #[test]
-    fn struct_layout_is_eleven_u64_fields() {
-        // FFI ABI gate. `dns_stats_snapshot` writes this struct into the
-        // agent's mirror, which reads it as contiguous UInt64s. A field added
-        // or removed in `StatsSnapshot` without updating the Swift wrapper
-        // fails here before a misaligned reader ships.
-        // `ResolverModule.statsSnapshot()` guards the Swift side the same way.
-        assert_eq!(std::mem::size_of::<StatsSnapshot>(), 11 * 8);
     }
 }

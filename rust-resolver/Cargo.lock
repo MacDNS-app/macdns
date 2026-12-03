@@ -1153,7 +1153,6 @@ dependencies = [
  "macdns-captive",
  "macdns-config",
  "macdns-license",
- "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -6,7 +6,7 @@
 //! The provider hands the agent a random session id and key over authenticated
 //! XPC, and the agent installs it here. The resolver answers authenticated probe
 //! names with an HMAC-SHA256 the fake-listener attacker cannot forge. The key
-//! lives only in memory and is cleared on every `dns_init` and shutdown.
+//! lives only in memory and is cleared on every `dns_init_in_process` and shutdown.
 
 use arc_swap::ArcSwapOption;
 use ring::hmac;

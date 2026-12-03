@@ -14,8 +14,9 @@ use macdns_agent::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
     AllowlistResolverBackend, BlocklistResolverBackend, CaptiveDetectorBackend,
     CaptivePortalStatus, CaptiveRecheckTrigger, DarwinNotificationKind, EphemeralRoute,
-    NetworkProfileSnapshot, ProxyControlStateReport, ResolverLifecycleState, ResolverOptions,
-    ResolverStatsSnapshot, SessionBlocklistApplyResult, SessionBlocklistUpdateResult,
+    LicenseAdmission, NetworkProfileSnapshot, ProxyControlStateReport, ResolverLifecycleState,
+    ResolverOptions, ResolverStatsSnapshot, SessionBlocklistApplyResult,
+    SessionBlocklistUpdateResult,
 };
 use macdns_captive::connectivity::{
     CaptiveConnectivityOutcome, CaptiveHttpProbeEvidence, DirectDoHProbeEvidence,
@@ -28,6 +29,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
+
+mod support;
+use support::{NoUpdateTransport, TestLicense};
 
 // ---- Controllable Fakes -----------------------------------------------------
 
@@ -358,7 +362,6 @@ struct MockHost {
     events: Arc<Mutex<Vec<String>>>,
     dir: std::path::PathBuf,
     network_connected: AtomicBool,
-    license_allowed: AtomicBool,
     network_identity: Mutex<Option<String>>,
     dhcp_servers: Mutex<Vec<String>>,
     ephemeral_routes: Mutex<Vec<EphemeralRoute>>,
@@ -367,9 +370,6 @@ struct MockHost {
     profile_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     notifications: Mutex<Vec<DarwinNotificationKind>>,
     notices: Mutex<Vec<String>>,
-    wake_reconcile_calls: AtomicU64,
-    intercept_network_ready: AtomicBool,
-    network_ready_reasons: Mutex<Vec<String>>,
 }
 
 impl MockHost {
@@ -378,7 +378,6 @@ impl MockHost {
             events,
             dir: dir.path().to_path_buf(),
             network_connected: AtomicBool::new(true),
-            license_allowed: AtomicBool::new(true),
             network_identity: Mutex::new(Some("wifi:hotel-lobby".to_owned())),
             dhcp_servers: Mutex::new(vec!["192.168.1.1".to_owned()]),
             ephemeral_routes: Mutex::new(Vec::new()),
@@ -386,19 +385,13 @@ impl MockHost {
             network_profile: Mutex::new(NetworkProfileSnapshot {
                 primary_interface: Some("en0".to_owned()),
                 interface_index: 0,
-                network_identity: Some("wifi:hotel-lobby".to_owned()),
                 dns_servers: vec!["192.168.1.1".to_owned()],
-                search_domains: Vec::new(),
-                is_connected: true,
                 has_ipv4: true,
                 has_ipv6: false,
             }),
             profile_hook: Mutex::new(None),
             notifications: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
-            wake_reconcile_calls: AtomicU64::new(0),
-            intercept_network_ready: AtomicBool::new(false),
-            network_ready_reasons: Mutex::new(Vec::new()),
         }
     }
 
@@ -457,12 +450,6 @@ impl AgentPlatformHost for MockHost {
         self.notifications.lock().unwrap().push(kind);
     }
 
-    fn license_cached_service_allowed(&self) -> bool {
-        self.license_allowed.load(Ordering::SeqCst)
-    }
-
-    fn license_set_services_running(&self, _running: bool) {}
-
     fn current_network_profile(&self) -> NetworkProfileSnapshot {
         let hook = self.profile_hook.lock().unwrap().clone();
         if let Some(hook) = hook {
@@ -484,32 +471,9 @@ impl AgentPlatformHost for MockHost {
         self.ephemeral_routes.lock().unwrap().clone()
     }
 
-    fn license_reconcile_after_wake(&self) {
-        self.wake_reconcile_calls.fetch_add(1, Ordering::SeqCst);
-        self.record("host.license_reconcile_after_wake");
-    }
-
     fn emit_notice(&self, message: &str) {
         self.notices.lock().unwrap().push(message.to_owned());
         self.record(format!("notice:{message}"));
-    }
-
-    fn on_network_ready(
-        &self,
-        reason: &str,
-        _stop_generation: u64,
-        _captive_outcome_generation: u64,
-        _network_ready_generation: u64,
-    ) -> bool {
-        if self.intercept_network_ready.load(Ordering::SeqCst) {
-            self.network_ready_reasons
-                .lock()
-                .unwrap()
-                .push(reason.to_owned());
-            self.record(format!("host.on_network_ready({reason})"));
-            return true;
-        }
-        false
     }
 }
 
@@ -520,6 +484,7 @@ struct CaptiveHarness {
     resolver: Arc<MockResolver>,
     host: Arc<MockHost>,
     detector: Arc<MockDetector>,
+    license: Arc<TestLicense>,
     gate: NetworkReadyGate,
     engine: Arc<AgentEngine>,
 }
@@ -550,9 +515,11 @@ impl CaptiveHarness {
             Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
             Arc::clone(&clock) as Arc<dyn AgentClock>,
             gate.clone(),
-            None,
+            Arc::new(NoUpdateTransport),
             None,
         ));
+        let license = Arc::new(TestLicense::recording(Arc::clone(&events)));
+        engine.set_license_admission(Arc::clone(&license) as Arc<dyn LicenseAdmission>);
         engine.set_captive_detector(Arc::clone(&detector) as Arc<dyn CaptiveDetectorBackend>);
         engine.start_captive_worker();
         engine.bootstrap_required_files();
@@ -564,6 +531,7 @@ impl CaptiveHarness {
             resolver,
             host,
             detector,
+            license,
             gate,
             engine,
         }
@@ -622,22 +590,6 @@ fn healthy_outcome_releases_network_ready_gate_and_respects_generation_invalidat
     assert!(
         h.gate.is_ready(),
         "confirmed healthy outcome must release NetworkReadyGate"
-    );
-
-    // Host override (`on_network_ready` returning true) receives the reason
-    // instead of releasing the Rust gate directly.
-    let h2 = CaptiveHarness::new(NetworkReadyGate::new());
-    h2.host
-        .intercept_network_ready
-        .store(true, Ordering::SeqCst);
-    let gen2 = h2.start_running();
-    h2.engine
-        .on_captive_outcome_confirmed(None, CaptiveConnectivityOutcome::Healthy, gen2);
-    h2.engine.drain_captive_queue();
-    assert!(!h2.gate.is_ready());
-    assert_eq!(
-        *h2.host.network_ready_reasons.lock().unwrap(),
-        vec!["direct-doh-healthy".to_owned()]
     );
 }
 
@@ -942,7 +894,7 @@ fn wall_clock_900s_expiry_and_wake_revoke_bypass_reconcile_license_and_enter_con
         ls.is_in_forwarding_mode,
         "when detector still reports Captive, revoking expired bypass must return to constrained forwarding"
     );
-    assert_eq!(h.host.wake_reconcile_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.license.reconcile_calls.load(Ordering::SeqCst), 1);
     assert_eq!(h.detector.supersedes.load(Ordering::SeqCst), 1);
     assert_eq!(
         h.resolver.network_change_calls.load(Ordering::SeqCst),
@@ -1570,7 +1522,6 @@ fn fail_safe_during_approved_bypass_preserves_newer_network_config_generation() 
 #[test]
 fn is_network_ready_current_rejects_after_roam_or_wake() {
     let h = CaptiveHarness::new(NetworkReadyGate::new());
-    h.host.intercept_network_ready.store(true, Ordering::SeqCst);
     assert!(h.engine.start_services(false, None, None, false));
     h.engine.drain_captive_queue();
 

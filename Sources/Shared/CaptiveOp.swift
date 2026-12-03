@@ -51,20 +51,4 @@ public enum CaptiveOp {
         guard let text = data[key] as? String else { return .failure(.malformedExchange(op: op)) }
         return .success(text)
     }
-
-    /// `data[key]` as a JSON `true` or `false`, or a schema failure.
-    public static func boolean(_ data: [String: Any], _ key: String, op: String) -> Result<Bool, ConfigOpError> {
-        guard let number = data[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            return .failure(.malformedExchange(op: op))
-        }
-        return .success(number.boolValue)
-    }
-
-    /// `data[key]` as a JSON number, or a schema failure.
-    public static func double(_ data: [String: Any], _ key: String, op: String) -> Result<Double, ConfigOpError> {
-        guard let number = data[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
-            return .failure(.malformedExchange(op: op))
-        }
-        return .success(number.doubleValue)
-    }
 }

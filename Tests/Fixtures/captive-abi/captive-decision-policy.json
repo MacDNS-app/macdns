@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: CaptivePortalCompatibilityMode, CaptivePortalFullBypassApproval, CaptivePortalDecisionPolicy, and CaptiveApprovalActivationPolicy.",
+    "Rust: macdns-captive/src/decision.rs. Swift only maps the flags through CaptivePortalCompatibilityMode.from.",
     "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
   ],
   "baseline_source": "swift",

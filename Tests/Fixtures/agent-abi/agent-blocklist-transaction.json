@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: BlocklistManager.admittedSession, BlocklistManager.updateSettings category diff, and BlocklistSettings.hasSameConfiguration(as:).",
+    "Rust: admitted_session, changed_categories and the same-configuration check in macdns-agent/src/blocklist_ops.rs.",
     "Schema and comparison rules: Tests/Fixtures/agent-abi/README.md."
   ],
   "baseline_source": "swift",

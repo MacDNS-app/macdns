@@ -1,0 +1,171 @@
+{
+  "comment": [
+    "Contract of the agent host callback: Rust FfiAgentPlatformHost (rust-resolver/crates/macdns-resolver/src/agent_ffi.rs) sends `request`, Swift MacDNSAgent.handleHostRequest answers `reply`, and Rust parses `expected` from it.",
+    "Rust proves each request byte for byte and each parse, and that a missing or wrong-typed reply key logs an error and yields the safe default. Swift proves it answers each request with exactly the reply shape.",
+    "`expected` is null for ops whose reply Rust ignores. `darwin_notification_kinds` lists every DarwinNotificationKind wire name, and Swift maps each one."
+  ],
+  "cases": [
+    {
+      "op": "ensure_directories_exist",
+      "request": { "op": "ensure_directories_exist" },
+      "reply": { "ok": true },
+      "expected": { "ok": true }
+    },
+    {
+      "op": "ensure_directories_exist",
+      "request": { "op": "ensure_directories_exist" },
+      "reply": { "ok": false, "error": "You don't have permission to save the file." },
+      "expected": { "ok": false, "error": "You don't have permission to save the file." }
+    },
+    {
+      "op": "start_network_monitor",
+      "request": { "op": "start_network_monitor", "lifecycle_generation": 7 },
+      "reply": { "started": true },
+      "expected": true
+    },
+    {
+      "op": "stop_network_monitor",
+      "request": { "op": "stop_network_monitor" },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "start_wake_monitor",
+      "request": { "op": "start_wake_monitor", "lifecycle_generation": 7 },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "stop_wake_monitor",
+      "request": { "op": "stop_wake_monitor" },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "is_network_connected",
+      "request": { "op": "is_network_connected" },
+      "reply": { "connected": true },
+      "expected": true
+    },
+    {
+      "op": "proxy_control_ensure_session",
+      "request": { "op": "proxy_control_ensure_session" },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "proxy_control_disconnect",
+      "request": { "op": "proxy_control_disconnect" },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "proxy_control_state_report",
+      "request": { "op": "proxy_control_state_report", "timeout_ms": 500 },
+      "reply": {
+        "interception_state": "bypass",
+        "interception_reason": "resolverUnavailable",
+        "provider_version": "2.1.0",
+        "unreachable": false
+      },
+      "expected": {
+        "interception_state": "bypass",
+        "interception_reason": "resolverUnavailable",
+        "provider_version": "2.1.0",
+        "unreachable": false
+      }
+    },
+    {
+      "op": "proxy_control_state_report",
+      "request": { "op": "proxy_control_state_report", "timeout_ms": 500 },
+      "reply": {
+        "interception_state": null,
+        "interception_reason": null,
+        "provider_version": null,
+        "unreachable": true
+      },
+      "expected": {
+        "interception_state": null,
+        "interception_reason": null,
+        "provider_version": null,
+        "unreachable": true
+      }
+    },
+    {
+      "op": "post_darwin_notification",
+      "request": { "op": "post_darwin_notification", "kind": "proxy_enable" },
+      "reply": {},
+      "expected": null
+    },
+    {
+      "op": "current_network_identity",
+      "request": { "op": "current_network_identity" },
+      "reply": { "identity": "wifi:Hotel Lobby" },
+      "expected": "wifi:Hotel Lobby"
+    },
+    {
+      "op": "current_network_identity",
+      "request": { "op": "current_network_identity" },
+      "reply": { "identity": null },
+      "expected": null
+    },
+    {
+      "op": "dhcp_dns_servers",
+      "request": { "op": "dhcp_dns_servers" },
+      "reply": { "servers": ["192.168.1.1", "fe80::1"] },
+      "expected": ["192.168.1.1", "fe80::1"]
+    },
+    {
+      "op": "current_ephemeral_routes",
+      "request": { "op": "current_ephemeral_routes" },
+      "reply": { "routes": [{ "domain": "corp.example", "servers": ["10.0.0.53"] }] },
+      "expected": [{ "domain": "corp.example", "servers": ["10.0.0.53"] }]
+    },
+    {
+      "op": "current_network_profile",
+      "request": { "op": "current_network_profile" },
+      "reply": {
+        "primary_interface": "en0",
+        "interface_index": 14,
+        "dns_servers": ["192.168.1.1", "2001:db8::53"],
+        "has_ipv4": true,
+        "has_ipv6": true
+      },
+      "expected": {
+        "primary_interface": "en0",
+        "interface_index": 14,
+        "dns_servers": ["192.168.1.1", "2001:db8::53"],
+        "has_ipv4": true,
+        "has_ipv6": true
+      }
+    },
+    {
+      "op": "current_network_profile",
+      "request": { "op": "current_network_profile" },
+      "reply": {
+        "primary_interface": "",
+        "interface_index": 0,
+        "dns_servers": [],
+        "has_ipv4": false,
+        "has_ipv6": false
+      },
+      "expected": {
+        "primary_interface": null,
+        "interface_index": 0,
+        "dns_servers": [],
+        "has_ipv4": false,
+        "has_ipv6": false
+      }
+    }
+  ],
+  "darwin_notification_kinds": [
+    "proxy_enable",
+    "proxy_disable",
+    "bypass_enable",
+    "bypass_disable",
+    "captive_portal_detected",
+    "captive_portal_resolved",
+    "license_status_changed",
+    "update_available"
+  ]
+}

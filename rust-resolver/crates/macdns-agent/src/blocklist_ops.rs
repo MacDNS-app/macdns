@@ -63,25 +63,6 @@ impl BlocklistCategory {
             Self::Miscellaneous => "Miscellaneous",
         }
     }
-
-    /// Matches by prefix because legacy identifiers may carry a level suffix.
-    pub fn from_identifier(identifier: &str) -> Option<Self> {
-        if identifier.starts_with("ads_tracking") {
-            Some(Self::AdsTracking)
-        } else if identifier.starts_with("malware_security") {
-            Some(Self::MalwareSecurity)
-        } else if identifier.starts_with("adult") {
-            Some(Self::AdultContent)
-        } else if identifier.starts_with("gambling") {
-            Some(Self::Gambling)
-        } else if identifier.starts_with("social") {
-            Some(Self::SocialMedia)
-        } else if identifier.starts_with("misc") {
-            Some(Self::Miscellaneous)
-        } else {
-            None
-        }
-    }
 }
 
 /// Strength level for a [`BlocklistCategory`].
@@ -655,35 +636,15 @@ impl BlocklistOrchestrator {
     /// - On first enable or category changes while running, waits behind [`NetworkReadyGate`]
     ///   before invoking `force_blocklist_update`, rolling back if a selected list failed
     ///   to load (unless the session retired).
+    ///
+    /// Returns `true` only when the settings persisted and, when a download was
+    /// needed, every selected list loaded.
     pub async fn update_settings(
         &self,
         new_settings: BlocklistSettings,
         reload_after_update: bool,
     ) -> bool {
-        self.update_settings_for_session(new_settings, reload_after_update, None, true)
-            .await
-    }
-
-    /// Applies `new_settings` transactionally against the admitted resolver session,
-    /// optionally requiring the admitted session to equal `required_session`.
-    ///
-    /// When a caller chose an ungated stopped-resolver path (`required_session == Some(0)`),
-    /// a concurrent startup that moved the resolver to a serving session (`> 0`) is rejected
-    /// rather than admitted against the new session. When `allow_refresh` is `false`, any
-    /// mutation that would require a network download rolls back rather than bypassing the
-    /// network-ready gate.
-    pub async fn update_settings_for_session(
-        &self,
-        new_settings: BlocklistSettings,
-        reload_after_update: bool,
-        required_session: Option<u64>,
-        allow_refresh: bool,
-    ) -> bool {
-        match self.stage_settings_update(
-            new_settings.clone(),
-            reload_after_update,
-            required_session,
-        ) {
+        match self.stage_settings_update(new_settings.clone(), reload_after_update) {
             StagedBlocklistUpdate::Completed => true,
             StagedBlocklistUpdate::Rejected => false,
             StagedBlocklistUpdate::NeedsRefresh {
@@ -691,13 +652,6 @@ impl BlocklistOrchestrator {
                 session_generation,
                 is_first_enable,
             } => {
-                if !allow_refresh {
-                    log::info!(
-                        "Blocklist edit requires network refresh but caller disallowed refresh; rolling back"
-                    );
-                    self.rollback(&new_settings, &previous_settings, Some(session_generation));
-                    return false;
-                }
                 self.finish_staged_refresh(
                     new_settings,
                     previous_settings,
@@ -718,7 +672,6 @@ impl BlocklistOrchestrator {
         &self,
         new_settings: BlocklistSettings,
         reload_after_update: bool,
-        required_session: Option<u64>,
     ) -> StagedBlocklistUpdate {
         let Some(session_generation) = self.read_admitted_session() else {
             log::info!(
@@ -726,14 +679,6 @@ impl BlocklistOrchestrator {
             );
             return StagedBlocklistUpdate::Rejected;
         };
-        if let Some(required) = required_session {
-            if session_generation != required {
-                log::info!(
-                    "Blocklist settings update rejected: admitted session {session_generation} does not match required session {required}"
-                );
-                return StagedBlocklistUpdate::Rejected;
-            }
-        }
 
         let old_settings = match self.store.mutate(
             self.resolver.core_admission_session(session_generation),
@@ -1971,26 +1916,6 @@ mod tests {
         assert_eq!(res, BlocklistSettingsMutation::SessionRetired);
     }
 
-    #[tokio::test]
-    async fn update_settings_with_required_session_zero_rejects_serving_resolver_without_download()
-    {
-        let resolver = Arc::new(RunningResolver::new(SessionBlocklistUpdateResult::Changed));
-        let dir = TempDir::new().unwrap();
-        let blocklists_dir = dir.path().join("blocklists").to_string_lossy().into_owned();
-        let (_d, store, orch, dir_path) = make_stopped_env(
-            Arc::clone(&resolver) as Arc<dyn BlocklistResolverBackend>,
-            disabled_settings(&blocklists_dir),
-        );
-        let next = enabled_level(&dir_path, "multi");
-        assert!(
-            !orch
-                .update_settings_for_session(next, true, Some(0), false)
-                .await
-        );
-        assert_eq!(resolver.refreshes.load(Ordering::SeqCst), 0);
-        assert!(!store.settings().enabled);
-    }
-
     #[test]
     fn state_file_settings_read_waits_for_state_file_lock() {
         let dir = TempDir::new().unwrap();
@@ -2069,7 +1994,7 @@ mod tests {
         ));
 
         let enabled = enabled_level(&blocklists_dir, "multi");
-        let staged = orch.stage_settings_update(enabled.clone(), true, Some(1));
+        let staged = orch.stage_settings_update(enabled.clone(), true);
         let StagedBlocklistUpdate::NeedsRefresh {
             previous_settings,
             session_generation,
@@ -2097,7 +2022,7 @@ mod tests {
 
         // While Enable is parked on the closed gate, Disable arrives and commits immediately.
         assert_eq!(
-            orch.stage_settings_update(disabled.clone(), true, Some(1)),
+            orch.stage_settings_update(disabled.clone(), true),
             StagedBlocklistUpdate::Completed
         );
         assert!(!store.settings().enabled);
@@ -2376,7 +2301,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let orch_bg = Arc::clone(&orch);
         let handle = std::thread::spawn(move || {
-            let outcome = orch_bg.stage_settings_update(edited, true, None);
+            let outcome = orch_bg.stage_settings_update(edited, true);
             tx.send(outcome).unwrap();
         });
 
@@ -2475,7 +2400,7 @@ mod tests {
             let orch_bg = Arc::clone(&orch);
             let disabled_bg = disabled.clone();
             let handle =
-                std::thread::spawn(move || orch_bg.stage_settings_update(disabled_bg, true, None));
+                std::thread::spawn(move || orch_bg.stage_settings_update(disabled_bg, true));
 
             rx.recv_timeout(std::time::Duration::from_secs(5))
                 .expect("update must reach state-file transaction");

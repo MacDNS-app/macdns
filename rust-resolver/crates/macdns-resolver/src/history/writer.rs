@@ -19,13 +19,13 @@ const WRITE_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(60);
 const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const OPEN_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 static TEST_FLUSH_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 static TEST_FAILED_COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 pub(super) fn set_flush_delay_ms(ms: u64) {
     TEST_FLUSH_DELAY_MS.store(ms, Ordering::Release);
 }
@@ -284,7 +284,7 @@ impl Writer {
 
     /// Commits everything queued before the flush request was sent.
     fn flush(&mut self) -> bool {
-        #[cfg(any(test, feature = "test-hooks"))]
+        #[cfg(test)]
         {
             let delay_ms = TEST_FLUSH_DELAY_MS.load(Ordering::Acquire);
             if delay_ms > 0 {

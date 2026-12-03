@@ -5,12 +5,13 @@
 //! `macdns_agent::AgentEngine` over loopback UDP/TCP DNS, loopback TLS+HTTP/2
 //! DoH, loopback HTTP blocklist servers, LMDB, and SQLite lookup history.
 
-use crate::agent_ffi::{agent_runtime, ResolverBackendImpl};
+use crate::agent_ffi::{agent_runtime, InMemoryLicenseAdmission, ResolverBackendImpl};
 use crate::blocklist::{self, BlockedSampledCallback};
 use crate::blocklist_scheduler;
 use crate::captive_ffi;
 use crate::forward;
 use crate::history;
+use crate::http_transport_ffi::FfiUpdateHttpTransport;
 use crate::providers;
 use crate::stats;
 use crate::zones;
@@ -28,7 +29,7 @@ use macdns_agent::traits::{
     ProxyControlStateReport, ResolverLifecycleState, ResolverOptions, SessionBlocklistApplyResult,
     SessionBlocklistUpdateResult, SystemAgentClock,
 };
-use macdns_config::abi::{self as config_abi, AbiPart};
+use macdns_config::abi::{self as config_abi};
 use macdns_config::normalization;
 use macdns_config::policy_semantic::{OverrideInput, RuntimeSnapshot, ZoneInput};
 use macdns_config::policy_structural;
@@ -785,8 +786,7 @@ extendedKeyUsage=serverAuth
     /// Controllable in-process `AgentPlatformHost` for real `AgentEngine` E2E tests.
     pub(crate) struct TestPlatformHost {
         pub(crate) is_connected: AtomicBool,
-        pub(crate) license_allowed: AtomicBool,
-        pub(crate) license_services_running: AtomicBool,
+        pub(crate) license: Arc<InMemoryLicenseAdmission>,
         pub(crate) network_identity: Mutex<Option<String>>,
         pub(crate) dhcp_servers: Mutex<Vec<String>>,
         pub(crate) dhcp_dns_servers_calls: AtomicUsize,
@@ -795,21 +795,18 @@ extendedKeyUsage=serverAuth
         pub(crate) network_start_count: AtomicUsize,
         pub(crate) network_stop_count: AtomicUsize,
         pub(crate) profile_calls: AtomicUsize,
-        pub(crate) on_network_ready_count: AtomicUsize,
-        pub(crate) handle_network_ready_in_host: AtomicBool,
         pub(crate) last_lifecycle_generation: AtomicU64,
         pub(crate) darwin_notifications: Mutex<Vec<DarwinNotificationKind>>,
         pub(crate) on_stop_network_monitor: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-        pub(crate) first_config_core_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-        pub(crate) first_config_core_hook_fired: AtomicBool,
+        pub(crate) proxy_disconnect_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        pub(crate) proxy_disconnect_hook_fired: AtomicBool,
     }
 
     impl TestPlatformHost {
         pub(crate) fn new() -> Self {
             Self {
                 is_connected: AtomicBool::new(true),
-                license_allowed: AtomicBool::new(true),
-                license_services_running: AtomicBool::new(false),
+                license: Arc::new(InMemoryLicenseAdmission::new(true)),
                 network_identity: Mutex::new(Some("wifi-test".into())),
                 dhcp_servers: Mutex::new(vec!["127.0.0.1".into()]),
                 dhcp_dns_servers_calls: AtomicUsize::new(0),
@@ -818,34 +815,21 @@ extendedKeyUsage=serverAuth
                 network_start_count: AtomicUsize::new(0),
                 network_stop_count: AtomicUsize::new(0),
                 profile_calls: AtomicUsize::new(0),
-                on_network_ready_count: AtomicUsize::new(0),
-                handle_network_ready_in_host: AtomicBool::new(false),
                 last_lifecycle_generation: AtomicU64::new(0),
                 darwin_notifications: Mutex::new(Vec::new()),
                 on_stop_network_monitor: Mutex::new(None),
-                first_config_core_hook: Mutex::new(None),
-                first_config_core_hook_fired: AtomicBool::new(false),
+                proxy_disconnect_hook: Mutex::new(None),
+                proxy_disconnect_hook_fired: AtomicBool::new(false),
             }
         }
 
-        pub(crate) fn arm_first_config_core_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        /// Runs `hook` once, inside the next stop, right before the resolver
+        /// is torn down.
+        pub(crate) fn arm_proxy_disconnect_hook(&self, hook: impl FnOnce() + Send + 'static) {
             *self
-                .first_config_core_hook
+                .proxy_disconnect_hook
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hook));
-        }
-
-        fn fire_config_core_hook_if_armed(&self) {
-            let pending = self
-                .first_config_core_hook
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take();
-            if let Some(action) = pending {
-                self.first_config_core_hook_fired
-                    .store(true, Ordering::SeqCst);
-                action();
-            }
         }
     }
 
@@ -888,6 +872,16 @@ extendedKeyUsage=serverAuth
 
         fn proxy_control_disconnect(&self) {
             self.proxy_disconnect_count.fetch_add(1, Ordering::SeqCst);
+            let pending = self
+                .proxy_disconnect_hook
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(hook) = pending {
+                self.proxy_disconnect_hook_fired
+                    .store(true, Ordering::SeqCst);
+                hook();
+            }
         }
 
         fn proxy_control_state_report(&self, _timeout_ms: u64) -> ProxyControlStateReport {
@@ -904,15 +898,6 @@ extendedKeyUsage=serverAuth
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .push(kind);
-        }
-
-        fn license_cached_service_allowed(&self) -> bool {
-            self.license_allowed.load(Ordering::Acquire)
-        }
-
-        fn license_set_services_running(&self, running: bool) {
-            self.license_services_running
-                .store(running, Ordering::SeqCst);
         }
 
         fn current_network_profile(&self) -> NetworkProfileSnapshot {
@@ -933,65 +918,6 @@ extendedKeyUsage=serverAuth
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone()
-        }
-
-        fn on_network_ready(
-            &self,
-            _reason: &str,
-            _stop_generation: u64,
-            _captive_outcome_generation: u64,
-            _network_ready_generation: u64,
-        ) -> bool {
-            self.on_network_ready_count.fetch_add(1, Ordering::SeqCst);
-            self.handle_network_ready_in_host.load(Ordering::Acquire)
-        }
-
-        fn config_validate_override(
-            &self,
-            meta: &[u8],
-            doc1: Option<&[u8]>,
-            doc2: Option<&[u8]>,
-        ) -> Option<Result<String, String>> {
-            if self
-                .first_config_core_hook
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_none()
-            {
-                return None;
-            }
-            self.fire_config_core_hook_if_armed();
-            let raw = config_abi::validate_json(
-                AbiPart::Bytes(meta),
-                doc1.map_or(AbiPart::Absent, AbiPart::Bytes),
-                doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
-            )
-            .map_err(|e| e.to_string());
-            Some(raw)
-        }
-
-        fn config_store_override(
-            &self,
-            meta: &[u8],
-            doc1: Option<&[u8]>,
-            doc2: Option<&[u8]>,
-        ) -> Option<Result<String, String>> {
-            if self
-                .first_config_core_hook
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_none()
-            {
-                return None;
-            }
-            self.fire_config_core_hook_if_armed();
-            let raw = config_abi::store_json(
-                AbiPart::Bytes(meta),
-                doc1.map_or(AbiPart::Absent, AbiPart::Bytes),
-                doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
-            )
-            .map_err(|e| e.to_string());
-            Some(raw)
         }
     }
 
@@ -1074,6 +1000,7 @@ extendedKeyUsage=serverAuth
             host: Arc<TestPlatformHost>,
             detector: Option<Arc<dyn CaptiveDetectorBackend>>,
         ) -> (Arc<AgentEngine>, Arc<ResolverBackendImpl>) {
+            let license = Arc::clone(&host.license);
             let resolver = Arc::new(ResolverBackendImpl::new(
                 self.state_file.to_string_lossy().into_owned(),
                 self.blocklists_dir.to_string_lossy().into_owned(),
@@ -1090,7 +1017,6 @@ extendedKeyUsage=serverAuth
             cfg.maintenance_enabled = false;
             cfg.update_checker_enabled = false;
             cfg.arm_network_ready_timeout_fallback = false;
-            cfg.use_host_license_admission = true;
 
             let engine = Arc::new(AgentEngine::new(
                 cfg,
@@ -1098,9 +1024,10 @@ extendedKeyUsage=serverAuth
                 host as Arc<dyn AgentPlatformHost>,
                 Arc::new(SystemAgentClock),
                 NetworkReadyGate::new(),
-                None,
+                Arc::new(FfiUpdateHttpTransport::new(|| None)),
                 Some(agent_runtime().handle().clone()),
             ));
+            engine.set_license_admission(license);
             engine.start_captive_worker();
             if let Some(det) = detector {
                 engine.set_captive_detector(det);
@@ -1359,10 +1286,10 @@ fn hermetic_enable_stop_zero_host_leak_and_private_suffix_reaches_controlled_doh
         engine.start_services(false, None, None, false),
         "hermetic Enable must succeed"
     );
-    assert_eq!(crate::dns_bound_port(), port);
+    assert_eq!(crate::bound_port_in_process(), port);
     assert_eq!(resolver.lifecycle_state(), ResolverLifecycleState::Serving);
     assert_eq!(host.proxy_ensure_session_count.load(Ordering::SeqCst), 1);
-    assert!(host.license_services_running.load(Ordering::SeqCst));
+    assert!(host.license.services_running());
     assert!(
         !host
             .darwin_notifications
@@ -1455,8 +1382,8 @@ fn hermetic_enable_stop_zero_host_leak_and_private_suffix_reaches_controlled_doh
         "hermetic Stop must confirm Stopped"
     );
     assert!(resolver.is_stopped());
-    assert_eq!(crate::dns_bound_port(), 0);
-    assert!(!host.license_services_running.load(Ordering::SeqCst));
+    assert_eq!(crate::bound_port_in_process(), 0);
+    assert!(!host.license.services_running());
     assert_eq!(host.proxy_disconnect_count.load(Ordering::SeqCst), 1);
 
     // Zero writes outside temp dir and no legacy projection file.
@@ -1714,7 +1641,7 @@ fn dnssec_bounce_restarts_and_serves_new_config() {
         resolver.current_session_generation() > session,
         "DNSSEC toggle must bounce to G+1"
     );
-    assert_eq!(crate::dns_bound_port(), port);
+    assert_eq!(crate::bound_port_in_process(), port);
     assert_host_answers(port, "10.9.1.2", "after bounce");
     assert!(
         send_udp_a_query("s10.blocked-test.example", port)
@@ -1769,12 +1696,12 @@ fn bounce_while_forced_refresh_in_flight_finishes_within_budget() {
         "forced refresh must be downloading before save_full_config begins"
     );
 
-    // Runs inside save_full_config while state.json.lock is held, releasing the
-    // held HTTP download so the refresh worker contends with state.json.lock
-    // during the bounce.
+    // Runs inside the save's bounce while state.json.lock is held, before the
+    // resolver stops, releasing the held HTTP download so the refresh worker
+    // contends with state.json.lock during the bounce.
     let srv_for_hook = Arc::clone(&blocklist_srv);
     let done_for_hook = Arc::clone(&refresh_done);
-    host.arm_first_config_core_hook(move || {
+    host.arm_proxy_disconnect_hook(move || {
         srv_for_hook.release();
         let (lock, cv) = &*done_for_hook;
         let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
@@ -1792,7 +1719,7 @@ fn bounce_while_forced_refresh_in_flight_finishes_within_budget() {
     );
 
     assert!(
-        host.first_config_core_hook_fired.load(Ordering::SeqCst),
+        host.proxy_disconnect_hook_fired.load(Ordering::SeqCst),
         "hook must run inside save_full_config under state.json.lock"
     );
     assert_eq!(resp.status, FullConfigSaveStatus::Committed, "{resp:?}");
@@ -1810,6 +1737,108 @@ fn bounce_while_forced_refresh_in_flight_finishes_within_budget() {
             .unwrap_or(false),
         "next session must serve blocklist after bounce"
     );
+    assert!(engine.stop_all_services(false, false, None, false));
+}
+
+#[test]
+fn first_blocklist_enable_waits_behind_the_closed_gate_and_rolls_back_when_the_download_fails() {
+    let _guard = ResolverE2eGuard::acquire();
+    let doh = LoopbackDohServer::start();
+    let failing_srv = LoopbackHttpServer::start(Arc::new(|_path| HttpReply {
+        status: 500,
+        headers: vec![("Content-Type".into(), "text/plain".into())],
+        body: b"boom".to_vec(),
+    }));
+    providers::set_local_doh_upstream(doh.url(), doh.ca_pem()).unwrap();
+    blocklist_scheduler::sources::set_validated_base_url_override(&failing_srv.base_url()).unwrap();
+
+    let paths = IsolatedPaths::new();
+    let port = allocate_free_loopback_port();
+    write_initial_state(
+        &paths.state_file,
+        json!({ "blocklist": { "enabled": false, "categories": [] } }),
+    );
+    let host = Arc::new(TestPlatformHost::new());
+    let (engine, _resolver) = paths.build_engine(port, Arc::clone(&host), None);
+    assert!(engine.start_services(false, None, None, false));
+    assert!(!engine.network_ready_gate().is_ready());
+
+    let mut enabled = ads_tracking_blocklist_fragment();
+    enabled["db_base_path"] = json!(paths.blocklists_dir.to_string_lossy());
+    let enabled: BlocklistSettings = serde_json::from_value(enabled).unwrap();
+    let engine_save = Arc::clone(&engine);
+    let save = std::thread::spawn(move || {
+        agent_runtime().block_on(engine_save.blocklist().update_settings(enabled, true))
+    });
+
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !save.is_finished(),
+        "first enable must wait behind the closed network-ready gate"
+    );
+    assert!(
+        failing_srv.recorded_paths().is_empty(),
+        "no download may start while the gate is closed"
+    );
+    assert_eq!(
+        read_state_json(&paths.state_file)["blocklist"]["enabled"],
+        json!(true),
+        "the enable persists before it waits on the gate"
+    );
+
+    assert!(engine.network_ready_gate().mark_ready("test-open", None));
+    assert!(
+        !save.join().unwrap(),
+        "a failed first-enable download must answer false"
+    );
+    assert!(!failing_srv.recorded_paths().is_empty());
+    assert_eq!(
+        read_state_json(&paths.state_file)["blocklist"]["enabled"],
+        json!(false),
+        "a failed first enable rolls blocklist.enabled back on disk"
+    );
+    assert!(engine.stop_all_services(false, false, None, false));
+}
+
+#[test]
+fn forced_blocklist_update_waits_behind_the_closed_gate_before_downloading() {
+    let _guard = ResolverE2eGuard::acquire();
+    let doh = LoopbackDohServer::start();
+    let blocklist_srv = HoldableBlocklistServer::start();
+    providers::set_local_doh_upstream(doh.url(), doh.ca_pem()).unwrap();
+    blocklist_scheduler::sources::set_validated_base_url_override(&blocklist_srv.base_url())
+        .unwrap();
+
+    let paths = IsolatedPaths::new();
+    let port = allocate_free_loopback_port();
+    write_initial_state(
+        &paths.state_file,
+        json!({ "blocklist": ads_tracking_blocklist_fragment() }),
+    );
+    let host = Arc::new(TestPlatformHost::new());
+    let (engine, _resolver) = paths.build_engine(port, Arc::clone(&host), None);
+    assert!(engine.start_services(false, None, None, false));
+
+    let engine_refresh = Arc::clone(&engine);
+    let refresh = std::thread::spawn(move || {
+        agent_runtime().block_on(engine_refresh.blocklist().force_update())
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !refresh.is_finished(),
+        "Update Now must park behind the closed network-ready gate"
+    );
+    assert!(
+        blocklist_srv.recorded_paths().is_empty(),
+        "Update Now must not download before the gate opens"
+    );
+
+    assert!(engine.network_ready_gate().mark_ready("test-open", None));
+    assert!(
+        refresh.join().unwrap(),
+        "Update Now must succeed once the gate opens"
+    );
+    assert!(!blocklist_srv.recorded_paths().is_empty());
     assert!(engine.stop_all_services(false, false, None, false));
 }
 
@@ -2718,11 +2747,6 @@ fn production_live_captive_detector_probes_fresh_dhcp_enables_scoped_forwarding_
         "live resolver must install scoped forwarding with the fresh DHCP server"
     );
 
-    assert_eq!(
-        host.on_network_ready_count.load(Ordering::SeqCst),
-        0,
-        "CompatibilityRequired must not invoke host on_network_ready"
-    );
     assert!(
         !engine.network_ready_gate().is_ready(),
         "network_ready gate must remain closed on CompatibilityRequired"

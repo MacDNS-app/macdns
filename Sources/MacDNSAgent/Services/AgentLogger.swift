@@ -89,27 +89,19 @@ class AgentLogger {
     }
 }
 
-/// The two calls a sampled BLOCKED line makes, so a test can read back each
-/// line with the level it was written at.
-protocol BlockedLineLogging {
-    func info(_ message: String)
-    func dnsBlocked(domain: String, rule: String, category: String)
-}
-
-extension AgentLogger: BlockedLineLogging {}
-
-protocol ResolverLogLineLogging {
+/// Where the resolver's C callbacks write (`ResolverModule`). `AgentLogger` in
+/// production. A test installs its own to read back each line with the level
+/// and fields it was written with.
+protocol ResolverCallbackSink {
     func error(_ message: String)
     func warning(_ message: String)
     func notice(_ message: String)
     func info(_ message: String)
     func debug(_ message: String)
+    func dnsQuery(domain: String, qtype: String)
+    func dnsReply(domain: String, qtype: String, rcode: String, answers: UInt32, provider: String, data: String)
+    func dnsServfail(domain: String, qtype: String, reason: String)
+    func dnsBlocked(domain: String, rule: String, category: String)
 }
 
-extension ResolverLogLineLogging {
-    func notice(_ message: String) {
-        info(message)
-    }
-}
-
-extension AgentLogger: ResolverLogLineLogging {}
+extension AgentLogger: ResolverCallbackSink {}

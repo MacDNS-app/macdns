@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Darwin
 import Foundation
 import XCTest
 
@@ -8,9 +9,9 @@ import XCTest
 @testable import Shared
 
 /// Thin Swift↔core boundary test proving that `RevisionAwareConfigFileStore.save`
-/// in a second process serializes behind `ConfigBindings.withStateFileLock` on
-/// `state.json.lock`. Agent bounce cross-process CAS scenarios live in
-/// `macdns-agent/tests/cross_process_cas.rs`.
+/// in a second process serializes behind another process's `flock` on
+/// `state.json.lock`, the lock `macdns_config::file_lock` takes. Agent bounce
+/// cross-process CAS scenarios live in `macdns-agent/tests/cross_process_cas.rs`.
 final class StateFileCrossProcessCASTests: XCTestCase {
     private static let driverStateFileKey = "MACDNS_CROSS_PROCESS_CAS_STATE_FILE"
     private static let driverExpectedRevisionKey = "MACDNS_CROSS_PROCESS_CAS_EXPECTED_REVISION"
@@ -89,7 +90,7 @@ final class StateFileCrossProcessCASTests: XCTestCase {
 
         var readyWhileHeld = false
         var finishedWhileHeld = false
-        try ConfigBindings.withStateFileLock(stateFile: stateFile) {
+        try withStateLockHeld(stateFile: stateFile) {
             try child.run()
             let readyDeadline = Date().addingTimeInterval(15)
             while !FileManager.default.fileExists(atPath: readyFile.path),
@@ -131,6 +132,23 @@ final class StateFileCrossProcessCASTests: XCTestCase {
         XCTAssertEqual(after["configRevision"] as? Int, 3)
         XCTAssertEqual(after["dnssecEnabled"] as? Bool, true)
         XCTAssertEqual(after["logRepliesEnabled"] as? Bool, true)
+    }
+
+    /// Runs `body` while this process holds `flock(LOCK_EX)` on
+    /// `<stateFile>.lock`, as `macdns_config::file_lock` takes it. The
+    /// descriptor is close-on-exec, so the child never inherits the lock.
+    private func withStateLockHeld(stateFile: URL, _ body: () throws -> Void) throws {
+        let lockPath = stateFile.path + ".lock"
+        let descriptor = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        try body()
     }
 
     private func makeTemporaryDirectory() throws -> URL {

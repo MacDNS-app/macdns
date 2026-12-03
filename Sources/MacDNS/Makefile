@@ -36,14 +36,10 @@ build_resolver:
 		../../$(RUST_RESOLVER_DIR)/target/aarch64-apple-darwin/release/$(RUST_RESOLVER_DYLIB).dSYM/Contents/Resources/DWARF/$(RUST_RESOLVER_DYLIB) \
 		-output ../../$(RUST_RESOLVER_UNIVERSAL_DIR)/$(RUST_RESOLVER_DYLIB).dSYM/Contents/Resources/DWARF/$(RUST_RESOLVER_DYLIB)
 
-# Symbols kept in the Release dylib ABI even when no Swift source currently
-# binds them via sym("...").
-RETAINED_ABI_EXPORTS = dns_snapshot_cache
-
 # Dylib sanity check: catches stale / half-universal builds, missing ABI
-# symbols referenced by Swift via sym("dns_...") (plus RETAINED_ABI_EXPORTS),
-# and accidental test-hook exports in Release slices across both arm64 and
-# x86_64.
+# symbols referenced by Swift via sym("dns_..."), dns_* exports no Swift source
+# binds, and accidental test-hook exports in Release slices across both arm64
+# and x86_64.
 verify_build:
 	@echo "=== Verifying rust-resolver dylib ==="
 	@DYLIB=../../$(RUST_RESOLVER_UNIVERSAL_DIR)/$(RUST_RESOLVER_DYLIB); \
@@ -161,7 +157,7 @@ verify_build:
 		echo "FAIL: extracted zero sym(\"dns_...\") symbols from ../../Sources"; \
 		exit 1; \
 	fi; \
-	REQUIRED_SYMS=$$(printf '%s\n' "$$SWIFT_SYMS" $(RETAINED_ABI_EXPORTS) | awk 'NF' | sort -u); \
+	REQUIRED_SYMS=$$(printf '%s\n' "$$SWIFT_SYMS" | awk 'NF' | sort -u); \
 	SYM_COUNT=$$(printf '%s\n' "$$REQUIRED_SYMS" | wc -l | tr -d ' '); \
 	for arch in arm64 x86_64; do \
 		EXPORTS=$$(nm -arch "$$arch" -gU "$$DYLIB" 2>/dev/null) || { \
@@ -189,7 +185,7 @@ verify_build:
 			exit 1; \
 		}; \
 		if [ -n "$$DEAD_SYMS" ]; then \
-			echo "FAIL: Release dylib ($$arch) exports unreferenced dns_* symbol(s) not bound by Swift or RETAINED_ABI_EXPORTS:"; \
+			echo "FAIL: Release dylib ($$arch) exports unreferenced dns_* symbol(s) not bound by Swift:"; \
 			printf '%s\n' "$$DEAD_SYMS"; \
 			exit 1; \
 		fi; \

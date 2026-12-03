@@ -33,18 +33,15 @@ rule_begin "J17 lifecycle flag defer" "defer { flag = false }"
 
 AGENT_DIR="$REPO_ROOT/Sources/MacDNSAgent"
 LIFECYCLE="$REPO_ROOT/rust-resolver/crates/macdns-agent/src/lifecycle.rs"
-AGENT_FFI="$REPO_ROOT/rust-resolver/crates/macdns-resolver/src/agent_ffi.rs"
 if [ ! -d "$AGENT_DIR" ]; then
     report "$AGENT_DIR" 0 "the agent target is missing; the lifecycle flags moved"
     rule_end
 fi
 require_file "$LIFECYCLE" || rule_end
-require_file "$AGENT_FFI" || rule_end
 
 STATS="$LINT_TMP.stats"
 RUST_STATS="$LINT_TMP.rust.stats"
-FFI_REGION="$LINT_TMP.ffi.region"
-trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$STATS" "$RUST_STATS" "$FFI_REGION"' EXIT HUP INT TERM
+trap 'rm -f "$LINT_TMP" "$LINT_ERR" "$STATS" "$RUST_STATS"' EXIT HUP INT TERM
 
 SWIFT=$(swift_files "$AGENT_DIR")
 assert_plain_paths "$SWIFT"
@@ -98,18 +95,6 @@ fi
 if [ "$RUST_PAIRS" -eq 0 ] && [ "$VIOLATIONS" -eq 0 ]; then
     report "$LIFECYCLE" 0 \
         "no Rust flag/LifecycleTransitionGuard pairing was verified; the rule would have passed vacuously"
-fi
-
-# 3. Rust FFI bridge (`agent_ffi.rs`): `"engine_abort_restore"` must delegate
-#    to `.abort_restore(` rather than dropping the abort or mutating
-#    `is_restoring_services` inline.
-if ! region "$AGENT_FFI" '"engine_abort_restore"[ ]*=>' >"$FFI_REGION"; then
-    report "$AGENT_FFI" 0 \
-        'region /"engine_abort_restore"[ ]*=>/ not found; the FFI abort_restore bridge moved'
-else
-    lint_awk -v subject="$AGENT_FFI" \
-        -f "$AWKLIB" -f "$LINT_DIR/lib/J17-agent-ffi.awk" "$FFI_REGION"
-    report_stream "Rust FFI abort_restore bridge"
 fi
 
 rule_end

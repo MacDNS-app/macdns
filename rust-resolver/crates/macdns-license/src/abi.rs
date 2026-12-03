@@ -23,7 +23,6 @@ use crate::store::{
     self, LicenseStateFileStore, LicenseStateLoadResult, SidecarLoadResult,
     TrustedTimeMarkLoadResult,
 };
-use crate::verdict::{self, KeyValidationVerdict, TrialLookupVerdict};
 use crate::verifier::{LicenseResponseVerifier, ResponseVerificationInput};
 use macdns_config::base64;
 use macdns_config::json_codec::{self, ParseError};
@@ -143,21 +142,10 @@ fn eval_inner(meta: Option<&[u8]>) -> Result<Value, ProtocolErr> {
         "store_json_roundtrip" => op_store_json_roundtrip(obj),
         "info_file_fallback" => op_info_file_fallback(obj),
         "store_load_license" => op_store_load_license(obj),
-        "store_save_license" => op_store_save_license(obj),
-        "store_load_fail_closed" => op_store_load_fail_closed(obj),
-        "store_save_fail_closed" => op_store_save_fail_closed(obj),
-        "store_clear_fail_closed" => op_store_clear_fail_closed(obj),
-        "store_load_admission_journal" => op_store_load_admission_journal(obj),
-        "store_save_admission_journal" => op_store_save_admission_journal(obj),
-        "store_clear_admission_journal" => op_store_clear_admission_journal(obj),
         "store_load_trusted_time_mark" => op_store_load_trusted_time_mark(obj),
         "store_save_trusted_time_mark" => op_store_save_trusted_time_mark(obj),
         "app_fallback_load_path" => op_app_fallback_load_path(obj),
         "trusted_clock_evaluate" => op_trusted_clock_evaluate(obj),
-        "parse_key_validation_verdict" => op_parse_key_validation_verdict(obj),
-        "parse_trial_lookup_verdict" => op_parse_trial_lookup_verdict(obj),
-        "offline_proof" => op_offline_proof(obj),
-        "offline_proof_from_body" => op_offline_proof_from_body(obj),
         _ => Err(ProtocolErr::new("unknown_op", "meta.op names no operation")),
     }
 }
@@ -624,66 +612,6 @@ fn op_store_load_license(meta: &Map<String, Value>) -> Result<Value, ProtocolErr
     ))
 }
 
-fn op_store_save_license(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    let bytes = req_b64(meta, "json_b64")?;
-    let saved = store.save_validated_bytes::<LicenseState>(store.path(), &bytes, "license state");
-    Ok(json!({ "saved": saved }))
-}
-
-fn op_store_load_fail_closed(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    let target = store.fail_closed_path();
-    Ok(format_raw_load_result(
-        store.load_validated_bytes::<LicenseFailClosedState>(&target, "License fail-closed path"),
-    ))
-}
-
-fn op_store_save_fail_closed(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    let bytes = req_b64(meta, "json_b64")?;
-    let target = store.fail_closed_path();
-    let saved = store.save_validated_bytes::<LicenseFailClosedState>(
-        &target,
-        &bytes,
-        "license fail-closed state",
-    );
-    Ok(json!({ "saved": saved }))
-}
-
-fn op_store_clear_fail_closed(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    Ok(json!({ "cleared": store.clear_fail_closed_state() }))
-}
-
-fn op_store_load_admission_journal(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    let target = store.admission_journal_path();
-    Ok(format_raw_load_result(
-        store.load_validated_bytes::<LicenseAdmissionJournalEntry>(
-            &target,
-            "License admission journal path",
-        ),
-    ))
-}
-
-fn op_store_save_admission_journal(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    let bytes = req_b64(meta, "json_b64")?;
-    let target = store.admission_journal_path();
-    let saved = store.save_validated_bytes::<LicenseAdmissionJournalEntry>(
-        &target,
-        &bytes,
-        "license admission journal",
-    );
-    Ok(json!({ "saved": saved }))
-}
-
-fn op_store_clear_admission_journal(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let store = LicenseStateFileStore::new(req_str(meta, "path")?);
-    Ok(json!({ "cleared": store.clear_admission_journal() }))
-}
-
 fn op_store_load_trusted_time_mark(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
     let store = LicenseStateFileStore::new(req_str(meta, "path")?);
     let data = match store.load_trusted_time_mark() {
@@ -792,205 +720,6 @@ fn op_trusted_clock_evaluate(meta: &Map<String, Value>) -> Result<Value, Protoco
     }
 }
 
-fn op_parse_key_validation_verdict(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let status_code = req_i64(meta, "status_code")?;
-    let body = req_b64(meta, "body_b64")?;
-    let is_trial = req_bool(meta, "is_trial")?;
-    let expected_key = opt_str(meta, "expected_key")?;
-    let trial_policy_id = req_str(meta, "trial_policy_id")?;
-    let now_unix = opt_f64(meta, "now_epoch_secs")?.unwrap_or_else(current_unix_secs);
-
-    let verdict = verdict::parse_key_validation_verdict_with_policy(
-        &body,
-        status_code,
-        now_unix,
-        is_trial,
-        expected_key,
-        trial_policy_id,
-    );
-    Ok(match verdict {
-        KeyValidationVerdict::Valid {
-            license_id,
-            expires_at,
-        } => json!({
-            "kind": "valid",
-            "license_id": license_id,
-            "expires_at_epoch_secs": expires_at,
-            "reason": Value::Null,
-        }),
-        KeyValidationVerdict::MachineActivationRequired {
-            license_id,
-            expires_at,
-        } => json!({
-            "kind": "needs_machine_activation",
-            "license_id": license_id,
-            "expires_at_epoch_secs": expires_at,
-            "reason": Value::Null,
-        }),
-        KeyValidationVerdict::Expired => json!({
-            "kind": "expired",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        KeyValidationVerdict::Suspended => json!({
-            "kind": "suspended",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        KeyValidationVerdict::Invalid => json!({
-            "kind": "invalid",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        KeyValidationVerdict::ProtocolFailure(reason) => json!({
-            "kind": "unusable",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": reason,
-        }),
-    })
-}
-
-fn op_parse_trial_lookup_verdict(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let status_code = req_i64(meta, "status_code")?;
-    let body = req_b64(meta, "body_b64")?;
-    let expected_key = req_str(meta, "expected_key")?;
-    let trial_policy_id = req_str(meta, "trial_policy_id")?;
-    let now_unix = opt_f64(meta, "now_epoch_secs")?.unwrap_or_else(current_unix_secs);
-
-    let verdict = verdict::parse_trial_lookup_verdict(
-        &body,
-        status_code,
-        now_unix,
-        expected_key,
-        trial_policy_id,
-    );
-    Ok(match verdict {
-        TrialLookupVerdict::Active {
-            license_id,
-            expires_at,
-        } => json!({
-            "kind": "active",
-            "license_id": license_id,
-            "expires_at_epoch_secs": expires_at,
-            "reason": Value::Null,
-        }),
-        TrialLookupVerdict::Expired { license_id } => json!({
-            "kind": "expired",
-            "license_id": license_id,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        TrialLookupVerdict::Revoked { license_id } => json!({
-            "kind": "revoked",
-            "license_id": license_id,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        TrialLookupVerdict::NotFound => json!({
-            "kind": "not_found",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": Value::Null,
-        }),
-        TrialLookupVerdict::ProtocolFailure(reason) => json!({
-            "kind": "unusable",
-            "license_id": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-            "reason": reason,
-        }),
-    })
-}
-
-fn op_offline_proof(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let receipt_body = req_b64(meta, "receipt_body_b64")?;
-    let receipt_date = req_str(meta, "receipt_date")?;
-    let receipt_signature = req_str(meta, "receipt_signature")?;
-    let account_id = req_str(meta, "account_id")?;
-    let public_key_hex = req_str(meta, "public_key_hex")?;
-    let expected_host = req_str(meta, "expected_host")?;
-    let expected_fingerprint = req_str(meta, "expected_fingerprint")?;
-    let is_trial = req_bool(meta, "is_trial")?;
-    let expected_key = opt_str(meta, "expected_key")?;
-    let trial_policy_id = req_str(meta, "trial_policy_id")?;
-    let product_id = req_str(meta, "product_id")?;
-    let validate_key_url = req_str(meta, "validate_key_url")?;
-
-    if !is_trial && expected_key.is_none() {
-        return Ok(json!({
-            "valid": false,
-            "validated_at_epoch_secs": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-        }));
-    }
-
-    let verifier = LicenseResponseVerifier::new(
-        account_id,
-        public_key_hex,
-        expected_host,
-        crate::verifier::DEFAULT_FRESHNESS_TOLERANCE_SECS,
-    );
-    let receipt = LicenseValidationReceipt {
-        body: receipt_body,
-        date: receipt_date.to_string(),
-        signature: receipt_signature.to_string(),
-    };
-    let license_key = if is_trial { None } else { expected_key };
-
-    match verdict::verify_and_extract_offline_proof(
-        &verifier,
-        &receipt,
-        validate_key_url,
-        license_key,
-        expected_fingerprint,
-        trial_policy_id,
-        product_id,
-    ) {
-        Ok((_, Some(proof))) => Ok(json!({
-            "valid": true,
-            "validated_at_epoch_secs": proof.validated_at,
-            "expires_at_epoch_secs": proof.expires_at,
-        })),
-        _ => Ok(json!({
-            "valid": false,
-            "validated_at_epoch_secs": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-        })),
-    }
-}
-
-fn op_offline_proof_from_body(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
-    let body = req_b64(meta, "body_b64")?;
-    let validated_at = req_f64(meta, "validated_at_epoch_secs")?;
-    let license_key = opt_str(meta, "license_key")?;
-    let fingerprint = req_str(meta, "fingerprint")?;
-    let trial_policy_id = req_str(meta, "trial_policy_id")?;
-    let product_id = req_str(meta, "product_id")?;
-
-    match verdict::offline_proof_from_body(
-        &body,
-        validated_at,
-        license_key,
-        fingerprint,
-        trial_policy_id,
-        product_id,
-    ) {
-        Some(proof) => Ok(json!({
-            "valid": true,
-            "validated_at_epoch_secs": proof.validated_at,
-            "expires_at_epoch_secs": proof.expires_at,
-        })),
-        None => Ok(json!({
-            "valid": false,
-            "validated_at_epoch_secs": Value::Null,
-            "expires_at_epoch_secs": Value::Null,
-        })),
-    }
-}
-
 // MARK: - Argument helpers
 
 fn req_str<'a>(meta: &'a Map<String, Value>, key: &str) -> Result<&'a str, ProtocolErr> {
@@ -1074,12 +803,6 @@ fn req_status(meta: &Map<String, Value>, key: &str) -> Result<LicenseStatus, Pro
     let raw = req_str(meta, key)?;
     LicenseStatus::parse(raw)
         .ok_or_else(|| ProtocolErr::invalid_arg(format!("unknown license status: {raw}")))
-}
-
-fn req_b64(meta: &Map<String, Value>, key: &str) -> Result<Vec<u8>, ProtocolErr> {
-    let encoded = req_str(meta, key)?;
-    base64::decode(encoded)
-        .ok_or_else(|| ProtocolErr::invalid_arg(format!("meta.{key} is not valid base64")))
 }
 
 fn req_bytes_or_b64(

@@ -10,7 +10,6 @@
 use crate::budget;
 use crate::client::{
     make_nonce, KeygenClientConfig, KeygenHttpRequest, KeygenHttpTransport, MachineHostMetadata,
-    ReqwestKeygenTransport,
 };
 use crate::clock::{self, LicenseTrustedClock};
 use crate::fail_closed::{self, LicenseFailClosedLatch, LicenseOfflineProof};
@@ -31,9 +30,8 @@ use crate::verifier::{
     self, parse_iso8601_date, AuthoritativeEvidence, LicenseResponseVerifier,
     ResponseVerificationInput,
 };
-use macdns_config::base64;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -334,9 +332,11 @@ pub struct LicenseManager {
 }
 
 impl LicenseManager {
-    /// Constructs a [`LicenseManager`] wired with an optional platform HTTP
-    /// transport (falling back to [`ReqwestKeygenTransport`]) and lazy host
-    /// metadata hook.
+    /// Constructs a [`LicenseManager`] wired with the platform HTTP transport
+    /// and lazy host metadata hook.
+    ///
+    /// The transport is required: production passes the macOS `URLSession`
+    /// bridge, so no Keygen request can bypass the system proxy or PAC.
     #[allow(clippy::too_many_arguments)]
     pub fn from_config_with_platform_hooks(
         config: LicenseEngineConfig,
@@ -345,26 +345,10 @@ impl LicenseManager {
         fingerprint_provider: Arc<dyn Fn() -> Option<String> + Send + Sync>,
         on_status_change: Option<Arc<dyn Fn(LicenseStatus, bool) + Send + Sync>>,
         retry_sleep: Option<Arc<dyn Fn(f64) + Send + Sync>>,
-        transport: Option<Arc<dyn KeygenHttpTransport>>,
+        transport: Arc<dyn KeygenHttpTransport>,
         host_metadata_provider: Option<Arc<dyn Fn() -> MachineHostMetadata + Send + Sync>>,
-    ) -> Result<Self, String> {
-        let transport = match transport {
-            Some(custom) => custom,
-            None => {
-                let expected_host = if config.expected_host.is_empty() {
-                    verifier::EXPECTED_HOST.to_string()
-                } else {
-                    config.expected_host.clone()
-                };
-                let timeout = Duration::from_secs_f64(config.request_timeout_secs.max(0.1));
-                Arc::new(ReqwestKeygenTransport::new(
-                    timeout,
-                    config.base_url_override.clone(),
-                    expected_host,
-                )?)
-            }
-        };
-        Ok(Self::new_with_host_metadata(
+    ) -> Self {
+        Self::new_with_host_metadata(
             config,
             transport,
             wall_clock,
@@ -373,7 +357,7 @@ impl LicenseManager {
             host_metadata_provider,
             on_status_change,
             retry_sleep,
-        ))
+        )
     }
 
     /// Constructs a [`LicenseManager`] with a caller-supplied [`KeygenHttpTransport`].
@@ -825,139 +809,6 @@ impl LicenseManager {
         let rx = { self.inner.lock_retry().done_rx.clone() };
         if let Some(mut rx) = rx {
             let _ = rx.wait_for(|&done| done).await;
-        }
-    }
-
-    /// Handles commands that require no `.await` synchronously so callers
-    /// (including reentrant callbacks or synchronous lifecycle locks) never
-    /// invoke `Runtime::block_on`.
-    ///
-    /// Returns `None` for async commands that must run through
-    /// [`Self::execute_command_json`].
-    pub fn try_execute_sync_command_json(&self, cmd_bytes: &[u8]) -> Option<String> {
-        let root: Value = serde_json::from_slice(cmd_bytes).ok()?;
-        let obj = root.as_object()?;
-        let op = obj.get("op").and_then(Value::as_str)?;
-        let result: Result<Value, (&'static str, String)> = match op {
-            "cached_service_allowed" => Ok(json!({ "allowed": self.cached_service_allowed() })),
-            "set_services_running" => match obj.get("running").and_then(Value::as_bool) {
-                Some(running) => {
-                    self.set_services_running(running);
-                    Ok(json!({}))
-                }
-                None => Err((
-                    "invalid_argument",
-                    "command.running must be a boolean".to_string(),
-                )),
-            },
-            "is_validation_scheduled" => Ok(json!({ "scheduled": self.is_validation_scheduled() })),
-            "reconcile_after_wake" => {
-                self.reconcile_after_wake();
-                Ok(json!({}))
-            }
-            _ => return None,
-        };
-        Some(match result {
-            Ok(data) => json!({ "ok": true, "data": data }).to_string(),
-            Err((code, message)) => json!({
-                "ok": false,
-                "error": {
-                    "code": code,
-                    "message": message,
-                }
-            })
-            .to_string(),
-        })
-    }
-
-    /// Dispatches one JSON engine command and returns the JSON envelope string.
-    pub async fn execute_command_json(&self, cmd_bytes: &[u8]) -> String {
-        if let Some(sync_reply) = self.try_execute_sync_command_json(cmd_bytes) {
-            return sync_reply;
-        }
-        match self.execute_command_inner(cmd_bytes).await {
-            Ok(data) => json!({ "ok": true, "data": data }).to_string(),
-            Err((code, message)) => json!({
-                "ok": false,
-                "error": {
-                    "code": code,
-                    "message": message,
-                }
-            })
-            .to_string(),
-        }
-    }
-
-    async fn execute_command_inner(
-        &self,
-        cmd_bytes: &[u8],
-    ) -> Result<Value, (&'static str, String)> {
-        let root: Value = serde_json::from_slice(cmd_bytes)
-            .map_err(|err| ("invalid_json", format!("command is not valid JSON: {err}")))?;
-        let obj = root.as_object().ok_or((
-            "invalid_argument",
-            "command must be a JSON object".to_string(),
-        ))?;
-        let op = obj.get("op").and_then(Value::as_str).ok_or((
-            "invalid_argument",
-            "command.op must be a string".to_string(),
-        ))?;
-
-        match op {
-            "initialize" => {
-                self.initialize().await;
-                Ok(json!({}))
-            }
-            "ensure_valid_license" => {
-                let allowed = self.ensure_valid_license().await;
-                Ok(json!({ "allowed": allowed }))
-            }
-            "validate_license" => {
-                let info = self.validate_license().await;
-                let raw_ts = self.inner.lock_actor().loaded_raw_timestamps;
-                let info_json_b64 = encode_license_info_b64(&info, raw_ts)?;
-                Ok(json!({ "info_json_b64": info_json_b64 }))
-            }
-            "activate_license" => {
-                let key = obj.get("key").and_then(Value::as_str).ok_or((
-                    "invalid_argument",
-                    "command.key must be a string".to_string(),
-                ))?;
-                let result = self.activate_license(key).await;
-                let (kind, message, limit) = match &result {
-                    LicenseActivationResult::Success(msg) => ("success", Some(msg.as_str()), None),
-                    LicenseActivationResult::AlreadyActivated => ("already_activated", None, None),
-                    LicenseActivationResult::MachineLimit(limit) => {
-                        ("machine_limit", None, Some(*limit))
-                    }
-                    LicenseActivationResult::InvalidKey => ("invalid_key", None, None),
-                    LicenseActivationResult::NetworkError(msg) => {
-                        ("network_error", Some(msg.as_str()), None)
-                    }
-                    LicenseActivationResult::Error(msg) => ("error", Some(msg.as_str()), None),
-                };
-                Ok(json!({
-                    "kind": kind,
-                    "message": message,
-                    "limit": limit,
-                    "error_message": result.error_message(),
-                }))
-            }
-            "get_license_info" => {
-                let info = self.get_license_info().await;
-                let raw_ts = self.inner.lock_actor().loaded_raw_timestamps;
-                let info_json_b64 = encode_license_info_b64(&info, raw_ts)?;
-                Ok(json!({ "info_json_b64": info_json_b64 }))
-            }
-            "is_service_allowed" => {
-                let allowed = self.is_service_allowed().await;
-                Ok(json!({ "allowed": allowed }))
-            }
-            "wait_for_pending_retry" => {
-                self.wait_for_pending_retry().await;
-                Ok(json!({}))
-            }
-            _ => Err(("unknown_op", format!("unknown license engine op: {op}"))),
         }
     }
 
@@ -3270,14 +3121,6 @@ fn encode_license_info_bytes(
     })
 }
 
-fn encode_license_info_b64(
-    info: &LicenseInfo,
-    raw_timestamps: LoadedRawTimestamps,
-) -> Result<String, (&'static str, String)> {
-    let bytes = encode_license_info_bytes(info, raw_timestamps)?;
-    Ok(base64::encode(&bytes))
-}
-
 enum StateLoadOutcome {
     Absent,
     Loaded,
@@ -3410,8 +3253,10 @@ mod tests {
     use super::*;
     use crate::client::{BoxFuture, KeygenHttpResponse};
     use crate::verifier::{compute_digest, SIGNED_HEADERS};
+    use macdns_config::base64;
     use ring::rand::SystemRandom;
     use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicU64;
     use tempfile::TempDir;
@@ -3731,7 +3576,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn services_running_controls_validation_timer_and_command_json() {
+    async fn services_running_controls_validation_timer() {
         let dir = TempDir::new().unwrap();
         let signer = TestSigner::new();
         let transport = Arc::new(MockTransport {
@@ -3752,17 +3597,6 @@ mod tests {
         assert!(manager.is_validation_scheduled());
         manager.set_services_running(false);
         assert!(!manager.is_validation_scheduled());
-
-        let reply = manager
-            .execute_command_json(br#"{"op":"get_license_info"}"#)
-            .await;
-        let parsed: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(parsed["ok"], true);
-        let b64 = parsed["data"]["info_json_b64"].as_str().unwrap();
-        let decoded_bytes = base64::decode(b64).unwrap();
-        let info: LicenseInfo = serde_json::from_slice(&decoded_bytes).unwrap();
-        assert_eq!(info.status, LicenseStatus::Unknown);
-        assert!(!info.is_service_allowed);
 
         manager.shutdown();
     }

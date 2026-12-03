@@ -16,7 +16,7 @@
 //!   document, so a rollback after the commit can always be written.
 //!
 //! Every op takes `state.json.lock` itself. The lock is reentrant on the
-//! calling thread, so a caller that holds it through `dns_config_lock_acquire`
+//! calling thread, so a caller that holds it through `file_lock::acquire`
 //! (the Agent's save transaction) calls these ops inside its hold.
 
 use crate::abi::MAX_DOC_BYTES;

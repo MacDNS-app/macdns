@@ -5,7 +5,6 @@ import Shared
 import XCTest
 
 @testable import MacDNS
-@testable import MacDNSAgent
 
 final class FullConfigReadResponseTests: XCTestCase {
 
@@ -62,63 +61,6 @@ final class FullConfigReadResponseTests: XCTestCase {
             FullConfigReadResponse.decoded(
                 from: Data(#"{"status":"somethingNewer"}"#.utf8)
             )
-        )
-    }
-
-    // MARK: - Agent classification
-
-    func testAgentServesTheSamePayloadAsGetFullConfig() throws {
-        let state: [String: Any] = [
-            "schemaVersion": ConfigSchemaPolicy.currentVersion,
-            "configRevision": 12,
-            "isEnabled": true,
-            "dnssecEnabled": false,
-            BlocklistSettingsTransactionPolicy.stateKey: ["enabled": true],
-        ]
-        let expected = BlocklistSettingsTransactionPolicy.configWithoutSettings(
-            try XCTUnwrap(FullConfigNormalizationPolicy.normalized(state))
-        )
-
-        let response = MacDNSAgent.fullConfigReadResponse(stateFile: try stateFile(holding: state))
-
-        XCTAssertEqual(response.status, .loaded)
-        let served = try XCTUnwrap(response.config)
-        XCTAssertEqual(served as NSDictionary, expected as NSDictionary)
-        XCTAssertNil(served[BlocklistSettingsTransactionPolicy.stateKey])
-        XCTAssertEqual(ConfigRevisionPolicy.revision(from: served), 12)
-    }
-
-    func testAgentServesDefaultsWhenStateFileIsMissing() throws {
-        let response = MacDNSAgent.fullConfigReadResponse(
-            stateFile: try temporaryDirectory().appendingPathComponent("state.json")
-        )
-
-        XCTAssertEqual(response.status, .loaded)
-        XCTAssertEqual(
-            try XCTUnwrap(response.config) as NSDictionary,
-            FullConfigNormalizationPolicy.defaults() as NSDictionary
-        )
-    }
-
-    func testAgentReportsWhyTheStateFileCannotBeServed() throws {
-        let directory = try temporaryDirectory()
-        let unreadable = directory.appendingPathComponent("state.json")
-        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: false)
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: unreadable).status, .ioFailure)
-
-        let notJSON = try temporaryDirectory().appendingPathComponent("state.json")
-        try Data("not JSON".utf8).write(to: notJSON)
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: notJSON).status, .invalid)
-
-        XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(stateFile: try stateFile(holding: ["customZones": "not a list"])).status,
-            .invalid
-        )
-        XCTAssertEqual(
-            MacDNSAgent.fullConfigReadResponse(
-                stateFile: try stateFile(holding: ["schemaVersion": ConfigSchemaPolicy.currentVersion + 1])
-            ).status,
-            .incompatibleSchema
         )
     }
 
@@ -199,19 +141,5 @@ final class FullConfigReadResponseTests: XCTestCase {
         (try? JSONSerialization.data(withJSONObject: config)).map {
             FullConfigReadResponse(status: .loaded, configJSON: $0)
         }
-    }
-
-    private func stateFile(holding state: [String: Any]) throws -> URL {
-        let file = try temporaryDirectory().appendingPathComponent("state.json")
-        try JSONSerialization.data(withJSONObject: state).write(to: file)
-        return file
-    }
-
-    private func temporaryDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macdns-read-response-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        return directory
     }
 }

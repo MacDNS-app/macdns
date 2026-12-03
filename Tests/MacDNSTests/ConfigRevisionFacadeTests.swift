@@ -7,9 +7,9 @@ import XCTest
 
 @testable import MacDNSAgent
 
-/// The revision and schema facades over `dns_config_store_json`: values a
-/// Foundation decode hands them read by the decision 6 rules, and a core that
-/// cannot run gives no verdict that rewrites, moves aside or overwrites a file.
+/// The revision facade over `dns_config_store_json`: values a Foundation
+/// decode hands it read by the decision 6 rules, and a core that cannot run
+/// gives no verdict that overwrites a file.
 final class ConfigRevisionFacadeTests: XCTestCase {
     private let unavailable = CoreDylib(pathProvider: {
         .failure(.libraryNotFound(path: "/nonexistent", message: "no dylib in this test"))
@@ -40,51 +40,7 @@ final class ConfigRevisionFacadeTests: XCTestCase {
         )
     }
 
-    func testSchemaVersionIsAnExactIntegerAfterAFoundationDecode() throws {
-        XCTAssertEqual(
-            ConfigSchemaPolicy.compatibility(of: try decoded(#"{"schemaVersion":92233720368547758e2}"#)),
-            .incompatible(version: 9_223_372_036_854_775_800)
-        )
-        XCTAssertEqual(
-            ConfigSchemaPolicy.compatibility(of: try decoded(#"{"schemaVersion":2e0}"#)),
-            .incompatible(version: 2)
-        )
-    }
-
-    /// A retry one revision behind is idempotent when its payload equals the
-    /// persisted one, whatever its `timestamp`, as the Agent classifies it.
-    func testRetryThatDiffersOnlyInTimestampIsIdempotent() throws {
-        XCTAssertEqual(
-            try PreparedSaveProbe.prepare(
-                incoming: ["configRevision": 7, "isEnabled": true, "dnssecEnabled": false, "timestamp": 1.0],
-                persisted: ["dnssecEnabled": false, "isEnabled": true, "configRevision": 8, "timestamp": 2.0]
-            ).status,
-            .alreadyCommitted
-        )
-        XCTAssertEqual(
-            try PreparedSaveProbe.prepare(
-                incoming: ["configRevision": 7, "isEnabled": true],
-                persisted: ["configRevision": 8, "isEnabled": false]
-            ).status,
-            .conflict
-        )
-    }
-
-    func testAnUnavailableCoreGivesNoSchemaVerdict() {
-        let state: [String: Any] = ["schemaVersion": 1, "configRevision": 3, "isEnabled": true]
-        guard case .unavailable = ConfigSchemaPolicy.compatibility(of: state, dylib: unavailable) else {
-            return XCTFail("an unavailable core must not judge the schema")
-        }
-    }
-
     func testAnUnavailableCoreNeverAcceptsASave() {
         XCTAssertEqual(ConfigRevisionPolicy.revision(from: ["configRevision": 3], dylib: unavailable), .max)
-        XCTAssertThrowsError(
-            try StateFileStore.prepareFullConfigSave(
-                stateFile: URL(fileURLWithPath: "/nonexistent/state.json"),
-                payload: Data(#"{"configRevision":4}"#.utf8),
-                dylib: unavailable
-            ).get()
-        )
     }
 }

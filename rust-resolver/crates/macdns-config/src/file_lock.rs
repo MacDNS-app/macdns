@@ -21,9 +21,6 @@
 //! Symlinks are followed: a lock path that is a symlink locks its target, and
 //! the reentrancy key is the fully resolved path.
 //!
-//! The C exports hand out tokens instead of guards ([`acquire_token`],
-//! [`release_token`]). A token releases one acquisition, from any thread.
-//!
 //! [`acquire_cancelable`] waits the same way but gives up when its caller
 //! says the work no longer matters.
 
@@ -31,7 +28,6 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -49,8 +45,6 @@ pub enum LockErrorKind {
     NotRegularFile,
     /// `open`, `fstat`, `flock` or path resolution failed.
     Io,
-    /// The token was never issued or was already released.
-    UnknownToken,
     /// This platform has no `flock`.
     Unsupported,
 }
@@ -346,37 +340,6 @@ fn forget_idle_slot(key: &Path) {
     }
 }
 
-fn tokens() -> &'static Mutex<HashMap<i64, StateLockGuard>> {
-    static TOKENS: OnceLock<Mutex<HashMap<i64, StateLockGuard>>> = OnceLock::new();
-    TOKENS.get_or_init(Default::default)
-}
-
-/// [`acquire`] for the C ABI: the guard is kept here and a positive token
-/// stands for it. Tokens are never reused.
-pub fn acquire_token(state_path: &Path) -> Result<i64, LockError> {
-    static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
-    let guard = acquire(state_path)?;
-    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-    locked(tokens()).insert(token, guard);
-    Ok(token)
-}
-
-/// Releases the acquisition `token` stands for.
-pub fn release_token(token: i64) -> Result<(), LockError> {
-    let guard = locked(tokens()).remove(&token);
-    match guard {
-        // Dropped after the token table is unlocked.
-        Some(guard) => {
-            drop(guard);
-            Ok(())
-        }
-        None => Err(LockError::new(
-            LockErrorKind::UnknownToken,
-            format!("lock token {token} is not held"),
-        )),
-    }
-}
-
 #[cfg(unix)]
 mod sys {
     use super::{LockError, LockErrorKind};
@@ -484,6 +447,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::io::AsRawFd;
+    use std::sync::atomic::{AtomicI64, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -725,32 +689,6 @@ mod tests {
             !locked(registry()).contains_key(&key),
             "an idle lock is forgotten"
         );
-    }
-
-    #[test]
-    fn tokens_release_one_acquisition_each_and_only_once() {
-        let dir = TempDir::new("tokens");
-        let lock_path = dir.0.join("state.json.lock");
-        let outer = acquire_token(&dir.state()).expect("outer");
-        let inner = acquire_token(&dir.state()).expect("inner");
-        assert!(outer > 0 && inner > outer, "tokens are positive and fresh");
-        release_token(outer).expect("release outer");
-        assert!(!lockable_elsewhere(&lock_path));
-        assert_eq!(
-            release_token(outer).expect_err("double release").kind,
-            LockErrorKind::UnknownToken
-        );
-        // A token is a capability: it may be released from another thread.
-        std::thread::spawn(move || release_token(inner).expect("release inner"))
-            .join()
-            .expect("thread");
-        assert!(lockable_elsewhere(&lock_path));
-        for bogus in [0, -1, i64::MAX] {
-            assert_eq!(
-                release_token(bogus).expect_err("never issued").kind,
-                LockErrorKind::UnknownToken
-            );
-        }
     }
 
     #[test]

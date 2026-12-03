@@ -81,7 +81,7 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             1
         )
         XCTAssertEqual(
-            try QueryHistorySettings(persisted: snapshot),
+            QueryHistorySettings.persisted(in: snapshot),
             QueryHistorySettings(enabled: false, retentionDays: 14, popularCount: 500, popularDays: 14)
         )
         XCTAssertNil(snapshot["timestamp"])
@@ -158,7 +158,7 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             config: [
                 "configRevision": 2,
                 "value": "old",
-                "schemaVersion": ConfigSchemaPolicy.currentVersion + 1,
+                "schemaVersion": currentStateSchemaVersion + 1,
             ]
         )
 
@@ -174,7 +174,7 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         XCTAssertEqual(persisted["value"] as? String, "old")
         XCTAssertEqual(
             persisted["schemaVersion"] as? Int,
-            ConfigSchemaPolicy.currentVersion + 1
+            currentStateSchemaVersion + 1
         )
     }
 
@@ -200,7 +200,7 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         XCTAssertEqual(persisted["fieldFromANewerBuild"] as? String, "keep-me")
         XCTAssertEqual(
             persisted["schemaVersion"] as? Int,
-            ConfigSchemaPolicy.currentVersion
+            currentStateSchemaVersion
         )
     }
 
@@ -365,9 +365,6 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
 
         XCTAssertNil(revision)
         XCTAssertEqual(try Data(contentsOf: stateFile), invalidData)
-        guard case .invalid = StateFileLock.load(stateFile: stateFile) else {
-            return XCTFail("Corrupt state must be classified as invalid")
-        }
     }
 
     func testFallbackSaveCreatesMissingParentDirectory() throws {
@@ -392,22 +389,6 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         let persisted = try loadConfig(from: stateFile)
         XCTAssertEqual(ConfigRevisionPolicy.revision(from: persisted), 1)
         XCTAssertEqual(persisted["value"] as? String, "new")
-    }
-
-    func testStateDirectoryIsClassifiedAsIOFailure() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true
-        )
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: directory)
-        }
-
-        guard case .ioFailure = StateFileLock.load(stateFile: directory) else {
-            return XCTFail("Directory-backed state must fail as an I/O error")
-        }
     }
 
     /// Same rejection cases `policy.rs` pins for `build_snapshot`, expressed in

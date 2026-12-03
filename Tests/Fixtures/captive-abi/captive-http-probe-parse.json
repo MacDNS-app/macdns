@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: CaptivePortalDetector.probeHTTP classification rules.",
+    "Rust: classify_http_probe in macdns-captive/src/http_parse.rs.",
     "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
   ],
   "baseline_source": "swift",

@@ -6,13 +6,12 @@ import Shared
 import XCTest
 
 @testable import MacDNS
-@testable import MacDNSAgent
 
 /// A configuration core that cannot run gives no verdict on the DNS policy, so
-/// every reader of `state.json` handles a valid file as one it cannot read: the
-/// file stays where it is with its bytes, nothing is quarantined and no
-/// defaults replace it. Repairing the bundle must find the user's
-/// configuration intact.
+/// the App's own read of `state.json` handles a valid file as one it cannot
+/// read: the file stays where it is with its bytes. Repairing the bundle must
+/// find the user's configuration intact. The Agent calls the configuration
+/// core in-process, so its reads are tested in `macdns-agent`.
 final class PolicyCoreUnavailableTests: XCTestCase {
     private let unavailable = CoreDylib(pathProvider: {
         .failure(.libraryNotFound(path: "/nonexistent", message: "no dylib in this test"))
@@ -54,49 +53,6 @@ final class PolicyCoreUnavailableTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    func testTheStateIsValidWhenTheCoreRuns() throws {
-        XCTAssertEqual(
-            try PersistedStateRecoveryPolicy.bootstrap(stateFile: writeState(), timestamp: 0).get(),
-            .useExisting
-        )
-    }
-
-    func testAgentBootstrapLeavesStateAndProjectionUntouched() throws {
-        let stateFile = root.appendingPathComponent("state.json")
-        let projection = root.appendingPathComponent("blocklist_settings.json")
-        let stateBytes = try JSONSerialization.data(withJSONObject: Self.state, options: [.sortedKeys])
-        let projectionBytes = Data(#"{"categories":[]}"#.utf8)
-        try stateBytes.write(to: stateFile)
-        try projectionBytes.write(to: projection)
-        let namesBefore = try directoryNames()
-
-        var wroteDefaults = false
-        try MacDNSAgent.recoverStateFile(stateFile, dylib: unavailable) { wroteDefaults = true }
-
-        XCTAssertFalse(wroteDefaults)
-        XCTAssertEqual(try Data(contentsOf: stateFile), stateBytes)
-        XCTAssertEqual(try Data(contentsOf: projection), projectionBytes)
-        XCTAssertEqual(try directoryNames(), namesBefore)
-        XCTAssertFalse(try directoryNames().contains { $0.contains("quarantine") })
-    }
-
-    /// The App waits and retries an I/O failure. `.invalid` would show a
-    /// configuration error for a file that may be valid.
-    func testAgentReadServesAnIOFailure() throws {
-        let stateFile = try writeState()
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: stateFile, dylib: unavailable).status, .ioFailure)
-        XCTAssertEqual(MacDNSAgent.fullConfigReadResponse(stateFile: stateFile).status, .loaded)
-    }
-
-    func testAgentLoadAndSaveSeeAnInternalFaultNotAnInvalidDocument() {
-        XCTAssertEqual(
-            FullConfigNormalizationPolicy.normalization(Self.state, dylib: unavailable).failure?.isUnavailable,
-            true
-        )
-        XCTAssertEqual(MacDNSAgent.fullConfigAdmissionFailure(for: Self.state, dylib: unavailable)?.isUnavailable, true)
-        XCTAssertNil(MacDNSAgent.fullConfigAdmissionFailure(for: Self.state))
-    }
-
     func testAppFallbackReadIsAnIOFailure() throws {
         let stateFile = try writeState()
         let stateBytes = try Data(contentsOf: stateFile)
@@ -115,24 +71,5 @@ final class PolicyCoreUnavailableTests: XCTestCase {
         let stateFile = root.appendingPathComponent("state.json")
         try JSONSerialization.data(withJSONObject: Self.state, options: [.sortedKeys]).write(to: stateFile)
         return stateFile
-    }
-
-    /// Every name but the lock file `StateFileLock` creates.
-    private func directoryNames() throws -> Set<String> {
-        Set(try FileManager.default.contentsOfDirectory(atPath: root.path)).subtracting(["state.json.lock"])
-    }
-}
-
-extension Result {
-    fileprivate var failure: Failure? {
-        guard case .failure(let error) = self else { return nil }
-        return error
-    }
-}
-
-extension DNSPolicyStructuralFailure {
-    fileprivate var isUnavailable: Bool {
-        if case .unavailable = self { return true }
-        return false
     }
 }

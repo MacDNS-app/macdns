@@ -1,6 +1,6 @@
 {
   "comment": [
-    "Swift: CompatibilityTransitionPolicy, ForwardingTransitionPolicy, and ForwardingFailSafeAuthorizationPolicy.",
+    "Rust: macdns-captive/src/forwarding.rs, driven by macdns-agent/src/captive_orch.rs.",
     "Schema and comparison rules: Tests/Fixtures/captive-abi/README.md."
   ],
   "baseline_source": "swift",

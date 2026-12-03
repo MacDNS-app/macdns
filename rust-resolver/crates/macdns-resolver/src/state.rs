@@ -32,7 +32,7 @@ pub struct ModuleState {
 }
 
 /// The state slot is swappable, not a plain OnceLock over the Arc, so each
-/// `dns_init` after a `dns_shutdown` rebuilds cache, providers, overrides,
+/// `dns_init_in_process` after a `dns_shutdown` rebuilds cache, providers, overrides,
 /// zones and the forward resolver from scratch. Nothing leaks from one session
 /// into the next when the `useDNSProxy` flag is toggled and services restart.
 static STATE: OnceLock<ArcSwap<Option<Arc<ModuleState>>>> = OnceLock::new();

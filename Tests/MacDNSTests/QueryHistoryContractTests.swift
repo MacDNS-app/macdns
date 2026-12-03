@@ -5,8 +5,8 @@ import Foundation
 @testable import Shared
 import XCTest
 
-/// The App and the resolver talk through the JSON contract of
-/// `dns_history_query` (`rust-resolver/crates/macdns-resolver/src/history/query.rs`).
+/// The App and the resolver talk through the lookup history JSON contract
+/// (`rust-resolver/crates/macdns-resolver/src/history/query.rs`).
 /// The fixtures below are the exact shapes that module renders.
 final class QueryHistoryContractTests: XCTestCase {
 

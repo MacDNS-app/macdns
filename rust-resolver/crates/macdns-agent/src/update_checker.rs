@@ -5,7 +5,7 @@
 //! bounded retry scheduling, and [`NetworkReadyGate`] deferral.
 
 use crate::network_ready::NetworkReadyGate;
-use crate::traits::{BoxFuture, UpdateHttpError, UpdateHttpResponse, UpdateHttpTransport};
+use crate::traits::UpdateHttpTransport;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::future::Future;
@@ -156,64 +156,6 @@ impl UpdateInfo {
             latest_version,
             is_update_available,
         }
-    }
-}
-
-/// Production [`UpdateHttpTransport`] backed by `reqwest`.
-pub struct ReqwestUpdateHttpTransport {
-    client: reqwest::Client,
-}
-
-impl ReqwestUpdateHttpTransport {
-    pub fn new() -> Result<Self, UpdateHttpError> {
-        let client = reqwest::Client::builder()
-            .build()
-            .map_err(|err| UpdateHttpError::Transport(err.to_string()))?;
-        Ok(Self { client })
-    }
-}
-
-impl UpdateHttpTransport for ReqwestUpdateHttpTransport {
-    fn get<'a>(
-        &'a self,
-        url: &'a str,
-        timeout: Duration,
-    ) -> BoxFuture<'a, Result<UpdateHttpResponse, UpdateHttpError>> {
-        Box::pin(async move {
-            let parsed = reqwest::Url::parse(url)
-                .map_err(|err| UpdateHttpError::InvalidUrl(err.to_string()))?;
-            let mut response = self
-                .client
-                .get(parsed)
-                .timeout(timeout)
-                .header(reqwest::header::CACHE_CONTROL, "no-cache")
-                .header(reqwest::header::PRAGMA, "no-cache")
-                .send()
-                .await
-                .map_err(|err| {
-                    if err.is_timeout() {
-                        UpdateHttpError::Timeout
-                    } else {
-                        UpdateHttpError::Transport(err.to_string())
-                    }
-                })?;
-            let status_code = response.status().as_u16();
-            const MAX_APPCAST_BYTES: usize = 512 * 1024;
-            let mut body = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|err| UpdateHttpError::Transport(err.to_string()))?
-            {
-                if body.len().saturating_add(chunk.len()) > MAX_APPCAST_BYTES {
-                    return Err(UpdateHttpError::Transport(format!(
-                        "Appcast response exceeded {MAX_APPCAST_BYTES} bytes"
-                    )));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(UpdateHttpResponse { status_code, body })
-        })
     }
 }
 
@@ -415,6 +357,7 @@ impl UpdateChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::traits::{BoxFuture, UpdateHttpError, UpdateHttpResponse};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 

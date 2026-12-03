@@ -5,7 +5,6 @@
 AGENT=Sources/MacDNSAgent/MacDNSAgent.swift
 BOUNCE=Sources/MacDNSAgent/Services/ProxyBounceCoordinator.swift
 LIFECYCLE=rust-resolver/crates/macdns-agent/src/lifecycle.rs
-AGENT_FFI=rust-resolver/crates/macdns-resolver/src/agent_ffi.rs
 
 # j17_bounce <defer-line> — a second Swift agent file carrying its own
 # transition guard, to prove the Swift check scopes itself to the agent target
@@ -196,20 +195,6 @@ swap_after "$LIFECYCLE" 'pub fn abort_restore(' \
     'let _restore_guard = LifecycleTransitionGuard::new(' \
     '        let _ = (state.is_restoring_services = false, self.lifecycle_cv.notify_all(),'
 expect J17 fail "abort_restore receives disarmed LifecycleFlag::Restoring ownership"
-
-begin "J17 catches agent_ffi.rs dropping engine.abort_restore() from engine_abort_restore"
-drop "$AGENT_FFI" 'engine.abort_restore();'
-expect J17 fail "engine_abort_restore arm no longer calls .abort_restore()"
-
-begin "J17 catches agent_ffi.rs mutating is_restoring_services inline in engine_abort_restore"
-swap "$AGENT_FFI" 'engine.abort_restore();' \
-    '            state.is_restoring_services = false;'
-expect J17 fail "touches is_restoring_services inline"
-
-begin "J17 fails when engine_abort_restore arm is removed from agent_ffi.rs"
-swap "$AGENT_FFI" '"engine_abort_restore" => {' \
-    '        "engine_cancel_restore" => {'
-expect J17 fail "not found; the FFI abort_restore bridge moved"
 
 begin "J17 fails when Rust transition flags stop being raised"
 drop "$LIFECYCLE" 'state.is_starting_services = true;'

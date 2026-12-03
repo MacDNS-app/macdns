@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-//! `dns_history_query`: parses a request, runs it on a fresh read-only
+//! `dns_history_query_in_process`: parses a request, runs it on a fresh read-only
 //! connection and renders the JSON the App decodes with the types in
 //! `Sources/Shared/QueryHistory.swift`. `QueryHistoryContractTests` pins the
 //! shapes, so a change here changes both sides.

@@ -23,7 +23,8 @@ public protocol MacDNSXPCProtocol {
     func getCaptivePortalStatus(withReply reply: @escaping (String) -> Void)
     /// Grants a full captive-portal bypass for the currently attached network.
     /// Bound to that network identity and expiring after
-    /// `CaptivePortalFullBypassApproval.window`. No probe result can renew it.
+    /// `CaptivePortalFullBypassApproval::WINDOW_SECS` (`macdns-captive`). No
+    /// probe result can renew it.
     func approveCaptivePortalBypass(withReply reply: @escaping (Bool) -> Void)
 
     func getBlocklistSettings(withReply reply: @escaping (Data?) -> Void)
@@ -32,7 +33,7 @@ public protocol MacDNSXPCProtocol {
 
     func flushCache(withReply reply: @escaping (Bool) -> Void)
 
-    /// `request` and the reply are the `dns_history_query` JSON contract
+    /// `request` and the reply are the lookup history JSON contract
     /// (`QueryHistoryRequest` / `QueryHistoryResponse`).
     func queryHistory(request: Data, withReply reply: @escaping (Data?) -> Void)
     /// Deletes every stored lookup. Replies false when the resolver could not

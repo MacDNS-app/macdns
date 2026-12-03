@@ -6,7 +6,7 @@ import ObjectiveC
 import Shared
 import XCTest
 
-/// Swift-side XPC and persistence-model guards for captive-portal full-bypass
+/// Swift-side XPC guards for captive-portal full-bypass
 /// approval. Rust orchestration and wall-clock approval guards live in
 /// `macdns-agent/src/captive_orch.rs` and `macdns-agent/tests/captive_orch_tests.rs`.
 final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
@@ -35,15 +35,6 @@ final class CaptivePortalBypassApprovalWiringTests: XCTestCase {
         XCTAssertTrue(
             body.contains("getProxy { _ in completion(false) }"),
             "an unreachable or older agent must resolve the approval as refused"
-        )
-    }
-
-    /// Runtime state only: a `Codable` approval could be written into
-    /// `state.json`, which would outlive both the window and the network.
-    func testTheApprovalCannotBeEncodedIntoPersistedState() {
-        XCTAssertFalse(
-            CaptivePortalFullBypassApproval.self is any Codable.Type,
-            "the approval must stay memory-only"
         )
     }
 

@@ -16,7 +16,7 @@ public enum CaptiveEnvelope {
 ///
 /// Loads through `CoreDylib`, which has no side effects, so the App and the
 /// Agent can both use the core without starting the resolver. The exports work
-/// before `dns_init`. Every answer is released through `dns_captive_free_json`
+/// while the resolver is stopped. Every answer is released through `dns_captive_free_json`
 /// in a `defer`.
 public struct CaptiveBindings {
     typealias DnsCaptiveEvalJsonFn =

@@ -15,8 +15,8 @@ public struct ValidatedDNSPolicyConfig {
 /// (`macdns_config::policy_structural`, rules in
 /// `Tests/Fixtures/config-abi/README.md`).
 ///
-/// It judges documents already in memory: an XPC payload, a Settings edit, a
-/// policy to replay. Nothing read from or written to `state.json` passes
+/// It judges documents the App holds in memory: a configuration it loaded and
+/// a Settings edit. Nothing read from or written to `state.json` passes
 /// through it: the core's store ops validate the bytes on disk themselves.
 ///
 /// Only the fields the rules read cross the bridge: for each entry of the two
@@ -125,39 +125,6 @@ public enum DNSPolicyStructuralPolicy {
                 dnsOverrides: overrideModels
             )
         )
-    }
-
-    /// The document `dns_apply_policy_snapshot` reads, built by
-    /// `policy_build_runtime_snapshot` from the same projection as
-    /// `validate`: structural validation, then the enabled entries
-    /// in document order with names as written. The bytes are the core's,
-    /// handed on unchanged. The resolver runs the semantic rules when it
-    /// applies them. `.rejected` carries the structural reason, `.unavailable`
-    /// why the core gave no verdict.
-    public static func runtimeSnapshot(
-        _ candidate: [String: Any],
-        dylib: CoreDylib = .shared
-    ) -> Result<Data, DNSPolicyStructuralFailure> {
-        let op = "policy_build_runtime_snapshot"
-        guard let doc1 = projectedDocument(candidate) else {
-            return .failure(.rejected(reason: "an entry holds a value JSON cannot carry"))
-        }
-        switch ConfigOp.run(["op": op], doc1: doc1, dylib: dylib) {
-        case .failure(let error):
-            return .failure(.unavailable(reason: error.localizedDescription))
-        case .success(let answer):
-            switch (answer["error"], answer["document_b64"]) {
-            case (let reason as String, is NSNull):
-                return .failure(.rejected(reason: reason))
-            case (is NSNull, let encoded as String):
-                if let snapshot = Data(base64Encoded: encoded) { return .success(snapshot) }
-            default:
-                break
-            }
-            let error = ConfigOpError.malformedExchange(op: op)
-            logger.error("\(error.localizedDescription, privacy: .public)")
-            return .failure(.unavailable(reason: error.localizedDescription))
-        }
     }
 
     /// `customZones` and `dnsOverrides` reduced to their known fields, as the

@@ -32,14 +32,3 @@ impl AgentFfiHandle {
         Self
     }
 }
-
-fn dispatch_agent_command(handle: &AgentFfiHandle, op: &str) -> Result<Value, (&'static str, String)> {
-    match op {
-        "engine_abort_restore" => {
-            let engine = handle.engine()?;
-            engine.abort_restore();
-            Ok(json!({ "aborted": true }))
-        }
-        _ => Ok(json!({})),
-    }
-}

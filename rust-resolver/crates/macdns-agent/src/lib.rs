@@ -18,5 +18,7 @@ pub mod lifecycle;
 pub mod network_ready;
 pub mod policies;
 pub mod runtime_state;
+#[cfg(test)]
+mod test_support;
 pub mod traits;
 pub mod update_checker;

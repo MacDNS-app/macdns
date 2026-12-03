@@ -12,9 +12,9 @@ use crate::blocklist_ops::{
     needs_refresh_when_running, BlocklistSettings, CategoryConfig,
 };
 use crate::policies::{
-    can_restore_after_license_check, captive_status_wire_string, concurrent_stop_sequencer,
-    generations_match, history_settings_outcome, incomplete_rollback_recovery,
-    license_status_change_action, network_config_change_orchestrator, provider_knob_differs,
+    can_restore_after_license_check, captive_status_wire_string, generations_match,
+    history_settings_outcome, incomplete_rollback_recovery, license_status_change_action,
+    network_config_change_orchestrator, provider_knob_differs,
     proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
     proxy_readiness_stop_actions, resolver_options_from_config, should_reconcile_running_resolver,
     HistorySettingsOutcome, ProxyReadinessAction,
@@ -183,7 +183,6 @@ fn eval_inner(
         "license_status_change_action" => op_license_status_change_action,
         "proxy_readiness_actions" => op_proxy_readiness_actions,
         "incomplete_rollback_recovery" => op_incomplete_rollback_recovery,
-        "concurrent_stop_sequencer" => op_concurrent_stop_sequencer,
         "network_config_change_orchestrator" => op_network_config_change_orchestrator,
         "update_info_compare" => op_update_info_compare,
         "appcast_parse_version" => op_appcast_parse_version,
@@ -306,12 +305,6 @@ fn req_u64(obj: &JsonObject, key: &str) -> Result<u64, ProtocolError> {
             "meta.{key} must be an unsigned integer"
         ))),
     }
-}
-
-fn req_usize(obj: &JsonObject, key: &str) -> Result<usize, ProtocolError> {
-    let raw = req_u64(obj, key)?;
-    usize::try_from(raw)
-        .map_err(|_| ProtocolError::invalid_argument(format!("meta.{key} is out of range")))
 }
 
 fn opt_f64(obj: &JsonObject, key: &str) -> Result<Option<f64>, ProtocolError> {
@@ -498,45 +491,6 @@ fn op_incomplete_rollback_recovery(meta: &JsonObject) -> Result<Value, ProtocolE
     }))
 }
 
-fn op_concurrent_stop_sequencer(meta: &JsonObject) -> Result<Value, ProtocolError> {
-    check_allowed_keys(
-        meta,
-        &[
-            "op",
-            "in_flight_rounds",
-            "wait_results",
-            "resolver_stopped_after",
-        ],
-    )?;
-    let mut remaining_rounds = req_usize(meta, "in_flight_rounds")?;
-    let wait_results = req_bool_array(meta, "wait_results")?;
-    let resolver_stopped_after = req_bool(meta, "resolver_stopped_after")?;
-
-    let mut enqueue_calls = 0usize;
-    let mut wait_calls = 0usize;
-    let stopped = concurrent_stop_sequencer(
-        || {
-            enqueue_calls += 1;
-            if remaining_rounds == 0 {
-                return None;
-            }
-            remaining_rounds -= 1;
-            Some(enqueue_calls)
-        },
-        |_| {
-            let idx = wait_calls;
-            wait_calls += 1;
-            wait_results.get(idx).copied().unwrap_or(false)
-        },
-        || resolver_stopped_after,
-    );
-    Ok(json!({
-        "stopped": stopped,
-        "enqueue_calls": enqueue_calls,
-        "wait_calls": wait_calls,
-    }))
-}
-
 fn op_network_config_change_orchestrator(meta: &JsonObject) -> Result<Value, ProtocolError> {
     check_allowed_keys(
         meta,
@@ -658,14 +612,6 @@ fn op_history_settings_outcome(meta: &JsonObject) -> Result<Value, ProtocolError
         }),
         HistorySettingsOutcome::Rejected { reason } => json!({
             "outcome": "rejected",
-            "enabled": null,
-            "retention_days": null,
-            "popular_count": null,
-            "popular_days": null,
-            "reason": reason,
-        }),
-        HistorySettingsOutcome::Unavailable { reason } => json!({
-            "outcome": "unavailable",
             "enabled": null,
             "retention_days": null,
             "popular_count": null,

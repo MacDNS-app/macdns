@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::sync::RwLock;
 
 /// Persistent lightweight Tokio runtime dedicated to captive portal detection.
-/// Independent of `dns_init`/`dns_shutdown` so detection continues while the
+/// Independent of `dns_init_in_process`/`dns_shutdown` so detection continues while the
 /// resolver is stopped during approved full bypass.
 static CAPTIVE_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 

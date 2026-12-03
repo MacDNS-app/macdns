@@ -13,9 +13,9 @@ use macdns_agent::blocklist_ops::{
     needs_refresh_when_running, BlocklistSettings, CategoryConfig,
 };
 use macdns_agent::policies::{
-    can_restore_after_license_check, captive_status_wire_string, concurrent_stop_sequencer,
-    generations_match, history_settings_outcome, incomplete_rollback_recovery,
-    license_status_change_action, network_config_change_orchestrator, provider_knob_differs,
+    can_restore_after_license_check, captive_status_wire_string, generations_match,
+    history_settings_outcome, incomplete_rollback_recovery, license_status_change_action,
+    network_config_change_orchestrator, provider_knob_differs,
     proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
     proxy_readiness_stop_actions, resolver_options_from_config, should_reconcile_running_resolver,
     HistorySettingsOutcome, ProxyReadinessAction,
@@ -113,9 +113,9 @@ fn call_abi_err(meta: Option<&[u8]>, doc1: Option<&[u8]>, doc2: Option<&[u8]>, c
 }
 
 #[test]
-fn total_vector_count_across_all_five_fixtures_is_196() {
+fn total_vector_count_across_all_five_fixtures_is_187() {
     let counts = [
-        ("agent-lifecycle-policies.json", 60),
+        ("agent-lifecycle-policies.json", 51),
         ("agent-update-checker.json", 45),
         ("agent-save-config-matrix.json", 37),
         ("agent-blocklist-transaction.json", 33),
@@ -127,13 +127,13 @@ fn total_vector_count_across_all_five_fixtures_is_196() {
         assert_eq!(vectors.len(), expected_count, "{file}");
         total += vectors.len();
     }
-    assert_eq!(total, 196);
+    assert_eq!(total, 187);
 }
 
 #[test]
 fn agent_lifecycle_policies_fixture_100_percent() {
     let vectors = load_vectors("agent-lifecycle-policies.json");
-    assert_eq!(vectors.len(), 60);
+    assert_eq!(vectors.len(), 51);
 
     for vector in &vectors {
         let name = vector["name"].as_str().unwrap();
@@ -205,39 +205,6 @@ fn agent_lifecycle_policies_fixture_100_percent() {
                     || steps.borrow_mut().push("fail_closed_bypass"),
                 );
                 json!({ "outcome": outcome.as_str(), "steps": steps.into_inner() })
-            }
-            "concurrent_stop_sequencer" => {
-                let mut remaining = meta["in_flight_rounds"].as_u64().unwrap() as usize;
-                let wait_results: Vec<bool> = meta["wait_results"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_bool().unwrap())
-                    .collect();
-                let stopped_after = meta["resolver_stopped_after"].as_bool().unwrap();
-                let mut enqueue_calls = 0usize;
-                let mut wait_calls = 0usize;
-                let stopped = concurrent_stop_sequencer(
-                    || {
-                        enqueue_calls += 1;
-                        if remaining == 0 {
-                            return None;
-                        }
-                        remaining -= 1;
-                        Some(enqueue_calls)
-                    },
-                    |_| {
-                        let i = wait_calls;
-                        wait_calls += 1;
-                        wait_results.get(i).copied().unwrap_or(false)
-                    },
-                    || stopped_after,
-                );
-                json!({
-                    "stopped": stopped,
-                    "enqueue_calls": enqueue_calls,
-                    "wait_calls": wait_calls,
-                })
             }
             "network_config_change_orchestrator" => {
                 let is_cur: Vec<bool> = meta["is_current_results"]
@@ -369,14 +336,6 @@ fn agent_save_config_matrix_fixture_100_percent() {
                     }),
                     HistorySettingsOutcome::Rejected { reason } => json!({
                         "outcome": "rejected",
-                        "enabled": null,
-                        "retention_days": null,
-                        "popular_count": null,
-                        "popular_days": null,
-                        "reason": reason,
-                    }),
-                    HistorySettingsOutcome::Unavailable { reason } => json!({
-                        "outcome": "unavailable",
                         "enabled": null,
                         "retention_days": null,
                         "popular_count": null,

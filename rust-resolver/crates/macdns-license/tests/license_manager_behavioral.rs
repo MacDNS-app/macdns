@@ -859,6 +859,61 @@ async fn reactivation_callback_observes_persisted_machine() {
     );
 }
 
+/// The validation after the new seat may still answer `NO_MACHINE` (Keygen has
+/// not caught up). That answer asks for the seat that was just created, so the
+/// seat stands: service is restored, the new machine is persisted before the
+/// status callback runs, and the reactivation is no longer pending.
+#[tokio::test]
+async fn reactivation_stands_when_post_seat_validation_still_reports_no_machine() {
+    let h = TestHarness::with_paid_state(BASE_NOW);
+    let signer = Arc::clone(&h.signer);
+    let validations = Arc::new(AtomicUsize::new(0));
+    let validations_c = Arc::clone(&validations);
+    let machine_posts = Arc::new(AtomicUsize::new(0));
+    let machine_posts_c = Arc::clone(&machine_posts);
+    h.transport
+        .set_sync_handler(move |req| match (req.method.as_str(), url_path(&req.url)) {
+            ("POST", p) if p.ends_with("/licenses/actions/validate-key") => {
+                let body = if validations_c.fetch_add(1, Ordering::SeqCst) == 0 {
+                    VALID_PAID_VALIDATION_BODY
+                } else {
+                    NO_MACHINE_VALIDATION_BODY
+                };
+                Ok(signer.sign_response(&req, 200, body, BASE_NOW))
+            }
+            ("POST", p) if p.ends_with("/machines") => {
+                machine_posts_c.fetch_add(1, Ordering::SeqCst);
+                Ok(signer.sign_response(&req, 201, r#"{"data":{"id":"machine-new"}}"#, BASE_NOW))
+            }
+            _ => Err("unexpected request".to_string()),
+        });
+
+    assert!(h.manager.ensure_valid_license().await);
+    assert_eq!(machine_posts.load(Ordering::SeqCst), 0);
+
+    let observed_machine = Arc::new(Mutex::new(None::<String>));
+    let observed_c = Arc::clone(&observed_machine);
+    let license_path = h.license_path.clone();
+    h.callbacks.set_hook(move |_, _| {
+        let bytes = std::fs::read(&license_path).expect("read saved state in callback");
+        let saved: LicenseState = serde_json::from_slice(&bytes).expect("decode state");
+        *observed_c.lock().unwrap() = saved.machine_id;
+    });
+
+    assert!(h.manager.ensure_valid_license().await);
+    assert_eq!(machine_posts.load(Ordering::SeqCst), 1);
+    assert_eq!(validations.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        observed_machine.lock().unwrap().as_deref(),
+        Some("machine-new")
+    );
+    let saved = h.saved_state();
+    assert_eq!(saved.machine_id.as_deref(), Some("machine-new"));
+    assert_eq!(saved.machine_reactivation_pending, Some(false));
+    assert_eq!(saved.status, LicenseStatus::Valid);
+    assert!(h.manager.is_service_allowed().await);
+}
+
 #[tokio::test]
 async fn machine_limit_blocks_service_and_activate_reads_numeric_limit() {
     // 1. Recurring validation hitting MACHINE_LIMIT_EXCEEDED persists invalid & pending.
@@ -1865,6 +1920,38 @@ async fn activation_and_policy_persistence_failures_preserve_state_notify_and_la
         assert!(!h.manager.ensure_valid_license().await);
         assert!(!h.manager.is_service_allowed().await);
     }
+}
+
+/// A seat lost while the license directory refuses writes cannot be reclaimed:
+/// nothing is sent, the denial is reported with the license still `valid`, and
+/// the stored machine stays untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn reactivation_with_unwritable_license_directory_reports_denial_and_keeps_machine() {
+    let h = TestHarness::with_paid_state(BASE_NOW);
+    h.manager.initialize().await;
+    let guard = DirPermissionGuard::lock_readonly(h.dir.path());
+    let signer = Arc::clone(&h.signer);
+    h.transport
+        .set_sync_handler(move |req| match (req.method.as_str(), url_path(&req.url)) {
+            ("POST", p) if p.ends_with("/licenses/actions/validate-key") => {
+                Ok(signer.sign_response(&req, 200, NO_MACHINE_VALIDATION_BODY, BASE_NOW))
+            }
+            ("POST", p) if p.ends_with("/machines") => {
+                Ok(signer.sign_response(&req, 201, r#"{"data":{"id":"machine-new"}}"#, BASE_NOW))
+            }
+            _ => Err("unexpected request".to_string()),
+        });
+
+    assert!(!h.manager.ensure_valid_license().await);
+    assert!(!h.manager.is_service_allowed().await);
+    assert_eq!(h.transport.request_count(), 0);
+    assert_eq!(h.callbacks.events(), vec![(LicenseStatus::Valid, false)]);
+    guard.restore();
+    let saved = h.saved_state();
+    assert_eq!(saved.machine_id.as_deref(), Some("machine-old"));
+    assert_eq!(saved.machine_reactivation_pending, Some(false));
+    assert_eq!(saved.status, LicenseStatus::Valid);
 }
 
 #[cfg(unix)]

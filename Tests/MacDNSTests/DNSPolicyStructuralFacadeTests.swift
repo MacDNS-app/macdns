@@ -146,10 +146,8 @@ final class DNSPolicyStructuralFacadeTests: XCTestCase {
         guard case .rejected = DNSPolicySemanticPolicy.failure(zones: [], overrides: rejected.dnsOverrides) else {
             return XCTFail("semantic admission must reject the 256-byte TXT value")
         }
-        guard case .rejected = MacDNSAgent.fullConfigAdmissionFailure(for: candidate(tooLong)) else {
-            return XCTFail("save admission must reject the 256-byte TXT value")
-        }
-        XCTAssertNil(MacDNSAgent.fullConfigAdmissionFailure(for: candidate(fits)))
+        let accepted = try XCTUnwrap(DNSPolicyStructuralPolicy.validateAndNormalize(candidate(fits)))
+        XCTAssertNil(DNSPolicySemanticPolicy.failure(zones: [], overrides: accepted.dnsOverrides))
     }
 
     func testUnreachableDylibIsAnExplicitFailureNotASwiftVerdict() {
@@ -163,12 +161,13 @@ final class DNSPolicyStructuralFacadeTests: XCTestCase {
 }
 
 /// Gate 5 (1B): the 700 000-number document passes the structural check on
-/// the three paths that run it in 1B, with the numbers at the top level and in
-/// an unknown key of an entry. On disk it is 16 100 007 bytes; Foundation
-/// writes it back as 102 200 007, above the 96 MiB `doc1` limit, so only the
-/// two-key projection lets it through. Since 1C the XPC and App fallback
-/// reads are path-backed, and the XPC read is proven within the App's
-/// bounded read deadline.
+/// the App's paths, with the numbers at the top level and in an unknown key of
+/// an entry. On disk it is 16 100 007 bytes; Foundation writes it back as
+/// 102 200 007, above the 96 MiB `doc1` limit, so only the two-key projection
+/// lets it through. Since 1C the XPC and App fallback reads are path-backed,
+/// and the XPC read is proven within the App's bounded read deadline. The
+/// Agent's start on this document is tested in `macdns-agent`
+/// (`start_keeps_a_policy_document_foundation_cannot_reencode`).
 final class DNSPolicyStructuralGate5Tests: XCTestCase {
     private enum Placement: CaseIterable {
         case topLevel
@@ -318,54 +317,6 @@ final class DNSPolicyStructuralGate5Tests: XCTestCase {
             try assertHoldsTheNumbers(editBase, placement)
 
             XCTAssertEqual(try Data(contentsOf: stateFile), document, "\(placement): the fallback changed the file")
-        }
-    }
-
-    /// Agent start: `startServices` reads the file for mutation, runs the
-    /// admission check and replays the policy into the resolver.
-    func testAgentStart() throws {
-        guard case .success = CoreDylib.shared.ensureLoaded() else {
-            return XCTFail("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
-        }
-        for placement in Placement.allCases {
-            let tempDir = try makeHermeticTempDir()
-            let (dohServer, blocklistServer) = try startLoopbackTestServers(tempDir: tempDir)
-            let port = try AgentTestEnvironment.allocateFreeLoopbackPort()
-            let env = AgentTestEnvironment.isolated(stateRoot: tempDir, resolverPort: port)
-            let agent = MacDNSAgent(environment: env)
-            defer {
-                _ = ResolverModule.shared.stop(force: true)
-                TestResolverHooks.resetAll()
-                dohServer.stop()
-                blocklistServer.stop()
-                ResolverModule.shared.configurePaths(.live)
-            }
-            try Self.document(placement).write(to: env.stateFile, options: .atomic)
-
-            let start = ContinuousClock.now
-            let started = expectation(description: "started \(placement)")
-            agent.startResolver { ok in
-                XCTAssertTrue(ok, "Agent start refused the \(placement) document")
-                started.fulfill()
-            }
-            wait(for: [started], timeout: 120)
-            report("Agent start", placement, start)
-
-            guard case .valid(let persisted) = StateFileLock.load(stateFile: env.stateFile) else {
-                return XCTFail("\(placement): state file unreadable after start")
-            }
-            let validated = try XCTUnwrap(
-                DNSPolicyStructuralPolicy.validateAndNormalize(persisted),
-                "\(placement)"
-            )
-            try assertKeepsTheNumbers(validated, placement)
-
-            let stopped = expectation(description: "stopped \(placement)")
-            agent.stopResolverForce(force: false) { ok in
-                XCTAssertTrue(ok)
-                stopped.fulfill()
-            }
-            wait(for: [stopped], timeout: 30)
         }
     }
 

@@ -19,7 +19,7 @@ use std::time::Duration;
 const MAX_HARDWARE_META_BYTES: usize = 1_048_576;
 
 /// Persistent lightweight Tokio runtime dedicated to license management.
-/// Independent of `dns_init`/`dns_shutdown` so license validation, activation,
+/// Independent of `dns_init_in_process`/`dns_shutdown` so license validation, activation,
 /// and retries continue across resolver restarts.
 static LICENSE_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 

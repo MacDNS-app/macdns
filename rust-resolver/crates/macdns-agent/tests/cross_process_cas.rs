@@ -13,6 +13,7 @@
 
 use macdns_agent::engine::{AgentEngine, AgentEngineConfig};
 use macdns_agent::network_ready::NetworkReadyGate;
+use macdns_agent::traits::LicenseAdmission;
 use macdns_agent::traits::{
     AgentClock, AgentPlatformHost, AgentResolverBackend, AllowlistListError,
     AllowlistResolverBackend, BlocklistResolverBackend, DarwinNotificationKind,
@@ -28,7 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
-const SNAPSHOT_OP: &str = "policy_build_runtime_snapshot";
+mod support;
+use support::{NoUpdateTransport, TestLicense};
+
 const MARKER: &str = "cas-marker.example";
 
 const DRIVER_STATE_FILE_KEY: &str = "MACDNS_CROSS_PROCESS_CAS_STATE_FILE";
@@ -105,18 +108,28 @@ impl AgentClock for FixedClock {
     }
 }
 
+/// Resolver that holds the first policy publication of the candidate once
+/// it is on disk, which happens inside the save while `state.json.lock` is held.
 struct BounceResolver {
     lifecycle: Mutex<ResolverLifecycleState>,
     session_gen: AtomicU64,
     reject_caa: AtomicBool,
+    state_file: PathBuf,
+    armed: AtomicBool,
+    holds: AtomicU64,
+    on_hold: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl BounceResolver {
-    fn new(reject_caa: bool) -> Self {
+    fn new(reject_caa: bool, state_file: PathBuf) -> Self {
         Self {
             lifecycle: Mutex::new(ResolverLifecycleState::Stopped),
             session_gen: AtomicU64::new(0),
             reject_caa: AtomicBool::new(reject_caa),
+            state_file,
+            armed: AtomicBool::new(false),
+            holds: AtomicU64::new(0),
+            on_hold: Mutex::new(None),
         }
     }
 }
@@ -178,6 +191,17 @@ impl AgentResolverBackend for BounceResolver {
         true
     }
     fn apply_policy_snapshot(&self, snapshot: &[u8]) -> Result<(), String> {
+        if std::str::from_utf8(snapshot).is_ok_and(|s| s.contains(MARKER))
+            && std::fs::read_to_string(&self.state_file)
+                .ok()
+                .is_some_and(|disk| disk.contains(MARKER))
+            && self.armed.swap(false, Ordering::SeqCst)
+        {
+            self.holds.fetch_add(1, Ordering::SeqCst);
+            if let Some(cb) = self.on_hold.lock().unwrap().take() {
+                cb();
+            }
+        }
         if self.reject_caa.load(Ordering::SeqCst)
             && std::str::from_utf8(snapshot).is_ok_and(|s| s.contains("caa.example"))
         {
@@ -304,27 +328,11 @@ impl Drop for SecondProcess {
     }
 }
 
-struct LockHoldHost {
+struct DirHost {
     dir: PathBuf,
-    state_file: PathBuf,
-    armed: AtomicBool,
-    holds: AtomicU64,
-    on_hold: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-impl LockHoldHost {
-    fn new(dir: PathBuf, state_file: PathBuf) -> Self {
-        Self {
-            dir,
-            state_file,
-            armed: AtomicBool::new(false),
-            holds: AtomicU64::new(0),
-            on_hold: Mutex::new(None),
-        }
-    }
-}
-
-impl AgentPlatformHost for LockHoldHost {
+impl AgentPlatformHost for DirHost {
     fn ensure_directories_exist(&self) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(self.dir.join("blocklists")).map_err(|e| e.to_string())?;
@@ -345,44 +353,6 @@ impl AgentPlatformHost for LockHoldHost {
         ProxyControlStateReport::default()
     }
     fn post_darwin_notification(&self, _: DarwinNotificationKind) {}
-    fn license_cached_service_allowed(&self) -> bool {
-        true
-    }
-    fn license_set_services_running(&self, _: bool) {}
-
-    fn config_validate_override(
-        &self,
-        meta: &[u8],
-        doc1: Option<&[u8]>,
-        doc2: Option<&[u8]>,
-    ) -> Option<Result<String, String>> {
-        let op = serde_json::from_slice::<Value>(meta)
-            .ok()
-            .and_then(|v| v["op"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        if op == SNAPSHOT_OP
-            && doc1
-                .and_then(|d| std::str::from_utf8(d).ok())
-                .is_some_and(|s| s.contains(MARKER))
-            && std::fs::read_to_string(&self.state_file)
-                .ok()
-                .is_some_and(|disk| disk.contains(MARKER))
-            && self.armed.swap(false, Ordering::SeqCst)
-        {
-            self.holds.fetch_add(1, Ordering::SeqCst);
-            if let Some(cb) = self.on_hold.lock().unwrap().take() {
-                cb();
-            }
-        }
-        Some(
-            config_abi::validate_json(
-                AbiPart::Bytes(meta),
-                doc1.map_or(AbiPart::Absent, AbiPart::Bytes),
-                doc2.map_or(AbiPart::Absent, AbiPart::Bytes),
-            )
-            .map_err(|e| e.to_string()),
-        )
-    }
 }
 
 fn override_entry(index: usize, domain: &str, qtype: &str, value: &str) -> Value {
@@ -415,7 +385,7 @@ fn candidate_payload(revision: i64, with_unparsable_caa: bool) -> Vec<u8> {
 
 fn setup_bounce_engine(
     reject_caa: bool,
-) -> (TempDir, TempDir, Arc<LockHoldHost>, Arc<AgentEngine>) {
+) -> (TempDir, TempDir, Arc<BounceResolver>, Arc<AgentEngine>) {
     let state_dir = TempDir::new().unwrap();
     let child_dir = TempDir::new().unwrap();
     let state_file = state_dir.path().join("state.json");
@@ -431,11 +401,10 @@ fn setup_bounce_engine(
     });
     std::fs::write(&state_file, serde_json::to_string_pretty(&initial).unwrap()).unwrap();
 
-    let host = Arc::new(LockHoldHost::new(
-        state_dir.path().to_path_buf(),
-        state_file.clone(),
-    ));
-    let resolver = Arc::new(BounceResolver::new(reject_caa));
+    let host = Arc::new(DirHost {
+        dir: state_dir.path().to_path_buf(),
+    });
+    let resolver = Arc::new(BounceResolver::new(reject_caa, state_file.clone()));
     let config = AgentEngineConfig::new(
         state_file,
         state_dir.path().join("blocklist_settings.json"),
@@ -447,22 +416,23 @@ fn setup_bounce_engine(
     );
     let engine = Arc::new(AgentEngine::new(
         config,
-        resolver as Arc<dyn AgentResolverBackend>,
-        Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
+        Arc::clone(&resolver) as Arc<dyn AgentResolverBackend>,
+        host as Arc<dyn AgentPlatformHost>,
         Arc::new(FixedClock),
         NetworkReadyGate::already_ready(),
-        None,
+        Arc::new(NoUpdateTransport),
         None,
     ));
+    engine.set_license_admission(Arc::new(TestLicense::new(true)) as Arc<dyn LicenseAdmission>);
     assert!(engine.start_services(true, None, None, false));
-    host.armed.store(true, Ordering::SeqCst);
-    (state_dir, child_dir, host, engine)
+    resolver.armed.store(true, Ordering::SeqCst);
+    (state_dir, child_dir, resolver, engine)
 }
 
 #[test]
 fn second_process_cas_waits_for_a_successful_agent_save() {
     let _guard = CROSS_PROCESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (_state_dir, child_dir, host, engine) = setup_bounce_engine(false);
+    let (_state_dir, child_dir, resolver, engine) = setup_bounce_engine(false);
     let revision = 1i64;
 
     let child_box = Arc::new(Mutex::new(Some(SecondProcess::new(
@@ -472,7 +442,7 @@ fn second_process_cas_waits_for_a_successful_agent_save() {
     ))));
     {
         let child_box = Arc::clone(&child_box);
-        *host.on_hold.lock().unwrap() = Some(Box::new(move || {
+        *resolver.on_hold.lock().unwrap() = Some(Box::new(move || {
             child_box
                 .lock()
                 .unwrap()
@@ -493,7 +463,7 @@ fn second_process_cas_waits_for_a_successful_agent_save() {
     let finished_while_held = child.finished_while_held;
     let (first, rebased) = child.finish();
 
-    assert_eq!(host.holds.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.holds.load(Ordering::SeqCst), 1);
     assert_eq!(ready_while_held, Some(true));
     assert_eq!(
         finished_while_held,
@@ -520,7 +490,7 @@ fn second_process_cas_waits_for_a_successful_agent_save() {
 #[test]
 fn second_process_cas_waits_for_a_failed_bounce_to_roll_back() {
     let _guard = CROSS_PROCESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (_state_dir, child_dir, host, engine) = setup_bounce_engine(true);
+    let (_state_dir, child_dir, resolver, engine) = setup_bounce_engine(true);
     let revision = 1i64;
 
     let child_box = Arc::new(Mutex::new(Some(SecondProcess::new(
@@ -530,7 +500,7 @@ fn second_process_cas_waits_for_a_failed_bounce_to_roll_back() {
     ))));
     {
         let child_box = Arc::clone(&child_box);
-        *host.on_hold.lock().unwrap() = Some(Box::new(move || {
+        *resolver.on_hold.lock().unwrap() = Some(Box::new(move || {
             child_box
                 .lock()
                 .unwrap()
@@ -554,7 +524,7 @@ fn second_process_cas_waits_for_a_failed_bounce_to_roll_back() {
     let finished_while_held = child.finished_while_held;
     let (first, rebased) = child.finish();
 
-    assert_eq!(host.holds.load(Ordering::SeqCst), 1);
+    assert_eq!(resolver.holds.load(Ordering::SeqCst), 1);
     assert_eq!(ready_while_held, Some(true));
     assert_eq!(
         finished_while_held,

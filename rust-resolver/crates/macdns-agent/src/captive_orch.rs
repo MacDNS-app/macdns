@@ -401,12 +401,6 @@ impl AgentEngine {
         }
     }
 
-    /// Wakes the captive orchestration worker so it re-evaluates its wall-clock
-    /// deadline immediately (useful in deterministic tests with a fake clock).
-    pub fn notify_captive_worker(&self) {
-        self.captive_orch.queue.cv.notify_all();
-    }
-
     /// Returns whether single-flight captive resolver preparation is currently active.
     pub fn is_preparing_captive_resolver(&self) -> bool {
         self.captive_orch
@@ -452,16 +446,6 @@ impl AgentEngine {
             trigger,
             callback_lifecycle_generation,
         });
-    }
-
-    /// Enqueues a connectivity recheck on the serialized captive worker.
-    pub fn enqueue_captive_recheck(
-        self: &Arc<Self>,
-        trigger: CaptiveRecheckTrigger,
-        callback_lifecycle_generation: u64,
-    ) {
-        self.ensure_captive_worker();
-        self.enqueue_captive_recheck_internal(trigger, callback_lifecycle_generation);
     }
 
     /// Arms the wall-clock approval expiry / restoration retry deadline.
@@ -913,15 +897,8 @@ impl AgentEngine {
                 if !is_network_ready_still_current() {
                     return;
                 }
-                if !self.host.on_network_ready(
-                    "direct-doh-healthy",
-                    intent.stop_generation,
-                    captured_outcome_gen,
-                    captured_network_ready_gen,
-                ) {
-                    self.network_ready_gate
-                        .mark_ready("direct-doh-healthy", Some(&is_network_ready_still_current));
-                }
+                self.network_ready_gate
+                    .mark_ready("direct-doh-healthy", Some(&is_network_ready_still_current));
             }
             CaptiveConnectivityOutcome::CompatibilityRequired { portal_cleared } => {
                 self.handle_network_compatibility_required(intent, portal_cleared);
@@ -2183,6 +2160,7 @@ mod tests {
     use super::*;
     use crate::engine::AgentEngineConfig;
     use crate::network_ready::NetworkReadyGate;
+    use crate::test_support::{NoUpdateTransport, TestLicense};
     use crate::traits::{
         AgentPlatformHost, AgentResolverBackend, AllowlistListError, AllowlistResolverBackend,
         BlocklistResolverBackend, CaptiveDetectorBackend, ProxyControlStateReport,
@@ -2464,10 +2442,6 @@ mod tests {
             ProxyControlStateReport::default()
         }
         fn post_darwin_notification(&self, _: DarwinNotificationKind) {}
-        fn license_cached_service_allowed(&self) -> bool {
-            true
-        }
-        fn license_set_services_running(&self, _: bool) {}
         fn current_network_identity(&self) -> Option<String> {
             self.identity.lock().unwrap().clone()
         }
@@ -2509,11 +2483,12 @@ mod tests {
                 Arc::clone(&host) as Arc<dyn AgentPlatformHost>,
                 Arc::clone(&clock) as Arc<dyn AgentClock>,
                 NetworkReadyGate::already_ready(),
-                None,
+                Arc::new(NoUpdateTransport),
                 None,
             )
             .with_captive_detector(detector),
         );
+        engine.set_license_admission(Arc::new(TestLicense::new(true)));
         engine.bootstrap_required_files();
         assert!(engine.start_services(true, None, None, false));
         engine.drain_captive_queue();

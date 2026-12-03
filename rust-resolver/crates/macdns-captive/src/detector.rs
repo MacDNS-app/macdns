@@ -344,31 +344,6 @@ impl CaptiveDetectorHandle {
         self.inner.notify.notify_one();
     }
 
-    pub fn set_config(&self, config: CaptivePortalConfig) {
-        let mut state = lock_state(&self.inner.state);
-        let confirmations_required = config.confirmations_required.max(1);
-        if confirmations_required != state.confirmation_tracker.confirmations_required() {
-            if let Ok(tracker) = CaptiveConnectivityConfirmationTracker::from_state(
-                confirmations_required,
-                state.confirmation_tracker.confirmed_outcome(),
-                state.confirmation_tracker.candidate(),
-                state.confirmation_tracker.candidate_streak(),
-            ) {
-                state.confirmation_tracker = tracker;
-            }
-        }
-        let max_captive_attempts =
-            i64::try_from(config.max_captive_polling_attempts).unwrap_or(i64::MAX);
-        if max_captive_attempts != state.captive_polling.max_attempts() {
-            state.captive_polling = CaptivePollingPhase::from_state(
-                max_captive_attempts,
-                state.captive_polling.attempts(),
-                state.captive_polling.is_exhausted(),
-            );
-        }
-        state.config = config;
-    }
-
     pub fn shutdown(&self) {
         {
             let mut state = lock_state(&self.inner.state);

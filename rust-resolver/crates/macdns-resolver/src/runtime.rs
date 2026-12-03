@@ -490,7 +490,7 @@ pub fn stop_runtime(drain_budget: Duration) {
 
 /// Hickory `Spawn` handle that enrolls background tasks (`DnsExchange` and the
 /// patched `h2` driver) into the owning `SessionScope`, falling back to the
-/// ambient Tokio runtime for unit tests built outside `dns_init`.
+/// ambient Tokio runtime for unit tests built outside `dns_init_in_process`.
 #[derive(Clone)]
 pub struct SessionRuntimeHandle {
     scope: Option<Arc<SessionScope>>,

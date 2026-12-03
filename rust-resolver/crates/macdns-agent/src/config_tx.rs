@@ -17,9 +17,9 @@ use macdns_config::abi::{self as config_abi, AbiPart};
 use macdns_config::base64;
 use macdns_config::file_lock;
 use macdns_config::json_codec::{self, JsonObject, RawJsonValue, RawNumber};
-use macdns_config::normalization::{self, AllowedDomain, HistoryError, HistorySettings};
+use macdns_config::normalization::{self, HistoryError};
 use macdns_config::policy_semantic::{OverrideInput, RuntimeSnapshot, ZoneInput};
-use macdns_config::policy_structural::{self, Uuid};
+use macdns_config::policy_structural;
 use macdns_config::state_file;
 use macdns_config::store_revision;
 use serde_json::{json, Value};
@@ -146,83 +146,6 @@ impl Drop for PreparedTxGuard {
             AbiPart::Absent,
             AbiPart::Absent,
         );
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PolicySnapshotBuildError {
-    Rejected(String),
-    Unavailable(String),
-}
-
-impl PolicySnapshotBuildError {
-    pub(crate) fn reason(&self) -> &str {
-        match self {
-            Self::Rejected(reason) | Self::Unavailable(reason) => reason,
-        }
-    }
-}
-
-enum AdmissionError {
-    Rejected(String),
-    Unavailable(String),
-}
-
-fn project_keys_json(document: &JsonObject, keys: &[&str]) -> Vec<u8> {
-    let mut projected = JsonObject::default();
-    for key in keys {
-        if let Some(value) = document.get(key) {
-            projected.set(key, value.clone());
-        }
-    }
-    json_codec::to_lexeme_json_text(
-        &RawJsonValue::Object(projected),
-        config_abi::MAX_DOC_BYTES,
-        false,
-    )
-    .unwrap_or_else(|| "{}".to_owned())
-    .into_bytes()
-}
-
-fn parse_host_envelope(raw: &str, op: &str) -> Result<Value, String> {
-    let envelope: Value =
-        serde_json::from_str(raw).map_err(|err| format!("{op} returned malformed JSON: {err}"))?;
-    if envelope["ok"] != json!(true) {
-        let msg = envelope["error"]["message"]
-            .as_str()
-            .unwrap_or("unknown protocol error");
-        return Err(format!("{op} protocol error: {msg}"));
-    }
-    Ok(envelope["data"].clone())
-}
-
-fn parse_host_history_verdict(raw: &str) -> Result<Result<HistorySettings, String>, String> {
-    let data = parse_host_envelope(raw, "validate_history_settings")?;
-    let Some(obj) = data.as_object() else {
-        return Err("validate_history_settings answered outside its schema".to_owned());
-    };
-    let (Some(err_val), Some(settings_val)) = (obj.get("error"), obj.get("settings")) else {
-        return Err("validate_history_settings answered outside its schema".to_owned());
-    };
-    match (err_val, settings_val) {
-        (Value::String(msg), Value::Null) => Ok(Err(msg.clone())),
-        (Value::Null, Value::Object(settings)) => {
-            let (Some(enabled), Some(retention_days), Some(popular_count), Some(popular_days)) = (
-                settings.get("enabled").and_then(Value::as_bool),
-                settings.get("retention_days").and_then(Value::as_i64),
-                settings.get("popular_count").and_then(Value::as_i64),
-                settings.get("popular_days").and_then(Value::as_i64),
-            ) else {
-                return Err("validate_history_settings answered outside its schema".to_owned());
-            };
-            Ok(Ok(HistorySettings {
-                enabled,
-                retention_days,
-                popular_count,
-                popular_days,
-            }))
-        }
-        _ => Err("validate_history_settings answered outside its schema".to_owned()),
     }
 }
 
@@ -358,19 +281,12 @@ impl AgentEngine {
     }
 
     fn save_full_config_locked(&self, payload_bytes: &[u8]) -> FullConfigSaveResponse {
-        let client_doc = match self.validate_admission_with_host(payload_bytes) {
+        let client_doc = match full_config_admission_failure(payload_bytes) {
             Ok(doc) => doc,
-            Err(AdmissionError::Rejected(reason)) => {
+            Err(reason) => {
                 log::warn!("Configuration save rejected: {reason}");
                 return FullConfigSaveResponse::rejected(
                     FullConfigSaveRejectionReason::InvalidConfiguration,
-                    None,
-                );
-            }
-            Err(AdmissionError::Unavailable(reason)) => {
-                log::error!("Configuration save refused: {reason}");
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::PersistenceFailure,
                     None,
                 );
             }
@@ -516,30 +432,8 @@ impl AgentEngine {
             RawJsonValue::Number(RawNumber::from(next_revision)),
         );
 
-        let candidate_allowlist = match self.classify_allowlist_with_host(&accepted_config) {
-            Ok(classification) => classification,
-            Err(reason) => {
-                log::error!(
-                    "Configuration save refused: candidate allowlist not validated: {reason}"
-                );
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::PersistenceFailure,
-                    Some(persisted_revision),
-                );
-            }
-        };
-        let previous_allowlist = match self.classify_allowlist_with_host(&old_config) {
-            Ok(classification) => classification,
-            Err(reason) => {
-                log::error!(
-                    "Configuration save refused: persisted allowlist not validated: {reason}"
-                );
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::PersistenceFailure,
-                    Some(persisted_revision),
-                );
-            }
-        };
+        let candidate_allowlist = allowlist_ops::classify_allowlist(&accepted_config);
+        let previous_allowlist = allowlist_ops::classify_allowlist(&old_config);
 
         let (snap_lifecycle, snap_stop, transition_in_progress, resolver_running) = {
             let state = self.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -558,27 +452,18 @@ impl AgentEngine {
         let old_options = policies::resolver_options_from_config(&old_config);
         let pending_options = policies::resolver_options_from_config(&accepted_config);
 
-        let history_change =
-            match self.history_settings_outcome_with_host(&old_config, &accepted_config) {
-                HistorySettingsOutcome::Unchanged => None,
-                HistorySettingsOutcome::Apply(settings) => Some(settings),
-                HistorySettingsOutcome::Rejected { reason } => {
-                    log::warn!("Configuration save rejected: {reason}");
-                    return FullConfigSaveResponse::rejected(
-                        FullConfigSaveRejectionReason::InvalidConfiguration,
-                        Some(persisted_revision),
-                    );
-                }
-                HistorySettingsOutcome::Unavailable { reason } => {
-                    log::error!(
-                    "Configuration save refused: lookup history settings not validated: {reason}"
+        let history_change = match policies::history_settings_outcome(&old_config, &accepted_config)
+        {
+            HistorySettingsOutcome::Unchanged => None,
+            HistorySettingsOutcome::Apply(settings) => Some(settings),
+            HistorySettingsOutcome::Rejected { reason } => {
+                log::warn!("Configuration save rejected: {reason}");
+                return FullConfigSaveResponse::rejected(
+                    FullConfigSaveRejectionReason::InvalidConfiguration,
+                    Some(persisted_revision),
                 );
-                    return FullConfigSaveResponse::rejected(
-                        FullConfigSaveRejectionReason::PersistenceFailure,
-                        Some(persisted_revision),
-                    );
-                }
-            };
+            }
+        };
 
         let provider_knob_changed = policies::provider_knob_differs(&old_config, &accepted_config);
 
@@ -607,35 +492,20 @@ impl AgentEngine {
         }
 
         // Build both policy snapshots before writing `state.json`.
-        let previous_policy = match self.build_runtime_policy_snapshot_with_host(&old_config) {
+        let previous_policy = match build_runtime_policy_snapshot(&old_config) {
             Ok(snapshot) => Some(snapshot),
-            Err(PolicySnapshotBuildError::Rejected(reason)) => {
+            Err(reason) => {
                 log::error!("Persisted overrides/zones have no runtime snapshot: {reason}");
                 None
             }
-            Err(PolicySnapshotBuildError::Unavailable(reason)) => {
-                log::error!("Configuration save refused: persisted DNS policy not built: {reason}");
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::PersistenceFailure,
-                    Some(persisted_revision),
-                );
-            }
         };
-        let candidate_policy = match self.build_runtime_policy_snapshot_with_host(&accepted_config)
-        {
+        let candidate_policy = match build_runtime_policy_snapshot(&accepted_config) {
             Ok(snapshot) => Some(snapshot),
-            Err(PolicySnapshotBuildError::Rejected(reason)) => {
+            Err(reason) => {
                 log::error!(
                     "resolver: overrides/zones candidate rejected — previous overrides and zones retained: {reason}"
                 );
                 None
-            }
-            Err(PolicySnapshotBuildError::Unavailable(reason)) => {
-                log::error!("Configuration save refused: DNS policy snapshot not built: {reason}");
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::PersistenceFailure,
-                    Some(persisted_revision),
-                );
             }
         };
 
@@ -992,251 +862,6 @@ impl AgentEngine {
                 "DNS remains stopped: concurrent lifecycle request interrupted rollback restart"
             );
             let _ = self.stop_all_services(false, false, None, false);
-        }
-    }
-
-    pub(crate) fn build_runtime_policy_snapshot_with_host(
-        &self,
-        document: &JsonObject,
-    ) -> Result<Vec<u8>, PolicySnapshotBuildError> {
-        let doc1 = project_keys_json(document, &["customZones", "dnsOverrides"]);
-        let Some(host_result) = self.host.config_validate_override(
-            br#"{"op":"policy_build_runtime_snapshot"}"#,
-            Some(&doc1),
-            None,
-        ) else {
-            return build_runtime_policy_snapshot(document)
-                .map_err(PolicySnapshotBuildError::Rejected);
-        };
-        let raw = host_result.map_err(PolicySnapshotBuildError::Unavailable)?;
-        let data = parse_host_envelope(&raw, "policy_build_runtime_snapshot")
-            .map_err(PolicySnapshotBuildError::Unavailable)?;
-        let Some(obj) = data.as_object() else {
-            return Err(PolicySnapshotBuildError::Unavailable(
-                "policy_build_runtime_snapshot answered outside its schema".to_owned(),
-            ));
-        };
-        match (obj.get("error"), obj.get("document_b64")) {
-            (Some(Value::String(reason)), Some(Value::Null)) => {
-                Err(PolicySnapshotBuildError::Rejected(reason.clone()))
-            }
-            (Some(Value::Null), Some(Value::String(encoded))) => base64::decode(encoded)
-                .ok_or_else(|| {
-                    PolicySnapshotBuildError::Unavailable(
-                        "policy_build_runtime_snapshot returned invalid base64".to_owned(),
-                    )
-                }),
-            _ => Err(PolicySnapshotBuildError::Unavailable(
-                "policy_build_runtime_snapshot answered outside its schema".to_owned(),
-            )),
-        }
-    }
-
-    fn validate_admission_with_host(
-        &self,
-        payload_bytes: &[u8],
-    ) -> Result<JsonObject, AdmissionError> {
-        let document = parse_json_object(payload_bytes).map_err(AdmissionError::Rejected)?;
-        if let Some(key) = history_integer_written_as_float(&document) {
-            return Err(AdmissionError::Rejected(
-                HistoryError::WrongType { key }.to_string(),
-            ));
-        }
-
-        let doc1 = project_keys_json(&document, &["customZones", "dnsOverrides"]);
-        let Some(structural_result) = self.host.config_validate_override(
-            br#"{"op":"policy_validate_structural"}"#,
-            Some(&doc1),
-            None,
-        ) else {
-            validate_dns_policy(&document).map_err(AdmissionError::Rejected)?;
-            return Ok(document);
-        };
-
-        let raw = structural_result.map_err(AdmissionError::Unavailable)?;
-        let data = parse_host_envelope(&raw, "policy_validate_structural")
-            .map_err(AdmissionError::Unavailable)?;
-        let Some(obj) = data.as_object() else {
-            return Err(AdmissionError::Unavailable(
-                "policy_validate_structural answered outside its schema".to_owned(),
-            ));
-        };
-        let encoded = match (obj.get("error"), obj.get("document_b64")) {
-            (Some(Value::String(_)), Some(Value::Null)) => {
-                return Err(AdmissionError::Rejected(
-                    "malformed customZones or dnsOverrides".to_owned(),
-                ));
-            }
-            (Some(Value::Null), Some(Value::String(encoded))) => encoded,
-            _ => {
-                return Err(AdmissionError::Unavailable(
-                    "policy_validate_structural answered outside its schema".to_owned(),
-                ));
-            }
-        };
-        let canonical_bytes = base64::decode(encoded).ok_or_else(|| {
-            AdmissionError::Unavailable("policy_validate_structural returned bad base64".to_owned())
-        })?;
-        let canonical: Value = serde_json::from_slice(&canonical_bytes).map_err(|_| {
-            AdmissionError::Unavailable("policy_validate_structural returned bad JSON".to_owned())
-        })?;
-        let zones: Vec<Value> = canonical["customZones"]
-            .as_array()
-            .ok_or_else(|| {
-                AdmissionError::Unavailable(
-                    "policy_validate_structural missing customZones".to_owned(),
-                )
-            })?
-            .iter()
-            .map(|entry| {
-                json!({
-                    "domain": entry["domain"],
-                    "forwardIP": entry["forwardIP"],
-                    "enabled": entry["enabled"],
-                })
-            })
-            .collect();
-        let overrides: Vec<Value> = canonical["dnsOverrides"]
-            .as_array()
-            .ok_or_else(|| {
-                AdmissionError::Unavailable(
-                    "policy_validate_structural missing dnsOverrides".to_owned(),
-                )
-            })?
-            .iter()
-            .map(|entry| {
-                json!({
-                    "domain": entry["domain"],
-                    "qtype": entry["qtype"],
-                    "value": entry["value"],
-                    "enabled": entry["enabled"],
-                })
-            })
-            .collect();
-        let sem_doc = json!({
-            "customZones": zones,
-            "dnsOverrides": overrides,
-        })
-        .to_string();
-
-        let Some(semantic_result) = self.host.config_validate_override(
-            br#"{"op":"policy_validate_semantic_entries"}"#,
-            Some(sem_doc.as_bytes()),
-            None,
-        ) else {
-            validate_dns_policy(&document).map_err(AdmissionError::Rejected)?;
-            return Ok(document);
-        };
-        let sem_raw = semantic_result.map_err(AdmissionError::Unavailable)?;
-        let sem_data = parse_host_envelope(&sem_raw, "policy_validate_semantic_entries")
-            .map_err(AdmissionError::Unavailable)?;
-        let Some(sem_obj) = sem_data.as_object() else {
-            return Err(AdmissionError::Unavailable(
-                "policy_validate_semantic_entries answered outside its schema".to_owned(),
-            ));
-        };
-        match sem_obj.get("error") {
-            Some(Value::Null) => Ok(document),
-            Some(Value::String(reason)) => Err(AdmissionError::Rejected(reason.clone())),
-            _ => Err(AdmissionError::Unavailable(
-                "policy_validate_semantic_entries answered outside its schema".to_owned(),
-            )),
-        }
-    }
-
-    fn classify_allowlist_with_host(
-        &self,
-        document: &JsonObject,
-    ) -> Result<AllowlistClassification, String> {
-        let doc1 = project_keys_json(document, &["allowlist"]);
-        let Some(host_result) =
-            self.host
-                .config_store_override(br#"{"op":"validate_allowlist"}"#, Some(&doc1), None)
-        else {
-            return Ok(allowlist_ops::classify_allowlist(document));
-        };
-        let raw = host_result?;
-        let data = parse_host_envelope(&raw, "validate_allowlist")?;
-        let Some(obj) = data.as_object() else {
-            return Err("validate_allowlist answered outside its schema".to_owned());
-        };
-        let (Some(status_val), Some(domains_val)) = (obj.get("status"), obj.get("domains")) else {
-            return Err("validate_allowlist answered outside its schema".to_owned());
-        };
-        match (status_val.as_str(), domains_val) {
-            (Some("missing"), Value::Null) => Ok(AllowlistClassification::Missing),
-            (Some("invalid"), Value::Null) => Ok(AllowlistClassification::Invalid),
-            (Some("valid"), Value::Array(entries)) => {
-                let mut domains = Vec::with_capacity(entries.len());
-                for entry in entries {
-                    let (Some(raw_id), Some(domain), Some(enabled)) = (
-                        entry.get("id").and_then(Value::as_str),
-                        entry.get("domain").and_then(Value::as_str),
-                        entry.get("enabled").and_then(Value::as_bool),
-                    ) else {
-                        return Err("validate_allowlist answered outside its schema".to_owned());
-                    };
-                    let Some(id) = Uuid::parse(raw_id) else {
-                        return Err("validate_allowlist answered outside its schema".to_owned());
-                    };
-                    domains.push(AllowedDomain {
-                        id,
-                        domain: domain.to_owned(),
-                        enabled,
-                    });
-                }
-                Ok(AllowlistClassification::Valid(domains))
-            }
-            _ => Err("validate_allowlist answered outside its schema".to_owned()),
-        }
-    }
-
-    fn history_settings_outcome_with_host(
-        &self,
-        old: &JsonObject,
-        new: &JsonObject,
-    ) -> HistorySettingsOutcome {
-        const KEYS: &[&str] = &[
-            normalization::HISTORY_ENABLED_KEY,
-            normalization::HISTORY_RETENTION_DAYS_KEY,
-            normalization::HISTORY_POPULAR_COUNT_KEY,
-            normalization::HISTORY_POPULAR_DAYS_KEY,
-        ];
-        let new_doc = project_keys_json(new, KEYS);
-        let Some(new_res) = self.host.config_store_override(
-            br#"{"op":"validate_history_settings"}"#,
-            Some(&new_doc),
-            None,
-        ) else {
-            return policies::history_settings_outcome(old, new);
-        };
-        let pending = match new_res.and_then(|raw| parse_host_history_verdict(&raw)) {
-            Ok(Ok(settings)) => settings,
-            Ok(Err(reason)) => return HistorySettingsOutcome::Rejected { reason },
-            Err(reason) => return HistorySettingsOutcome::Unavailable { reason },
-        };
-
-        let old_doc = project_keys_json(old, KEYS);
-        let Some(old_res) = self.host.config_store_override(
-            br#"{"op":"validate_history_settings"}"#,
-            Some(&old_doc),
-            None,
-        ) else {
-            return policies::history_settings_outcome(old, new);
-        };
-        let previous = match old_res.and_then(|raw| parse_host_history_verdict(&raw)) {
-            Ok(Ok(settings)) => Some(settings),
-            Ok(Err(_)) => None,
-            Err(reason) => {
-                return HistorySettingsOutcome::Unavailable {
-                    reason: format!("previous settings: {reason}"),
-                };
-            }
-        };
-        if previous == Some(pending) {
-            HistorySettingsOutcome::Unchanged
-        } else {
-            HistorySettingsOutcome::Apply(pending)
         }
     }
 

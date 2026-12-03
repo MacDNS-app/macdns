@@ -14,61 +14,6 @@ public enum LicenseStatus: String, Codable, Sendable {
     case unknown  // Initial state before first check
 }
 
-// MARK: - Validation Receipt
-
-/// A `validate-key` answer as Keygen signed it: the body and the two signed
-/// headers that cannot be recomputed from it. It is stored in `license.json`
-/// so an offline start can prove the last validation. The fields next to it
-/// prove nothing, because the file is user-writable.
-public struct LicenseValidationReceipt: Codable, Equatable, Sendable {
-    public let body: Data
-    public let date: String
-    public let signature: String
-
-    public init(body: Data, date: String, signature: String) {
-        self.body = body
-        self.date = date
-        self.signature = signature
-    }
-}
-
-// MARK: - License State (Persisted)
-
-/// Persisted in license.json.
-public struct LicenseState: Codable, Sendable {
-    public var licenseKey: String?
-    public var licenseId: String?  // keygen.sh license UUID
-    public var machineId: String?  // keygen.sh machine UUID
-    public var status: LicenseStatus
-    public var expiresAt: Date?  // Source of truth from API (both trial and paid)
-    public var lastValidatedAt: Date?
-    public var deactivationPending: Bool?
-    public var machineReactivationPending: Bool?
-    public var validationReceipt: LicenseValidationReceipt?
-
-    public init(
-        licenseKey: String? = nil,
-        licenseId: String? = nil,
-        machineId: String? = nil,
-        status: LicenseStatus = .unknown,
-        expiresAt: Date? = nil,
-        lastValidatedAt: Date? = nil,
-        deactivationPending: Bool? = false,
-        machineReactivationPending: Bool? = false,
-        validationReceipt: LicenseValidationReceipt? = nil
-    ) {
-        self.licenseKey = licenseKey
-        self.licenseId = licenseId
-        self.machineId = machineId
-        self.status = status
-        self.expiresAt = expiresAt
-        self.lastValidatedAt = lastValidatedAt
-        self.deactivationPending = deactivationPending
-        self.machineReactivationPending = machineReactivationPending
-        self.validationReceipt = validationReceipt
-    }
-}
-
 // MARK: - License Info (XPC Transfer)
 
 public struct LicenseInfo: Codable, Sendable {

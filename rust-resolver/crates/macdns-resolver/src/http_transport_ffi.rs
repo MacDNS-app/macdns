@@ -17,13 +17,9 @@
 use macdns_agent::traits::{
     BoxFuture as AgentBoxFuture, UpdateHttpError, UpdateHttpResponse, UpdateHttpTransport,
 };
-#[cfg(test)]
-use macdns_agent::update_checker::ReqwestUpdateHttpTransport;
 use macdns_captive::http_parse::TransportErrorKind;
 use macdns_captive::http_probe::{CaptiveHttpRawResponse, CaptiveHttpTransport};
 use macdns_config::base64;
-#[cfg(test)]
-use macdns_license::client::ReqwestKeygenTransport;
 use macdns_license::client::{
     rewrite_url_with_override, BoxFuture, KeygenHttpRequest, KeygenHttpResponse,
     KeygenHttpTransport, MAX_KEYGEN_RESPONSE_BYTES,
@@ -322,36 +318,18 @@ pub struct DynamicFfiKeygenHttpTransport {
     cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
     base_url_override: Option<String>,
     expected_host: String,
-    #[cfg(test)]
-    fallback: Option<ReqwestKeygenTransport>,
 }
 
 impl DynamicFfiKeygenHttpTransport {
     pub fn new(
         cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
-        #[allow(unused_variables)] timeout: Duration,
         base_url_override: Option<String>,
         expected_host: String,
     ) -> Self {
-        let base_url_override = base_url_override.filter(|s| !s.is_empty());
-        #[cfg(test)]
-        let fallback = match ReqwestKeygenTransport::new(
-            timeout.max(Duration::from_millis(100)),
-            base_url_override.clone(),
-            expected_host.clone(),
-        ) {
-            Ok(client) => Some(client),
-            Err(error) => {
-                log::warn!("license reqwest fallback init failed: {error}");
-                None
-            }
-        };
         Self {
             cb_provider,
-            base_url_override,
+            base_url_override: base_url_override.filter(|s| !s.is_empty()),
             expected_host,
-            #[cfg(test)]
-            fallback,
         }
     }
 }
@@ -370,10 +348,6 @@ impl KeygenHttpTransport for DynamicFfiKeygenHttpTransport {
                     self.expected_host.clone(),
                 );
                 return transport.send(request).await;
-            }
-            #[cfg(test)]
-            if let Some(fallback) = self.fallback.as_ref() {
-                return fallback.send(request).await;
             }
             Err("No platform HTTP transport callback registered for license request".to_string())
         })
@@ -440,25 +414,11 @@ const MAX_UPDATE_APPCAST_BYTES: usize = 512 * 1024;
 /// Fails closed in production if no callback is registered.
 pub struct FfiUpdateHttpTransport {
     cb_provider: fn() -> Option<PlatformHttpTransportCallback>,
-    #[cfg(test)]
-    fallback: Option<ReqwestUpdateHttpTransport>,
 }
 
 impl FfiUpdateHttpTransport {
     pub fn new(cb_provider: fn() -> Option<PlatformHttpTransportCallback>) -> Self {
-        #[cfg(test)]
-        let fallback = match ReqwestUpdateHttpTransport::new() {
-            Ok(client) => Some(client),
-            Err(error) => {
-                log::warn!("update checker reqwest fallback init failed: {error}");
-                None
-            }
-        };
-        Self {
-            cb_provider,
-            #[cfg(test)]
-            fallback,
-        }
+        Self { cb_provider }
     }
 }
 
@@ -505,11 +465,6 @@ impl UpdateHttpTransport for FfiUpdateHttpTransport {
                     )),
                     Err(PlatformHttpError::Network(msg)) => Err(UpdateHttpError::Transport(msg)),
                 };
-            }
-
-            #[cfg(test)]
-            if let Some(fallback) = self.fallback.as_ref() {
-                return fallback.get(url, timeout).await;
             }
             Err(UpdateHttpError::Transport(
                 "No platform HTTP transport callback registered for update check".to_string(),

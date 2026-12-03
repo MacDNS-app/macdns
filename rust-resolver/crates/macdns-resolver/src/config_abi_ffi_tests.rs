@@ -281,7 +281,7 @@ fn protocol_fixtures_match_the_export() {
 }
 
 /// The Settings ops answer their `validate-<op>.json` vectors through the C
-/// export exactly as through `macdns_config::abi`, before `dns_init`.
+/// export exactly as through `macdns_config::abi`, before `dns_init_in_process`.
 #[test]
 fn settings_op_fixtures_match_the_export() {
     let dir = concat!(
@@ -314,7 +314,7 @@ fn settings_op_fixtures_match_the_export() {
 
 /// The semantic policy ops answer every `validate-<op>.json` vector through
 /// the C export, documents included, exactly as `macdns_config::abi` answers
-/// it, before `dns_init`. `macdns_config` checks those answers against the
+/// it, before `dns_init_in_process`. `macdns_config` checks those answers against the
 /// fixture columns.
 #[test]
 fn policy_op_fixtures_cross_the_export_intact() {
@@ -363,7 +363,7 @@ fn policy_op_fixtures_cross_the_export_intact() {
 
 /// `policy_validate_structural` answers every fixture vector through the C
 /// export exactly as through `macdns_config::abi`, the exact `doc1_text`
-/// bytes and the base64 document included, before `dns_init`.
+/// bytes and the base64 document included, before `dns_init_in_process`.
 #[test]
 fn structural_policy_fixtures_cross_the_export_intact() {
     let path = concat!(
