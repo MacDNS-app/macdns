@@ -1883,27 +1883,31 @@ async fn process_hedge_outcome(
             }
             let mut first_msg = message_from_lookup(tx_id, name, qtype, &result.first);
             echo_request_flags(&mut first_msg, request);
-            // DNS-rebinding defense: strip private-space A/AAAA from public
-            // answers. Only the hedge path does this, because forward-zone
-            // and override answers are operator-configured and may carry
-            // private IPs. When every record was private the reply is NODATA.
+            // DNS-rebinding defense: strip blocked private-space A/AAAA/SVCB
+            // hints from public answers according to the configured rebinding
+            // policy. Forward-zone and override answers never come here.
             let mut cacheable = true;
-            if crate::config::BLOCK_REBINDING {
-                let filter = crate::rebinding::filter_rebindable_records(&mut first_msg);
-                if filter.changed() {
-                    log::info!(
-                        "rebinding: stripped {} private address records for {} {:?}",
-                        filter.stripped_addresses,
-                        domain_trim,
-                        qtype
-                    );
-                    // EDE 17 (Filtered) shows the strip to clients.
+            let mut rebinding_blocked_rule: Option<String> = None;
+            let rebinding_policy = crate::config::current();
+            let filter = crate::rebinding::filter_rebindable_records_with_policy(
+                &mut first_msg,
+                domain_trim,
+                &rebinding_policy.rebinding,
+            );
+            if filter.changed() {
+                log::info!(
+                    "rebinding: stripped {} private address records for {} {:?}",
+                    filter.stripped_addresses,
+                    domain_trim,
+                    qtype
+                );
+                // EDE 17 (Filtered) shows the strip to clients.
+                attach_ede(&mut first_msg, EDE_FILTERED, "private-address filter");
+                if filter.all_useful_answers_stripped() {
+                    first_msg = build_local_nodata(tx_id, name, qtype, request, name);
                     attach_ede(&mut first_msg, EDE_FILTERED, "private-address filter");
-                    if filter.all_useful_answers_stripped() {
-                        first_msg = build_local_nodata(tx_id, name, qtype, request, name);
-                        attach_ede(&mut first_msg, EDE_FILTERED, "private-address filter");
-                        cacheable = false;
-                    }
+                    cacheable = false;
+                    rebinding_blocked_rule = Some(filter.summary_rule());
                 }
             }
             let provider_name = state
@@ -1936,10 +1940,18 @@ async fn process_hedge_outcome(
                 );
             }
 
-            (
-                first_msg,
-                ReplyOrigin::upstream(Route::Provider, provider_name),
-            )
+            let origin = if let Some(rule) = rebinding_blocked_rule {
+                ReplyOrigin {
+                    route: Route::Rebinding,
+                    provider: None,
+                    block: Some((rule, "rebinding".into())),
+                    log_source: Some("rebinding".into()),
+                }
+            } else {
+                ReplyOrigin::upstream(Route::Provider, provider_name)
+            };
+
+            (first_msg, origin)
         }
         Err(e) => match e {
             HedgeError::AllFailed {
@@ -2717,7 +2729,11 @@ fn apply_background_rebinding_filter(
     qtype: RecordType,
     source: &str,
 ) -> bool {
-    let filter = crate::rebinding::filter_rebindable_records(msg);
+    let cfg = crate::config::current();
+    let domain = name.to_utf8();
+    let domain_trim = domain.trim_end_matches('.');
+    let filter =
+        crate::rebinding::filter_rebindable_records_with_policy(msg, domain_trim, &cfg.rebinding);
     if !filter.changed() {
         return true;
     }
@@ -2814,9 +2830,7 @@ async fn prefetch_refill(
         return PrefetchOutcome::Aborted;
     }
     let mut msg = message_from_lookup(0, &name, qtype, &result.first);
-    if crate::config::BLOCK_REBINDING
-        && !apply_background_rebinding_filter(&mut msg, &name, qtype, "prefetch")
-    {
+    if !apply_background_rebinding_filter(&mut msg, &name, qtype, "prefetch") {
         return PrefetchOutcome::NotRefilled;
     }
     let provider_name = state
@@ -3270,9 +3284,7 @@ async fn background_refine(
             let mut msg = message_from_lookup(0, &name, qtype, &lookup);
             // The refine winner can be a different provider whose answer
             // carries private IPs the fast path never saw.
-            if crate::config::BLOCK_REBINDING
-                && !apply_background_rebinding_filter(&mut msg, &name, qtype, "refinement")
-            {
+            if !apply_background_rebinding_filter(&mut msg, &name, qtype, "refinement") {
                 return;
             }
             let ttl = positive_cache_ttl(&msg);

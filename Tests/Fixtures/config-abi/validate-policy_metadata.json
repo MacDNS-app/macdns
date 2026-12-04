@@ -199,6 +199,27 @@
           "TXT",
           "PTR",
           "NS"
+        ],
+        "rebinding_default_blocked_range_ids": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_default_enabled": true,
+        "rebinding_range_ids": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
         ]
       }
     }

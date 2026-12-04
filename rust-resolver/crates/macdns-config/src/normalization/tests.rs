@@ -25,8 +25,8 @@ fn normalized(candidate: &str, persisted: Option<&str>) -> JsonObject {
 }
 
 #[test]
-fn defaults_hold_the_eighteen_shipped_values() {
-    assert_eq!(defaults().len(), 18);
+fn defaults_hold_the_twenty_one_shipped_values() {
+    assert_eq!(defaults().len(), 21);
     assert_eq!(
         canonical(&RawJsonValue::Object(defaults())),
         concat!(
@@ -35,9 +35,53 @@ fn defaults_hold_the_eighteen_shipped_values() {
             r#""dohDispatchMode":"staggeredParallel","dohProviders":["cloudflare","google","quad9"],"#,
             r#""isEnabled":false,"logQueriesEnabled":false,"logRepliesEnabled":false,"#,
             r#""popularPrefetchCount":0,"popularPrefetchDays":7,"prefetchEnabled":true,"#,
-            r#""queryHistoryEnabled":true,"queryHistoryRetentionDays":30,"serveExpiredEnabled":true}"#
+            r#""queryHistoryEnabled":true,"queryHistoryRetentionDays":30,"#,
+            r#""rebindingAllowedDomains":[],"#,
+            r#""rebindingBlockedRanges":["rfc1918_10","rfc1918_172","rfc1918_192","cgnat","loopback","link_local","ipv6_ula","special_use"],"#,
+            r#""rebindingProtectionEnabled":true,"serveExpiredEnabled":true}"#
         )
     );
+}
+
+#[test]
+fn rebinding_ranges_normalize_canonical_order_and_allow_empty() {
+    let merged = normalized(
+        r#"{"rebindingBlockedRanges":["loopback","rfc1918_10","bogus","loopback"]}"#,
+        None,
+    );
+    assert_eq!(
+        member(&merged, "rebindingBlockedRanges"),
+        r#"["rfc1918_10","loopback"]"#
+    );
+
+    let cleared = normalized(r#"{"rebindingBlockedRanges":[]}"#, None);
+    assert_eq!(member(&cleared, "rebindingBlockedRanges"), "[]");
+
+    let wrong_type = normalized(r#"{"rebindingBlockedRanges":"rfc1918_10"}"#, None);
+    assert_eq!(
+        member(&wrong_type, "rebindingBlockedRanges"),
+        r#"["rfc1918_10","rfc1918_172","rfc1918_192","cgnat","loopback","link_local","ipv6_ula","special_use"]"#
+    );
+}
+
+#[test]
+fn rebinding_allowed_domains_uses_allowlist_entry_grammar() {
+    assert_eq!(rebinding_allowed_domains(&object("{}")), Allowlist::Missing);
+    assert_eq!(
+        rebinding_allowed_domains(&object(r#"{"rebindingAllowedDomains":"bad"}"#)),
+        Allowlist::Invalid
+    );
+    let doc = object(
+        r#"{"rebindingAllowedDomains":[{"id":"abcdefab-cdef-abcd-efab-000000000010","domain":"*.corp.example","enabled":true}]}"#,
+    );
+    match rebinding_allowed_domains(&doc) {
+        Allowlist::Valid(entries) => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].domain, "*.corp.example");
+            assert!(entries[0].enabled);
+        }
+        other => panic!("expected valid rebinding allowed domains, got {other:?}"),
+    }
 }
 
 #[test]

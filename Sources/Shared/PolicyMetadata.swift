@@ -25,6 +25,9 @@ public struct PolicyMetadata: Equatable {
     public let blocklistCatalog: BlocklistCatalog
     /// The record types Local Records accept, in the order the editors offer them.
     public let localRecordTypes: [String]
+    public let rebindingDefaultEnabled: Bool
+    public let rebindingRanges: [RebindingRangeID]
+    public let rebindingDefaultBlockedRanges: [RebindingRangeID]
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cached: PolicyMetadata?
@@ -67,6 +70,16 @@ public struct PolicyMetadata: Equatable {
             }
             let defaultProviders = try ConfigOp.strings(data, "doh_default_provider_ids", op: op).get()
                 .map { try provider($0, op: op) }
+            let rebindingRangeIDs = try ConfigOp.strings(data, "rebinding_range_ids", op: op).get()
+            guard Set(rebindingRangeIDs) == Set(RebindingRangeID.allCases.map(\.rawValue)),
+                rebindingRangeIDs.count == RebindingRangeID.allCases.count
+            else {
+                throw ConfigOpError.malformedExchange(op: op)
+            }
+            let rebindingRanges = try rebindingRangeIDs.map { try rebindingRange($0, op: op) }
+            let rebindingDefaultBlockedRanges = try ConfigOp.strings(
+                data, "rebinding_default_blocked_range_ids", op: op
+            ).get().map { try rebindingRange($0, op: op) }
             return PolicyMetadata(
                 historyRetentionDayChoices: try ConfigOp.integers(data, "history_retention_day_choices", op: op).get(),
                 historyPopularCountChoices: try ConfigOp.integers(data, "history_popular_count_choices", op: op).get(),
@@ -81,7 +94,10 @@ public struct PolicyMetadata: Equatable {
                 dohDefaultProviders: defaultProviders,
                 dohDefaultDispatchMode: defaultMode,
                 blocklistCatalog: try BlocklistCatalog.decode(data, op: op),
-                localRecordTypes: try ConfigOp.strings(data, "local_record_types", op: op).get()
+                localRecordTypes: try ConfigOp.strings(data, "local_record_types", op: op).get(),
+                rebindingDefaultEnabled: try ConfigOp.boolean(data, "rebinding_default_enabled", op: op).get(),
+                rebindingRanges: rebindingRanges,
+                rebindingDefaultBlockedRanges: rebindingDefaultBlockedRanges
             )
         }
         .mapError { $0 as? ConfigOpError ?? .malformedExchange(op: op) }
@@ -90,6 +106,11 @@ public struct PolicyMetadata: Equatable {
     private static func provider(_ raw: String, op: String) throws -> DoHProviderID {
         guard let provider = DoHProviderID(rawValue: raw) else { throw ConfigOpError.malformedExchange(op: op) }
         return provider
+    }
+
+    private static func rebindingRange(_ raw: String, op: String) throws -> RebindingRangeID {
+        guard let range = RebindingRangeID(rawValue: raw) else { throw ConfigOpError.malformedExchange(op: op) }
+        return range
     }
 }
 

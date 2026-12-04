@@ -8,7 +8,7 @@ struct ActivitySection: View {
     @ObservedObject var viewModel: AppViewModel
     var onNavigate: (SettingsSection) -> Void = { _ in }
     @State private var showClearConfirmation = false
-    @State private var selectedCategory: BlocklistCategory? = nil
+    @State private var selectedCategory: BlockedCategory? = nil
     @State private var showSuccessBanner = false
     @State private var successMessage = ""
     @State private var bannerGeneration = 0
@@ -104,9 +104,9 @@ struct ActivitySection: View {
     private var toolbar: some View {
         HStack(spacing: 8) {
             Picker("Filter", selection: $selectedCategory) {
-                Text("All Categories").tag(nil as BlocklistCategory?)
-                ForEach(BlocklistCategory.allCases, id: \.self) { category in
-                    Text(category.name).tag(category as BlocklistCategory?)
+                Text("All Categories").tag(nil as BlockedCategory?)
+                ForEach(BlockedCategory.allCases, id: \.self) { category in
+                    Text(category.name).tag(category as BlockedCategory?)
                 }
             }
             .labelsHidden()
@@ -133,11 +133,16 @@ struct ActivitySection: View {
     }
 
     private func allow(_ stat: BlockedDomain) {
-        // matchedRule is the actual blocklist rule, which may be a parent of the domain.
-        let ruleToAllow = stat.matchedRule
-        guard viewModel.addToAllowlist(domain: ruleToAllow) else { return }
-
-        successMessage = "'\(ruleToAllow)' added to allowlist"
+        switch stat.category {
+        case .rebinding:
+            guard viewModel.addRebindingAllowedDomain(domain: stat.domain) else { return }
+            successMessage = "'\(stat.domain)' allowed for private addresses"
+        case .blocklist:
+            // matchedRule is the actual blocklist rule, which may be a parent of the domain.
+            let ruleToAllow = stat.matchedRule
+            guard viewModel.addToAllowlist(domain: ruleToAllow) else { return }
+            successMessage = "'\(ruleToAllow)' added to allowlist"
+        }
         bannerGeneration += 1
         let generation = bannerGeneration
         withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
@@ -159,10 +164,10 @@ struct ActivityBlockedDomainList: View {
 
     var body: some View {
         let maxCount = stats.map(\.blockCount).max() ?? 0
-        // Key by domain, not BlockedDomain.id (a fresh UUID per fetch), so refreshes
-        // update rows in place instead of recreating AppKit buttons and leaking
+        // Key by stable rowKey (domain + category), not BlockedDomain.id (a fresh UUID per fetch),
+        // so refreshes update rows in place instead of recreating AppKit buttons and leaking
         // NSKeyValueDependency entries on macOS.
-        ForEach(Array(stats.enumerated()), id: \.element.domain) { index, stat in
+        ForEach(Array(stats.enumerated()), id: \.element.rowKey) { index, stat in
             if index > 0 {
                 SettingsDivider()
             }
@@ -219,24 +224,26 @@ private struct ActivityRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 3) {
+                HStack(spacing: 5) {
                     Text(stat.domain)
                         .font(.system(size: 13))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .onTapGesture { Clipboard.copy(stat.domain) }
 
-                    if stat.domain != stat.matchedRule {
+                    if stat.category == .rebinding {
+                        Text(stat.matchedRule)
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(Color.settingsSecondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else if stat.domain != stat.matchedRule {
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(Color.settingsSecondaryText)
                     }
                 }
-                .help(
-                    stat.domain != stat.matchedRule
-                        ? "Blocked parent: \(stat.matchedRule)"
-                        : "Blocked: \(stat.domain)"
-                )
+                .help(rowHelp)
 
                 GeometryReader { geometry in
                     ZStack(alignment: .leading) {
@@ -262,10 +269,26 @@ private struct ActivityRow: View {
 
             Button("Allow", action: onAllow)
                 .disabled(!canAllow)
-                .help("Add '\(stat.matchedRule)' to allowlist")
+                .help(allowHelp)
         }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
         .padding(.vertical, 9)
+    }
+
+    private var rowHelp: String {
+        if stat.category == .rebinding {
+            return "Private address blocked: \(stat.matchedRule)"
+        }
+        return stat.domain != stat.matchedRule
+            ? "Blocked parent: \(stat.matchedRule)"
+            : "Blocked: \(stat.domain)"
+    }
+
+    private var allowHelp: String {
+        if stat.category == .rebinding {
+            return "Add '\(stat.domain)' to DNS Rebinding domain exceptions"
+        }
+        return "Add '\(stat.matchedRule)' to allowlist"
     }
 }
 

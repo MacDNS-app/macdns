@@ -29,12 +29,15 @@ pub const HISTORY_ENABLED_KEY: &str = "queryHistoryEnabled";
 pub const HISTORY_RETENTION_DAYS_KEY: &str = "queryHistoryRetentionDays";
 pub const HISTORY_POPULAR_COUNT_KEY: &str = "popularPrefetchCount";
 pub const HISTORY_POPULAR_DAYS_KEY: &str = "popularPrefetchDays";
+pub const REBINDING_PROTECTION_ENABLED_KEY: &str = "rebindingProtectionEnabled";
+pub const REBINDING_BLOCKED_RANGES_KEY: &str = "rebindingBlockedRanges";
+pub const REBINDING_ALLOWED_DOMAINS_KEY: &str = "rebindingAllowedDomains";
 const SCHEMA_VERSION_KEY: &str = "schemaVersion";
 const DOH_PROVIDERS_KEY: &str = "dohProviders";
 const DOH_DISPATCH_MODE_KEY: &str = "dohDispatchMode";
 const ALLOWLIST_KEY: &str = "allowlist";
 
-/// The 18 keys every normalized document holds, with the shipped defaults.
+/// The 21 keys every normalized document holds, with the shipped defaults.
 pub fn defaults() -> JsonObject {
     let flag = |value: bool| RawJsonValue::Bool(value);
     let number = |value: u32| RawJsonValue::Number(RawNumber::from(i64::from(value)));
@@ -77,6 +80,18 @@ pub fn defaults() -> JsonObject {
             number(policy::HISTORY_DEFAULT_POPULAR_DAYS),
         ),
         ("blockDohDotEnabled", flag(false)),
+        (
+            REBINDING_PROTECTION_ENABLED_KEY,
+            flag(policy::REBINDING_DEFAULT_ENABLED),
+        ),
+        (
+            REBINDING_BLOCKED_RANGES_KEY,
+            strings(&policy::REBINDING_DEFAULT_BLOCKED_RANGE_IDS),
+        ),
+        (
+            REBINDING_ALLOWED_DOMAINS_KEY,
+            RawJsonValue::Array(Vec::new()),
+        ),
         ("customZones", RawJsonValue::Array(Vec::new())),
         ("dnsOverrides", RawJsonValue::Array(Vec::new())),
         (ALLOWLIST_KEY, RawJsonValue::Array(Vec::new())),
@@ -160,18 +175,36 @@ pub fn normalize_full_config(
             RawJsonValue::String(policy::DOH_DEFAULT_DISPATCH_MODE.to_owned()),
         );
     }
+    let rebinding_ranges = match merged.get(REBINDING_BLOCKED_RANGES_KEY) {
+        Some(RawJsonValue::Array(items)) => items
+            .iter()
+            .map(RawJsonValue::as_str)
+            .collect::<Option<Vec<&str>>>()
+            .map(|ids| policy::canonicalize_rebinding_ranges(&ids)),
+        _ => None,
+    }
+    .unwrap_or_else(|| policy::REBINDING_DEFAULT_BLOCKED_RANGE_IDS.to_vec());
+    merged.set(
+        REBINDING_BLOCKED_RANGES_KEY,
+        RawJsonValue::Array(
+            rebinding_ranges
+                .into_iter()
+                .map(|id| RawJsonValue::String(id.to_owned()))
+                .collect(),
+        ),
+    );
     merged.remove(SCHEMA_VERSION_KEY);
     Ok(merged)
 }
 
-/// The first of the 17 settings of [`defaults`] whose value holds, at any
+/// The first of the 20 settings of [`defaults`] whose value holds, at any
 /// depth, a number `f64` cannot hold (`1e310`). Unknown keys and `timestamp`
 /// may hold such numbers: they are kept, never read as settings.
 /// `configRevision` is not a setting: like `revision_extract`, every reader
 /// takes a value outside `0..=i64::MAX` as revision 0 (plan 1.1), so it
 /// never invalidates or quarantines a file.
 pub fn known_key_beyond_f64(document: &JsonObject) -> Option<&'static str> {
-    const KNOWN: [&str; 17] = [
+    const KNOWN: [&str; 20] = [
         "isEnabled",
         "dnssecEnabled",
         "logQueriesEnabled",
@@ -186,6 +219,9 @@ pub fn known_key_beyond_f64(document: &JsonObject) -> Option<&'static str> {
         HISTORY_POPULAR_COUNT_KEY,
         HISTORY_POPULAR_DAYS_KEY,
         "blockDohDotEnabled",
+        REBINDING_PROTECTION_ENABLED_KEY,
+        REBINDING_BLOCKED_RANGES_KEY,
+        REBINDING_ALLOWED_DOMAINS_KEY,
         "customZones",
         "dnsOverrides",
         ALLOWLIST_KEY,
@@ -442,7 +478,16 @@ pub enum Allowlist {
 /// whitespace, and `enabled` as a JSON boolean (decision 5(c): `0` and `1`
 /// are rejected, as in `customZones` and `dnsOverrides`).
 pub fn allowlist(document: &JsonObject) -> Allowlist {
-    let Some(value) = document.get(ALLOWLIST_KEY) else {
+    domain_exception_list(document, ALLOWLIST_KEY)
+}
+
+/// Reads `rebindingAllowedDomains` with the same entry grammar as [`allowlist`].
+pub fn rebinding_allowed_domains(document: &JsonObject) -> Allowlist {
+    domain_exception_list(document, REBINDING_ALLOWED_DOMAINS_KEY)
+}
+
+fn domain_exception_list(document: &JsonObject, key: &str) -> Allowlist {
+    let Some(value) = document.get(key) else {
         return Allowlist::Missing;
     };
     let RawJsonValue::Array(items) = value else {

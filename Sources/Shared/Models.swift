@@ -68,6 +68,57 @@ public enum DoHDispatchMode: String, Codable, CaseIterable, Equatable, Hashable 
     }
 }
 
+// MARK: - DNS Rebinding Protection Models
+
+public enum RebindingRangeID: String, Codable, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
+    case private10 = "rfc1918_10"
+    case private172 = "rfc1918_172"
+    case private192 = "rfc1918_192"
+    case cgnat = "cgnat"
+    case loopback = "loopback"
+    case linkLocal = "link_local"
+    case ipv6Ula = "ipv6_ula"
+    case specialUse = "special_use"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .private10: return "Private 10.0.0.0/8"
+        case .private172: return "Private 172.16.0.0/12"
+        case .private192: return "Private 192.168.0.0/16"
+        case .cgnat: return "Carrier-Grade NAT 100.64.0.0/10"
+        case .loopback: return "Loopback"
+        case .linkLocal: return "Link-Local"
+        case .ipv6Ula: return "IPv6 Unique Local"
+        case .specialUse: return "Special-Use & Reserved"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .private10: return "Corporate networks, VPNs, and private clouds (RFC 1918)."
+        case .private172: return "Docker, private networks, and internal subnets (RFC 1918)."
+        case .private192: return "Home and office routers and LAN devices (RFC 1918)."
+        case .cgnat: return "ISP shared space and overlay networks like Tailscale (RFC 6598)."
+        case .loopback: return "This Mac only (127.0.0.0/8, ::1)."
+        case .linkLocal: return "Auto-configured local addresses (169.254.0.0/16, fe80::/10)."
+        case .ipv6Ula: return "Private IPv6 networks (fc00::/7, RFC 4193)."
+        case .specialUse:
+            return
+                "Unspecified, broadcast, documentation, and reserved space (0.0.0.0, ::, 255.255.255.255, TEST-NET, 240/4)."
+        }
+    }
+
+    public static var canonicalOrder: [RebindingRangeID] {
+        PolicyMetadata.current.rebindingRanges
+    }
+
+    public static var defaultBlockedRanges: [RebindingRangeID] {
+        PolicyMetadata.current.rebindingDefaultBlockedRanges
+    }
+}
+
 // MARK: - Forward Zone Model
 public struct ForwardZone: Identifiable, Codable, Equatable {
     public let id: UUID
@@ -313,13 +364,53 @@ public enum BlocklistSettingsTransactionPolicy {
 }
 
 // MARK: - Blocklist Statistics Model
+
+public enum BlockedCategory: Codable, Equatable, Hashable, Sendable {
+    case blocklist(BlocklistCategory)
+    case rebinding
+
+    public static var allCases: [BlockedCategory] {
+        BlocklistCategory.allCases.map(BlockedCategory.blocklist) + [.rebinding]
+    }
+
+    public var identifier: String {
+        switch self {
+        case .blocklist(let category): return category.identifier
+        case .rebinding: return "rebinding"
+        }
+    }
+
+    public var name: String {
+        switch self {
+        case .blocklist(let category): return category.name
+        case .rebinding: return "Rebinding Protection"
+        }
+    }
+}
+
 public struct BlockedDomain: Codable, Equatable, Identifiable {
     public let id: UUID
     public var domain: String
-    /// The rule that matched, which may be a parent domain of `domain`.
+    /// The rule that matched (parent domain for blocklist, or blocked IP and range for rebinding).
     public var matchedRule: String
-    public var category: BlocklistCategory
+    public var category: BlockedCategory
     public var blockCount: Int
+
+    public var rowKey: String { "\(domain)|\(category.identifier)" }
+
+    public init(
+        id: UUID = UUID(),
+        domain: String,
+        matchedRule: String? = nil,
+        category: BlockedCategory,
+        blockCount: Int = 1
+    ) {
+        self.id = id
+        self.domain = domain
+        self.matchedRule = matchedRule ?? domain
+        self.category = category
+        self.blockCount = blockCount
+    }
 
     public init(
         id: UUID = UUID(),
@@ -328,11 +419,13 @@ public struct BlockedDomain: Codable, Equatable, Identifiable {
         category: BlocklistCategory,
         blockCount: Int = 1
     ) {
-        self.id = id
-        self.domain = domain
-        self.matchedRule = matchedRule ?? domain
-        self.category = category
-        self.blockCount = blockCount
+        self.init(
+            id: id,
+            domain: domain,
+            matchedRule: matchedRule,
+            category: .blocklist(category),
+            blockCount: blockCount
+        )
     }
 }
 

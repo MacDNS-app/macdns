@@ -11,7 +11,7 @@ enum QueryOutcome: CaseIterable, Equatable {
 
     init(route: String, rcode: Int) {
         switch (route, rcode) {
-        case ("blocked", _): self = .blocked
+        case ("blocked", _), ("rebinding", _): self = .blocked
         case ("failed", _), ("invalid", _): self = .failed
         case (_, 0): self = .answered
         case (_, 3): self = .notFound
@@ -107,6 +107,7 @@ enum QueriesFormat {
         case "provider": return provider.isEmpty ? "Provider" : provider
         case "stale": return "Expired Copy"
         case "blocked": return "Blocklist"
+        case "rebinding": return "Rebinding"
         case "override": return "Local Record"
         case "forward": return "Forward Zone"
         case "captive": return "Wi-Fi Login"

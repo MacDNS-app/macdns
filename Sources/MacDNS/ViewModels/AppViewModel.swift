@@ -360,6 +360,22 @@ class AppViewModel: ObservableObject {
         }
     }
 
+    @Published var rebindingProtectionEnabled: Bool = PolicyMetadata.current.rebindingDefaultEnabled {
+        didSet {
+            guard oldValue != rebindingProtectionEnabled else { return }
+            saveFullConfigToDaemon()
+        }
+    }
+
+    @Published var rebindingBlockedRanges: Set<RebindingRangeID> = Set(RebindingRangeID.defaultBlockedRanges) {
+        didSet {
+            guard oldValue != rebindingBlockedRanges else { return }
+            saveFullConfigToDaemon()
+        }
+    }
+
+    @Published var rebindingAllowedDomains: [AllowedDomain] = []
+
     // MARK: - Captive Portal State (Read-only)
     @Published var resolverMode: String = ProtectionStatusPolicy.encryptedModeMessage
     @Published var captivePortalDetected: Bool = false

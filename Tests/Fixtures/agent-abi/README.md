@@ -153,7 +153,7 @@ Decodes `xml_b64` bytes as UTF-8 (returning `null` on invalid UTF-8). Searches t
 | | |
 | --- | --- |
 | `meta` | `config: object` |
-| `data` | `dnssec: bool`, `log_queries: bool`, `log_replies: bool`, `prefetch: bool`, `serve_expired: bool`, `doh_providers: [string]`, `doh_dispatch_mode: string`, `dns_answer_refinement_enabled: bool` |
+| `data` | `dnssec: bool`, `log_queries: bool`, `log_replies: bool`, `prefetch: bool`, `serve_expired: bool`, `doh_providers: [string]`, `doh_dispatch_mode: string`, `dns_answer_refinement_enabled: bool`, `rebinding_protection_enabled: bool`, `rebinding_blocked_ranges: [string]`, `rebinding_allowed_domains: [string]` |
 | Rust | `policies::resolver_options_from_config` (called from `lifecycle.rs` and `config_tx.rs`) |
 
 Missing or wrong-typed keys fall back to the defaults in `policies.rs`. `dohProviders` is canonicalized by `macdns_config::policy_metadata::canonicalize_doh_providers` and `dohDispatchMode` falls back to `DOH_DEFAULT_DISPATCH_MODE` (`"staggeredParallel"`).

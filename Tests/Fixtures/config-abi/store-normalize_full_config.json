@@ -15,7 +15,7 @@
         "text": "{}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -32,7 +32,7 @@
         "text": "{\"dnssecEnabled\":false,\"isEnabled\":false,\"future\":1,\"configRevision\":3}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":false,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":4,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":false,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"future\":1,\"isEnabled\":true,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -46,7 +46,7 @@
         "text": "{\"dohProviders\":[\"quad9\",\"bogus\",\"cloudflare\",\"quad9\"],\"dohDispatchMode\":\"bogus\"}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -60,7 +60,7 @@
         "text": "{\"dohProviders\":[\"bogus\"]}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -74,7 +74,7 @@
         "text": "{\"schemaVersion\":1,\"configRevision\":2}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -116,7 +116,7 @@
         "text": "{\"customZones\":[{\"id\":\"abcdefab-cdef-abcd-efab-000000000001\",\"domain\":\"corp.example\",\"forwardIP\":\"10.0.0.53\",\"enabled\":true}]}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[{\"domain\":\"corp.example\",\"enabled\":true,\"forwardIP\":\"10.0.0.53\",\"id\":\"ABCDEFAB-CDEF-ABCD-EFAB-000000000001\"}],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -131,12 +131,12 @@
         "text": "{\"n\":[7.1,7.10000000000000000,1e16,12345678901234567890123456789012345678901234567890]}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"n\":[7.0999999999999996,7.1,10000000000000000,12345678901234567890123456789012345678900000000000],\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"n\":[7.0999999999999996,7.1,10000000000000000,12345678901234567890123456789012345678900000000000],\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       },
       "approved": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"n\":[7.1,7.1,10000000000000000,12345678901234567890123456789012345678901234567890],\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"n\":[7.1,7.1,10000000000000000,12345678901234567890123456789012345678901234567890],\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }
@@ -151,12 +151,12 @@
         "text": "{\"configRevision\":2.0000000000000004}"
       },
       "baseline": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":2,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       },
       "approved": {
-        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"serveExpiredEnabled\":true}",
+        "document": "{\"allowlist\":[],\"blockDohDotEnabled\":false,\"configRevision\":0,\"customZones\":[],\"dnsAnswerRefinementEnabled\":true,\"dnsOverrides\":[],\"dnssecEnabled\":true,\"dohDispatchMode\":\"staggeredParallel\",\"dohProviders\":[\"cloudflare\",\"google\",\"quad9\"],\"isEnabled\":false,\"logQueriesEnabled\":false,\"logRepliesEnabled\":false,\"popularPrefetchCount\":0,\"popularPrefetchDays\":7,\"prefetchEnabled\":true,\"queryHistoryEnabled\":true,\"queryHistoryRetentionDays\":30,\"rebindingAllowedDomains\":[],\"rebindingBlockedRanges\":[\"rfc1918_10\",\"rfc1918_172\",\"rfc1918_192\",\"cgnat\",\"loopback\",\"link_local\",\"ipv6_ula\",\"special_use\"],\"rebindingProtectionEnabled\":true,\"serveExpiredEnabled\":true}",
         "reason": null,
         "status": "normalized"
       }

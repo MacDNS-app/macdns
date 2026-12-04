@@ -307,16 +307,19 @@ final class QueryHistoryContractTests: XCTestCase {
         let top = QueryHistoryTopBlocked(domains: [
             .init(domain: "ads.example", matchedRule: "example", category: "ads_tracking", blockCount: 7),
             .init(domain: "bad.example", matchedRule: "bad.example", category: "malware_security", blockCount: 2),
+            .init(
+                domain: "internal.example", matchedRule: "10.0.0.1 (10.0.0.0/8)", category: "rebinding",
+                blockCount: 4),
             .init(domain: "odd.example", matchedRule: "odd.example", category: "not_a_category", blockCount: 1),
             .init(domain: "pro.example", matchedRule: "pro.example", category: "ads_tracking_pro", blockCount: 1),
         ])
 
         let rows = top.blockedDomains
 
-        XCTAssertEqual(rows.map(\.domain), ["ads.example", "bad.example"])
-        XCTAssertEqual(rows.map(\.matchedRule), ["example", "bad.example"])
-        XCTAssertEqual(rows.map(\.category), [.adsTracking, .malwareSecurity])
-        XCTAssertEqual(rows.map(\.blockCount), [7, 2])
+        XCTAssertEqual(rows.map(\.domain), ["ads.example", "bad.example", "internal.example"])
+        XCTAssertEqual(rows.map(\.matchedRule), ["example", "bad.example", "10.0.0.1 (10.0.0.0/8)"])
+        XCTAssertEqual(rows.map(\.category), [.blocklist(.adsTracking), .blocklist(.malwareSecurity), .rebinding])
+        XCTAssertEqual(rows.map(\.blockCount), [7, 2, 4])
     }
 
     func testStatusDecodes() throws {

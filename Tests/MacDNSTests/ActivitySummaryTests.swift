@@ -23,11 +23,26 @@ final class ActivitySummaryTests: XCTestCase {
         ])
         XCTAssertEqual(summary.domainCount, 3)
         XCTAssertEqual(summary.totalBlocks, 15)
-        XCTAssertEqual(summary.topCategory, .adsTracking)
+        XCTAssertEqual(summary.topCategory, .blocklist(.adsTracking))
     }
 
     func testTieBreaksByCategoryOrder() {
         let summary = ActivitySummary(domains: [blocked(.malwareSecurity, 4), blocked(.adsTracking, 4)])
-        XCTAssertEqual(summary.topCategory, .adsTracking)
+        XCTAssertEqual(summary.topCategory, .blocklist(.adsTracking))
+    }
+
+    func testIncludesRebindingProtectionAsCategory() {
+        let summary = ActivitySummary(domains: [
+            blocked(.adsTracking, 2),
+            BlockedDomain(
+                domain: "internal.example",
+                matchedRule: "10.0.0.1 (10.0.0.0/8)",
+                category: .rebinding,
+                blockCount: 5
+            ),
+        ])
+        XCTAssertEqual(summary.domainCount, 2)
+        XCTAssertEqual(summary.totalBlocks, 7)
+        XCTAssertEqual(summary.topCategory, .rebinding)
     }
 }

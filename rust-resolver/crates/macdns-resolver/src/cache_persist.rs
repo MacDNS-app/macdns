@@ -193,7 +193,8 @@ async fn restore_snapshot_with_clock(
         // The backdated insertion timestamp carries the elapsed age. Keep
         // captured wire TTLs so the response path subtracts that age once.
         cap_message_ttls(&mut msg, e.remaining_ttl_secs);
-        if !filter_rebinding_for_restore(&mut msg, crate::config::BLOCK_REBINDING) {
+        let rebinding_policy = crate::config::current();
+        if !filter_rebinding_for_restore(&mut msg, &e.name, &rebinding_policy.rebinding) {
             continue;
         }
         let key = CacheKey {
@@ -284,11 +285,13 @@ fn question_binds_key(msg: &Message, entry: &SerializedEntry) -> bool {
         .is_ok_and(|key_name| key_name.eq_ignore_root(question.name()))
 }
 
-fn filter_rebinding_for_restore(msg: &mut Message, block_rebinding: bool) -> bool {
-    if !block_rebinding {
-        return true;
-    }
-    !crate::rebinding::filter_rebindable_records(msg).all_useful_answers_stripped()
+fn filter_rebinding_for_restore(
+    msg: &mut Message,
+    domain: &str,
+    policy: &crate::rebinding::RebindingPolicy,
+) -> bool {
+    !crate::rebinding::filter_rebindable_records_with_policy(msg, domain, policy)
+        .all_useful_answers_stripped()
 }
 
 fn decode_gzip_limited(bytes: &[u8], max_output_bytes: u64) -> std::io::Result<Vec<u8>> {
@@ -1067,7 +1070,11 @@ mod tests {
             ))),
         ));
 
-        assert!(!filter_rebinding_for_restore(&mut msg, true));
+        assert!(!filter_rebinding_for_restore(
+            &mut msg,
+            "private.example.",
+            &crate::rebinding::RebindingPolicy::strict_all()
+        ));
         assert!(msg.answers.is_empty());
     }
 }

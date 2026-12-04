@@ -93,6 +93,9 @@ fn policy_metadata(request: &OpRequest<'_>) -> Result<Value, OpError> {
         "blocklist_categories": blocklist_categories(),
         "blocklist_levels": blocklist_levels(),
         "local_record_types": policy::LOCAL_RECORD_TYPES,
+        "rebinding_default_enabled": policy::REBINDING_DEFAULT_ENABLED,
+        "rebinding_range_ids": policy::REBINDING_RANGE_IDS,
+        "rebinding_default_blocked_range_ids": policy::REBINDING_DEFAULT_BLOCKED_RANGE_IDS,
     }))
 }
 

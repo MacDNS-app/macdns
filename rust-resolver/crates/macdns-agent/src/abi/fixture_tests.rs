@@ -112,11 +112,11 @@ fn call_abi_err(meta: Option<&[u8]>, doc1: Option<&[u8]>, doc2: Option<&[u8]>, c
 }
 
 #[test]
-fn total_vector_count_across_all_five_fixtures_is_186() {
+fn total_vector_count_across_all_five_fixtures_is_187() {
     let counts = [
         ("agent-lifecycle-policies.json", 51),
         ("agent-update-checker.json", 45),
-        ("agent-save-config-matrix.json", 37),
+        ("agent-save-config-matrix.json", 38),
         ("agent-blocklist-transaction.json", 33),
         ("agent-runtime-state-snapshot.json", 20),
     ];
@@ -126,7 +126,7 @@ fn total_vector_count_across_all_five_fixtures_is_186() {
         assert_eq!(vectors.len(), expected_count, "{file}");
         total += vectors.len();
     }
-    assert_eq!(total, 186);
+    assert_eq!(total, 187);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn agent_update_checker_fixture_100_percent() {
 #[test]
 fn agent_save_config_matrix_fixture_100_percent() {
     let vectors = load_vectors("agent-save-config-matrix.json");
-    assert_eq!(vectors.len(), 37);
+    assert_eq!(vectors.len(), 38);
 
     for vector in &vectors {
         let name = vector["name"].as_str().unwrap();
@@ -306,6 +306,9 @@ fn agent_save_config_matrix_fixture_100_percent() {
                     "doh_providers": opts.doh_providers,
                     "doh_dispatch_mode": opts.doh_dispatch_mode,
                     "dns_answer_refinement_enabled": opts.dns_answer_refinement_enabled,
+                    "rebinding_protection_enabled": opts.rebinding_protection_enabled,
+                    "rebinding_blocked_ranges": opts.rebinding_blocked_ranges,
+                    "rebinding_allowed_domains": opts.rebinding_allowed_domains,
                 })
             }
             "provider_knob_differs" => {

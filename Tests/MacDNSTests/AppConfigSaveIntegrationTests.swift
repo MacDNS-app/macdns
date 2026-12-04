@@ -68,6 +68,10 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!,
             domain: "allowed.example"
         )
+        let rebindingAllowed = AllowedDomain(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!,
+            domain: "*.corp.example"
+        )
 
         let snapshot = FullConfigSnapshotBuilder.build(
             isEnabled: true,
@@ -80,6 +84,9 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             dohDispatchMode: .parallel,
             dnsAnswerRefinementEnabled: false,
             blockDohDotEnabled: false,
+            rebindingProtectionEnabled: true,
+            rebindingBlockedRanges: [.private172, .loopback],
+            rebindingAllowedDomains: [rebindingAllowed],
             queryHistory: QueryHistorySettings(enabled: false, retentionDays: 14, popularCount: 500, popularDays: 14),
             customZones: [zone],
             dnsOverrides: [override],
@@ -99,6 +106,9 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
                 "dohDispatchMode",
                 "dnsAnswerRefinementEnabled",
                 "blockDohDotEnabled",
+                "rebindingProtectionEnabled",
+                "rebindingBlockedRanges",
+                "rebindingAllowedDomains",
                 "queryHistoryEnabled",
                 "queryHistoryRetentionDays",
                 "popularPrefetchCount",
@@ -111,6 +121,14 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         XCTAssertEqual(
             snapshot["dohProviders"] as? [String],
             ["cloudflare", "quad9"]
+        )
+        XCTAssertEqual(
+            snapshot["rebindingBlockedRanges"] as? [String],
+            ["rfc1918_172", "loopback"]
+        )
+        XCTAssertEqual(
+            (snapshot["rebindingAllowedDomains"] as? [[String: Any]])?.count,
+            1
         )
         XCTAssertEqual(
             (snapshot["customZones"] as? [[String: Any]])?.count,

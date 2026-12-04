@@ -8,18 +8,38 @@ import SwiftUI
 struct QueriesHostMenu: View {
     let name: String
     let blockRule: String
+    var blockCategory: String = ""
     @ObservedObject var viewModel: AppViewModel
     let onAddLocalRecord: () -> Void
 
     var body: some View {
         Button("Copy Name") { Clipboard.copy(name) }
         Divider()
-        if !blockRule.isEmpty {
+        if blockCategory == "rebinding" {
+            QueriesAllowRebindingButton(domain: name, viewModel: viewModel)
+        } else if !blockRule.isEmpty {
             QueriesAllowButton(blockRule: blockRule, viewModel: viewModel)
         }
         QueriesBlockButton(name: name, viewModel: viewModel)
         Button("Add Local Record…", action: onAddLocalRecord)
             .disabled(!viewModel.persistedStateAvailability.allowsConfigurationMutation)
+    }
+}
+
+struct QueriesAllowRebindingButton: View {
+    let domain: String
+    @ObservedObject var viewModel: AppViewModel
+
+    private var isAllowed: Bool {
+        viewModel.isDomainAllowedForRebinding(domain)
+    }
+
+    var body: some View {
+        Button(isAllowed ? "Private IPs Allowed" : "Allow Private IPs") {
+            viewModel.addRebindingAllowedDomain(domain: domain)
+        }
+        .disabled(isAllowed || !viewModel.persistedStateAvailability.allowsConfigurationMutation)
+        .help("Add '\(domain)' to DNS Rebinding domain exceptions")
     }
 }
 

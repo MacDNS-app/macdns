@@ -24,9 +24,14 @@ final class SettingsSectionTests: XCTestCase {
     }
 
     func testQueriesKeywordsFindQueries() {
-        XCTAssertEqual(SettingsSection.queries.keywords, ["queries", "lookups", "history", "hosts", "log"])
+        XCTAssertEqual(
+            SettingsSection.queries.keywords,
+            ["queries", "lookups", "history", "hosts", "log", "rebinding", "private"]
+        )
         XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("history") }.contains(.queries))
         XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("hosts") }.contains(.queries))
+        XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.advanced))
+        XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.activity))
     }
 
     func testKeywordFindsSectionCaseInsensitively() {

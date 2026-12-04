@@ -35,6 +35,31 @@ pub const DOH_DEFAULT_DISPATCH_MODE: &str = "staggeredParallel";
 /// adds.
 pub const LOCAL_RECORD_TYPES: [&str; 7] = ["A", "AAAA", "CNAME", "MX", "TXT", "PTR", "NS"];
 
+/// DNS rebinding protection defaults and IP range identifiers in canonical
+/// order. All ranges are blocked by default (fail-closed).
+pub const REBINDING_DEFAULT_ENABLED: bool = true;
+pub const REBINDING_RANGE_IDS: [&str; 8] = [
+    "rfc1918_10",
+    "rfc1918_172",
+    "rfc1918_192",
+    "cgnat",
+    "loopback",
+    "link_local",
+    "ipv6_ula",
+    "special_use",
+];
+pub const REBINDING_DEFAULT_BLOCKED_RANGE_IDS: [&str; 8] = REBINDING_RANGE_IDS;
+
+/// The known rebinding range ids in `ranges`, once each and in canonical
+/// order. Unlike DoH providers, an empty list stays empty because a user may
+/// allow every range explicitly.
+pub fn canonicalize_rebinding_ranges<S: AsRef<str>>(ranges: &[S]) -> Vec<&'static str> {
+    REBINDING_RANGE_IDS
+        .into_iter()
+        .filter(|id| ranges.iter().any(|raw| raw.as_ref() == *id))
+        .collect()
+}
+
 /// The known provider ids in `providers`, once each and in canonical order.
 /// Ids are case-sensitive. When none is known the result is the default set,
 /// so the resolver always has a provider to query.
@@ -64,6 +89,19 @@ mod tests {
         assert!(DOH_DEFAULT_PROVIDER_IDS
             .iter()
             .all(|id| DOH_PROVIDER_IDS.contains(id)));
+        assert!(REBINDING_DEFAULT_BLOCKED_RANGE_IDS
+            .iter()
+            .all(|id| REBINDING_RANGE_IDS.contains(id)));
+    }
+
+    #[test]
+    fn canonicalize_rebinding_ranges_keeps_known_ids_in_order_and_allows_empty() {
+        assert_eq!(
+            canonicalize_rebinding_ranges(&["loopback", "rfc1918_10", "bogus", "loopback"]),
+            ["rfc1918_10", "loopback"]
+        );
+        assert!(canonicalize_rebinding_ranges::<&str>(&[]).is_empty());
+        assert!(canonicalize_rebinding_ranges(&["bogus"]).is_empty());
     }
 
     #[test]

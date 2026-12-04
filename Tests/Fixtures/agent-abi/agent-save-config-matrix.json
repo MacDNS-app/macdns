@@ -17,9 +17,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -41,9 +57,25 @@
         "log_replies": true,
         "prefetch": false,
         "serve_expired": false,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": false
+        "dns_answer_refinement_enabled": false,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -61,9 +93,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "parallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -71,7 +119,11 @@
       "meta": {
         "op": "resolver_options_from_config",
         "config": {
-          "dohProviders": ["quad9", "cloudflare", "quad9"]
+          "dohProviders": [
+            "quad9",
+            "cloudflare",
+            "quad9"
+          ]
         }
       },
       "baseline": {
@@ -80,9 +132,24 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -90,7 +157,11 @@
       "meta": {
         "op": "resolver_options_from_config",
         "config": {
-          "dohProviders": ["unknown", "Google", "quad9"]
+          "dohProviders": [
+            "unknown",
+            "Google",
+            "quad9"
+          ]
         }
       },
       "baseline": {
@@ -99,9 +170,23 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["quad9"],
+        "doh_providers": [
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -109,7 +194,10 @@
       "meta": {
         "op": "resolver_options_from_config",
         "config": {
-          "dohProviders": ["unknown", "Cloudflare"]
+          "dohProviders": [
+            "unknown",
+            "Cloudflare"
+          ]
         }
       },
       "baseline": {
@@ -118,9 +206,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -137,9 +241,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -147,7 +267,11 @@
       "meta": {
         "op": "resolver_options_from_config",
         "config": {
-          "dohProviders": ["quad9", 7, null]
+          "dohProviders": [
+            "quad9",
+            7,
+            null
+          ]
         }
       },
       "baseline": {
@@ -156,9 +280,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -175,9 +315,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -194,9 +350,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "sequentialTimeout",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -213,9 +385,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -232,9 +420,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -254,9 +458,25 @@
         "log_replies": false,
         "prefetch": true,
         "serve_expired": true,
-        "doh_providers": ["cloudflare", "google", "quad9"],
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
         "doh_dispatch_mode": "staggeredParallel",
-        "dns_answer_refinement_enabled": true
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     },
     {
@@ -329,10 +549,18 @@
       "meta": {
         "op": "provider_knob_differs",
         "old": {
-          "dohProviders": ["cloudflare", "google", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ]
         },
         "new": {
-          "dohProviders": ["cloudflare", "google", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ]
         }
       },
       "baseline": {
@@ -344,10 +572,17 @@
       "meta": {
         "op": "provider_knob_differs",
         "old": {
-          "dohProviders": ["cloudflare", "google", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ]
         },
         "new": {
-          "dohProviders": ["cloudflare", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "quad9"
+          ]
         }
       },
       "baseline": {
@@ -361,7 +596,11 @@
         "op": "provider_knob_differs",
         "old": {},
         "new": {
-          "dohProviders": ["cloudflare", "google", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ]
         }
       },
       "baseline": {
@@ -374,10 +613,16 @@
       "meta": {
         "op": "provider_knob_differs",
         "old": {
-          "dohProviders": ["cloudflare", "quad9"]
+          "dohProviders": [
+            "cloudflare",
+            "quad9"
+          ]
         },
         "new": {
-          "dohProviders": ["quad9", "cloudflare"]
+          "dohProviders": [
+            "quad9",
+            "cloudflare"
+          ]
         }
       },
       "baseline": {
@@ -390,7 +635,11 @@
         "op": "provider_knob_differs",
         "old": {
           "dnssecEnabled": true,
-          "dohProviders": ["cloudflare", "google", "quad9"],
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ],
           "logQueriesEnabled": false,
           "logRepliesEnabled": false,
           "prefetchEnabled": true,
@@ -400,7 +649,11 @@
         },
         "new": {
           "dnssecEnabled": true,
-          "dohProviders": ["cloudflare", "google", "quad9"],
+          "dohProviders": [
+            "cloudflare",
+            "google",
+            "quad9"
+          ],
           "logQueriesEnabled": true,
           "logRepliesEnabled": true,
           "prefetchEnabled": false,
@@ -688,6 +941,61 @@
         "popular_count": null,
         "popular_days": null,
         "reason": "popularPrefetchCount 300 is not one of 0, 100, 250, 500, 1000, 2000"
+      }
+    },
+    {
+      "name": "resolver_options rebinding ranges and allowed domains",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "rebindingProtectionEnabled": false,
+          "rebindingBlockedRanges": [
+            "loopback",
+            "rfc1918_10",
+            "bogus",
+            "loopback"
+          ],
+          "rebindingAllowedDomains": [
+            {
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "domain": "corp.example",
+              "enabled": true
+            },
+            {
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000002",
+              "domain": "disabled.example",
+              "enabled": false
+            },
+            {
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000003",
+              "domain": "*.plex.direct",
+              "enabled": true
+            }
+          ]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": false,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "loopback"
+        ],
+        "rebinding_allowed_domains": [
+          "corp.example",
+          "*.plex.direct"
+        ]
       }
     }
   ]

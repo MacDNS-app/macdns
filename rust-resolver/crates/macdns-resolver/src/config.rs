@@ -4,7 +4,6 @@
 use arc_swap::ArcSwap;
 use std::sync::{Arc, OnceLock};
 
-pub const BLOCK_REBINDING: bool = true;
 pub const RRSET_ROUNDROBIN: bool = true;
 pub const SERVE_EXPIRED_CLIENT_TIMEOUT_MS: u32 = 1_000;
 
@@ -100,6 +99,7 @@ pub struct ResolverOptions {
     pub doh_providers: Vec<DoHProviderId>,
     pub dispatch_mode: DispatchMode,
     pub answer_refinement: bool,
+    pub rebinding: crate::rebinding::RebindingPolicy,
 }
 
 impl Default for ResolverOptions {
@@ -113,6 +113,7 @@ impl Default for ResolverOptions {
             doh_providers: default_provider_ids(),
             dispatch_mode: DispatchMode::StaggeredParallel,
             answer_refinement: true,
+            rebinding: crate::rebinding::RebindingPolicy::strict_all(),
         }
     }
 }

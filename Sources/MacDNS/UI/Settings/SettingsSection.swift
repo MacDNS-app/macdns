@@ -89,11 +89,14 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .allowlist:
             return ["allow", "exception", "whitelist"]
         case .queries:
-            return ["queries", "lookups", "history", "hosts", "log"]
+            return ["queries", "lookups", "history", "hosts", "log", "rebinding", "private"]
         case .activity:
-            return ["stats", "blocked", "top", "statistics", "activity"]
+            return ["stats", "blocked", "top", "statistics", "activity", "rebinding", "private"]
         case .advanced:
-            return ["log", "queries", "replies", "remove", "uninstall"]
+            return [
+                "log", "queries", "replies", "remove", "uninstall", "rebinding", "private", "ip",
+                "10.0.0.0", "100.64", "cgnat", "rfc1918", "loopback", "lan",
+            ]
         case .licenseUpdates:
             return ["license", "trial", "key", "activate", "update", "version", "about"]
         }

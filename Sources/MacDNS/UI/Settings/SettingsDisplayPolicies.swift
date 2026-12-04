@@ -6,18 +6,18 @@ import Shared
 struct ActivitySummary: Equatable {
     let domainCount: Int
     let totalBlocks: Int
-    let topCategory: BlocklistCategory?
+    let topCategory: BlockedCategory?
 
     init(domains: [BlockedDomain]) {
         domainCount = domains.count
         totalBlocks = domains.reduce(0) { $0 + $1.blockCount }
-        var perCategory: [BlocklistCategory: Int] = [:]
+        var perCategory: [BlockedCategory: Int] = [:]
         for domain in domains {
             perCategory[domain.category, default: 0] += domain.blockCount
         }
         // allCases order breaks ties. Strict > keeps the earlier category.
-        var best: (category: BlocklistCategory, count: Int)?
-        for category in BlocklistCategory.allCases {
+        var best: (category: BlockedCategory, count: Int)?
+        for category in BlockedCategory.allCases {
             guard let count = perCategory[category] else { continue }
             if best.map({ count > $0.count }) ?? true {
                 best = (category, count)

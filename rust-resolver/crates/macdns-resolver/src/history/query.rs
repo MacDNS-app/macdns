@@ -126,7 +126,7 @@ impl Outcome {
 /// The answer class of a row. One class per row, checked in this order, so
 /// a blocked NXDOMAIN counts as blocked and a forwarded SERVFAIL as failed.
 const OUTCOME_SQL: &str = "CASE \
-     WHEN route = 'blocked' THEN 'blocked' \
+     WHEN route IN ('blocked', 'rebinding') THEN 'blocked' \
      WHEN route IN ('failed', 'invalid') OR rcode IN (2, 5) THEN 'failed' \
      WHEN rcode = 3 THEN 'notFound' \
      WHEN rcode = 0 THEN 'answered' \
@@ -473,7 +473,7 @@ fn summary(
 ) -> Result<Payload, Failure> {
     let totals_sql = window.sql(
         "SELECT COALESCE(SUM(n), 0), \
-         COALESCE(SUM(CASE WHEN route = 'blocked' THEN n END), 0), \
+         COALESCE(SUM(CASE WHEN route IN ('blocked', 'rebinding') THEN n END), 0), \
          COALESCE(SUM(CASE WHEN route = 'cache' THEN n END), 0), \
          COALESCE(SUM(CASE WHEN route = 'provider' THEN n END), 0), \
          COALESCE(SUM(lat), 0), \
@@ -530,8 +530,8 @@ fn summary_series(conn: &Connection, window: Window) -> Result<Value, Failure> {
         "SELECT (t - :start) / :bucket, \
          SUM(CASE WHEN route = 'cache' THEN n ELSE 0 END), \
          SUM(CASE WHEN route = 'provider' THEN n ELSE 0 END), \
-         SUM(CASE WHEN route = 'blocked' THEN n ELSE 0 END), \
-         SUM(CASE WHEN route NOT IN ('cache', 'provider', 'blocked') THEN n ELSE 0 END) \
+         SUM(CASE WHEN route IN ('blocked', 'rebinding') THEN n ELSE 0 END), \
+         SUM(CASE WHEN route NOT IN ('cache', 'provider', 'blocked', 'rebinding') THEN n ELSE 0 END) \
          FROM facts GROUP BY 1",
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -595,7 +595,7 @@ fn answers(conn: &Connection, window: Window) -> Result<Value, Failure> {
 fn first_seen(conn: &Connection, window: Window) -> Result<Value, Failure> {
     let sql = window.sql(
         "SELECT nm.name, nm.first_seen, SUM(f.n), \
-         SUM(CASE WHEN f.route = 'blocked' THEN f.n ELSE 0 END) \
+         SUM(CASE WHEN f.route IN ('blocked', 'rebinding') THEN f.n ELSE 0 END) \
          FROM names nm JOIN facts f ON f.name = nm.name \
          WHERE nm.first_seen >= :start AND nm.first_seen < :end \
          GROUP BY nm.name ORDER BY nm.first_seen DESC, nm.name LIMIT :limit",
@@ -669,12 +669,12 @@ fn top_hosts(
         ", {matched}, ranked AS (SELECT name, SUM(n) AS total, \
          SUM(CASE WHEN route = 'cache' THEN n ELSE 0 END) AS cache, \
          SUM(CASE WHEN route = 'provider' THEN n ELSE 0 END) AS provider, \
-         SUM(CASE WHEN route = 'blocked' THEN n ELSE 0 END) AS blocked, \
+         SUM(CASE WHEN route IN ('blocked', 'rebinding') THEN n ELSE 0 END) AS blocked, \
          SUM(CASE WHEN {OUTCOME_SQL} = 'notFound' THEN n ELSE 0 END) AS not_found, \
          SUM(CASE WHEN {OUTCOME_SQL} = 'failed' THEN n ELSE 0 END) AS failed, \
          MAX(t) AS last_t, \
-         COALESCE(MAX(CASE WHEN route = 'blocked' THEN block_rule END), '') AS rule, \
-         COALESCE(MAX(CASE WHEN route = 'blocked' THEN block_category END), '') AS category \
+         COALESCE(MAX(CASE WHEN route IN ('blocked', 'rebinding') THEN block_rule END), '') AS rule, \
+         COALESCE(MAX(CASE WHEN route IN ('blocked', 'rebinding') THEN block_category END), '') AS category \
          FROM matched GROUP BY name ORDER BY total DESC, name LIMIT :limit) \
          SELECT ranked.name, total, cache, provider, blocked, not_found, failed, \
          COALESCE(nm.last_seen, last_t), rule, category \
@@ -763,7 +763,7 @@ fn host_detail(conn: &Connection, window: Window, name: &str) -> Result<Payload,
     let (rule, category): (String, String) = conn.query_row(
         &window.sql(
             "SELECT COALESCE(MAX(block_rule), ''), COALESCE(MAX(block_category), '') \
-             FROM facts WHERE name = :name AND route = 'blocked'",
+             FROM facts WHERE name = :name AND route IN ('blocked', 'rebinding')",
         ),
         span,
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -830,8 +830,8 @@ fn top_blocked(
 ) -> Result<Payload, Failure> {
     let sql = window.sql(
         "SELECT name, MAX(block_rule), MAX(block_category), SUM(n) FROM facts \
-         WHERE route = 'blocked' AND (:category IS NULL OR block_category = :category) \
-         GROUP BY name ORDER BY SUM(n) DESC, name LIMIT :limit",
+         WHERE route IN ('blocked', 'rebinding') AND (:category IS NULL OR block_category = :category) \
+         GROUP BY name, route ORDER BY SUM(n) DESC, name LIMIT :limit",
     );
     let domains = collect(
         conn,

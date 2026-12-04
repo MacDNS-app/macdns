@@ -4,77 +4,290 @@
 use hickory_proto::op::Message;
 use hickory_proto::rr::rdata::svcb::{SvcParamKey, SvcParamValue, SVCB};
 use hickory_proto::rr::{RData, Record, RecordType};
+use macdns_config::domain_name::{self, NameRole};
+use macdns_config::ui_validation;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Returns true when the address belongs to a space a legitimate public
-/// recursive resolver (Cloudflare/Google/Quad9) should never answer with.
-/// Covers:
-/// - RFC 1918 (10/8, 172.16/12, 192.168/16)
-/// - Loopback (127/8, ::1)
-/// - Link-local (169.254/16, fe80::/10)
-/// - Unspecified (0.0.0.0, ::)
-/// - IPv4 broadcast (255.255.255.255)
-/// - Carrier-grade NAT (100.64/10, RFC 6598)
-/// - Documentation, benchmarking, and reserved IPv4 ranges that should
-///   never arrive from public recursive resolvers
-/// - IPv6 unique-local (fc00::/7, RFC 4193)
-/// - IPv6 6to4 / NAT64 answers that embed any blocked IPv4 address
-///
-/// Anything else is treated as public. An unusual public IP in the response,
-/// such as multicast, is still legitimate, and blocking it breaks real edge
-/// cases.
-pub fn ip_is_rebindable(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4_is_rebindable(v4),
-        IpAddr::V6(v6) => v6_is_rebindable(v6),
+/// Address spaces that public DNS answers must not resolve to when DNS
+/// rebinding protection is active for that range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RebindingRange {
+    Rfc1918_10,
+    Rfc1918_172,
+    Rfc1918_192,
+    Cgnat,
+    Loopback,
+    LinkLocal,
+    Ipv6Ula,
+    SpecialUse,
+}
+
+impl RebindingRange {
+    pub fn parse_id(raw: &str) -> Option<Self> {
+        match raw {
+            "rfc1918_10" => Some(Self::Rfc1918_10),
+            "rfc1918_172" => Some(Self::Rfc1918_172),
+            "rfc1918_192" => Some(Self::Rfc1918_192),
+            "cgnat" => Some(Self::Cgnat),
+            "loopback" => Some(Self::Loopback),
+            "link_local" => Some(Self::LinkLocal),
+            "ipv6_ula" => Some(Self::Ipv6Ula),
+            "special_use" => Some(Self::SpecialUse),
+            _ => None,
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Rfc1918_10 => 1 << 0,
+            Self::Rfc1918_172 => 1 << 1,
+            Self::Rfc1918_192 => 1 << 2,
+            Self::Cgnat => 1 << 3,
+            Self::Loopback => 1 << 4,
+            Self::LinkLocal => 1 << 5,
+            Self::Ipv6Ula => 1 << 6,
+            Self::SpecialUse => 1 << 7,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rfc1918_10 => "10.0.0.0/8",
+            Self::Rfc1918_172 => "172.16.0.0/12",
+            Self::Rfc1918_192 => "192.168.0.0/16",
+            Self::Cgnat => "100.64.0.0/10",
+            Self::Loopback => "loopback",
+            Self::LinkLocal => "link-local",
+            Self::Ipv6Ula => "fc00::/7",
+            Self::SpecialUse => "special-use",
+        }
     }
 }
 
-fn v4_is_rebindable(v4: &Ipv4Addr) -> bool {
-    if v4.is_private() || v4.is_loopback() || v4.is_link_local() {
-        return true;
+/// Bitmask of [`RebindingRange`] values blocked on public responses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RebindingRangeSet(u8);
+
+impl RebindingRangeSet {
+    pub const EMPTY: Self = Self(0);
+    pub const ALL: Self = Self(u8::MAX);
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
     }
-    if v4.is_unspecified() || v4.is_broadcast() {
-        return true;
+
+    pub const fn contains(self, range: RebindingRange) -> bool {
+        (self.0 & range.bit()) != 0
     }
-    // RFC 6598 shared address space. Carriers hand these to CPE, so a public
-    // resolver returning them almost always means a hijacked upstream or a
-    // misconfigured CDN.
+
+    pub fn insert(&mut self, range: RebindingRange) {
+        self.0 |= range.bit();
+    }
+
+    pub fn from_ids<S: AsRef<str>>(ids: &[S]) -> Self {
+        let mut set = Self::EMPTY;
+        for raw in ids {
+            if let Some(range) = RebindingRange::parse_id(raw.as_ref()) {
+                set.insert(range);
+            }
+        }
+        set
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RebindingDomainRule {
+    /// Exact name and all of its subdomains (e.g. `corp.example`).
+    DomainAndSubdomains(String),
+    /// Strict subdomains only (e.g. `*.plex.direct` stored as `plex.direct`).
+    WildcardSubdomains(String),
+}
+
+impl RebindingDomainRule {
+    pub fn parse(raw: &str) -> Option<Self> {
+        if ui_validation::validate_domain(raw, false).is_err() {
+            return None;
+        }
+        if raw.starts_with("*.") {
+            let canonical = domain_name::canonicalize(raw, NameRole::OverrideOwner).ok()?;
+            let base = canonical.strip_prefix("*.")?.trim_end_matches('.');
+            if base.is_empty() {
+                return None;
+            }
+            Some(Self::WildcardSubdomains(base.to_owned()))
+        } else {
+            let canonical = domain_name::canonicalize(raw, NameRole::ForwardZone).ok()?;
+            let exact = canonical.trim_end_matches('.');
+            if exact.is_empty() {
+                return None;
+            }
+            Some(Self::DomainAndSubdomains(exact.to_owned()))
+        }
+    }
+
+    fn matches(&self, normalized_domain: &str) -> bool {
+        match self {
+            Self::DomainAndSubdomains(base) => {
+                normalized_domain == base || has_label_suffix(normalized_domain, base)
+            }
+            Self::WildcardSubdomains(base) => has_label_suffix(normalized_domain, base),
+        }
+    }
+}
+
+fn has_label_suffix(domain: &str, base: &str) -> bool {
+    domain.len() > base.len()
+        && domain.ends_with(base)
+        && domain.as_bytes()[domain.len() - base.len() - 1] == b'.'
+}
+
+/// Active DNS rebinding protection policy applied to public upstream answers.
+/// Internal probes (`probe.rs`) and DNS64 (`dns64.rs`) keep using
+/// [`ip_is_rebindable`] regardless of user settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebindingPolicy {
+    pub enabled: bool,
+    pub blocked_ranges: RebindingRangeSet,
+    pub allowed_domains: Vec<RebindingDomainRule>,
+}
+
+impl Default for RebindingPolicy {
+    fn default() -> Self {
+        Self::strict_all()
+    }
+}
+
+impl RebindingPolicy {
+    pub fn strict_all() -> Self {
+        Self {
+            enabled: true,
+            blocked_ranges: RebindingRangeSet::ALL,
+            allowed_domains: Vec::new(),
+        }
+    }
+
+    pub fn from_raw<R: AsRef<str>, D: AsRef<str>>(
+        enabled: bool,
+        blocked_range_ids: &[R],
+        allowed_domains: &[D],
+    ) -> Self {
+        let mut parsed_domains: Vec<RebindingDomainRule> = allowed_domains
+            .iter()
+            .filter_map(|raw| {
+                let parsed = RebindingDomainRule::parse(raw.as_ref());
+                if parsed.is_none() {
+                    log::warn!(
+                        "rebinding: ignoring invalid allowed domain entry {:?}",
+                        raw.as_ref()
+                    );
+                }
+                parsed
+            })
+            .collect();
+        parsed_domains.sort();
+        parsed_domains.dedup();
+        Self {
+            enabled,
+            blocked_ranges: RebindingRangeSet::from_ids(blocked_range_ids),
+            allowed_domains: parsed_domains,
+        }
+    }
+
+    pub fn is_domain_allowed(&self, domain: &str) -> bool {
+        if self.allowed_domains.is_empty() {
+            return false;
+        }
+        let trimmed = domain.trim_end_matches('.');
+        if trimmed.is_empty() {
+            return false;
+        }
+        let normalized = trimmed.to_ascii_lowercase();
+        self.allowed_domains
+            .iter()
+            .any(|rule| rule.matches(&normalized))
+    }
+
+    pub fn blocked_range_for(&self, ip: &IpAddr) -> Option<RebindingRange> {
+        if !self.enabled || self.blocked_ranges.is_empty() {
+            return None;
+        }
+        classify_ip(ip).filter(|range| self.blocked_ranges.contains(*range))
+    }
+}
+
+/// Classifies an IP address into its private/special-use rebinding range, or
+/// `None` for routable public space (and multicast).
+pub fn classify_ip(ip: &IpAddr) -> Option<RebindingRange> {
+    match ip {
+        IpAddr::V4(v4) => classify_v4(v4),
+        IpAddr::V6(v6) => classify_v6(v6),
+    }
+}
+
+/// Returns true when the address belongs to a space a legitimate public
+/// recursive resolver (Cloudflare/Google/Quad9) should never answer with.
+pub fn ip_is_rebindable(ip: &IpAddr) -> bool {
+    classify_ip(ip).is_some()
+}
+
+fn classify_v4(v4: &Ipv4Addr) -> Option<RebindingRange> {
     let o = v4.octets();
-    if o[0] == 100 && (o[1] & 0xC0) == 64 {
-        return true;
+    if o[0] == 10 {
+        return Some(RebindingRange::Rfc1918_10);
     }
-    // RFC 5737 documentation prefixes, RFC 2544 benchmarking, and
-    // 240/4 reserved space are not routable public answers for clients.
-    if (o[0] == 192 && o[1] == 0 && o[2] == 2)
+    if o[0] == 172 && (16..=31).contains(&o[1]) {
+        return Some(RebindingRange::Rfc1918_172);
+    }
+    if o[0] == 192 && o[1] == 168 {
+        return Some(RebindingRange::Rfc1918_192);
+    }
+    if o[0] == 100 && (o[1] & 0xC0) == 64 {
+        return Some(RebindingRange::Cgnat);
+    }
+    if v4.is_loopback() {
+        return Some(RebindingRange::Loopback);
+    }
+    if v4.is_link_local() {
+        return Some(RebindingRange::LinkLocal);
+    }
+    if v4.is_unspecified()
+        || v4.is_broadcast()
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
         || (o[0] == 198 && o[1] == 51 && o[2] == 100)
         || (o[0] == 203 && o[1] == 0 && o[2] == 113)
         || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
         || (o[0] & 0xF0) == 0xF0
     {
-        return true;
+        return Some(RebindingRange::SpecialUse);
     }
-    false
+    None
 }
 
-fn v6_is_rebindable(v6: &Ipv6Addr) -> bool {
-    if v6.is_loopback() || v6.is_unspecified() {
-        return true;
+fn classify_v6(v6: &Ipv6Addr) -> Option<RebindingRange> {
+    if v6.is_loopback() {
+        return Some(RebindingRange::Loopback);
+    }
+    if v6.is_unspecified() {
+        return Some(RebindingRange::SpecialUse);
     }
     // RFC 4291 §2.5.5.2: IPv4-mapped addresses (::ffff:0:0/96).
-    // Strip the wrapper and run the v4 check so a private v4
-    // smuggled inside a v6 answer still gets filtered.
     if let Some(v4) = v6.to_ipv4_mapped() {
-        return v4_is_rebindable(&v4);
+        return classify_v4(&v4);
     }
     if let Some(v4) = embedded_6to4_ipv4(v6) {
-        return v4_is_rebindable(&v4);
+        return classify_v4(&v4);
     }
     if let Some(v4) = embedded_nat64_ipv4(v6) {
-        return v4_is_rebindable(&v4);
+        return classify_v4(&v4);
     }
     // fc00::/7 unique-local (RFC 4193) and fe80::/10 link-local (RFC 4291).
-    v6.is_unique_local() || v6.is_unicast_link_local()
+    if v6.is_unique_local() {
+        return Some(RebindingRange::Ipv6Ula);
+    }
+    if v6.is_unicast_link_local() {
+        return Some(RebindingRange::LinkLocal);
+    }
+    None
 }
 
 fn embedded_6to4_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
@@ -108,6 +321,7 @@ pub struct RebindingFilterResult {
     pub stripped_addresses: usize,
     pub useful_answer_original: usize,
     pub useful_answer_kept: usize,
+    pub first_stripped: Option<(IpAddr, RebindingRange)>,
 }
 
 impl RebindingFilterResult {
@@ -118,21 +332,40 @@ impl RebindingFilterResult {
     pub fn all_useful_answers_stripped(self) -> bool {
         self.changed() && self.useful_answer_original > 0 && self.useful_answer_kept == 0
     }
+
+    /// Short description stored in lookup history `block_rule`, e.g.
+    /// `"10.0.0.1 (10.0.0.0/8)"` or `"10.0.0.1 (10.0.0.0/8) +2"`.
+    pub fn summary_rule(self) -> String {
+        match self.first_stripped {
+            Some((ip, range)) if self.stripped_addresses > 1 => {
+                format!("{ip} ({}) +{}", range.label(), self.stripped_addresses - 1)
+            }
+            Some((ip, range)) => format!("{ip} ({})", range.label()),
+            None => "private-address".to_owned(),
+        }
+    }
 }
 
 /// Strips every rebindable address from the answer, authority, and additional
-/// sections: A/AAAA records are dropped whole, HTTPS/SVCB records lose their
-/// rebindable `ipv4hint`/`ipv6hint` values. Records carrying no addressing stay
-/// untouched.
-/// DNSSEC proof/signature records in the answer section do not count as useful
-/// answers for the NODATA decision: once the signed address RRset was modified,
-/// the AD bit is cleared and orphan RRSIG/NSEC records must not keep a filtered
-/// response cacheable.
+/// sections using the strict all-ranges policy.
 pub fn filter_rebindable_records(msg: &mut Message) -> RebindingFilterResult {
+    filter_rebindable_records_with_policy(msg, "", &RebindingPolicy::strict_all())
+}
+
+/// Strips addresses blocked by `policy` for `domain` from the answer,
+/// authority, and additional sections.
+pub fn filter_rebindable_records_with_policy(
+    msg: &mut Message,
+    domain: &str,
+    policy: &RebindingPolicy,
+) -> RebindingFilterResult {
+    if !policy.enabled || policy.blocked_ranges.is_empty() || policy.is_domain_allowed(domain) {
+        return RebindingFilterResult::default();
+    }
     let mut result = RebindingFilterResult::default();
-    filter_section(&mut msg.answers, true, &mut result);
-    filter_section(&mut msg.authorities, false, &mut result);
-    filter_section(&mut msg.additionals, false, &mut result);
+    filter_section(&mut msg.answers, true, policy, &mut result);
+    filter_section(&mut msg.authorities, false, policy, &mut result);
+    filter_section(&mut msg.additionals, false, policy, &mut result);
     if result.changed() {
         msg.metadata.authentic_data = false;
     }
@@ -142,6 +375,7 @@ pub fn filter_rebindable_records(msg: &mut Message) -> RebindingFilterResult {
 fn filter_section(
     records: &mut Vec<Record>,
     count_useful_answers: bool,
+    policy: &RebindingPolicy,
     result: &mut RebindingFilterResult,
 ) {
     let original = std::mem::take(records);
@@ -150,11 +384,19 @@ fn filter_section(
         if useful_answer {
             result.useful_answer_original += 1;
         }
-        match filter_record(&mut rec) {
+        match filter_record(&mut rec, policy) {
             RebindVerdict::Keep => {}
-            RebindVerdict::Rewritten { stripped } => result.stripped_addresses += stripped,
-            RebindVerdict::Drop { stripped } => {
+            RebindVerdict::Rewritten { stripped, first } => {
                 result.stripped_addresses += stripped;
+                if result.first_stripped.is_none() {
+                    result.first_stripped = first;
+                }
+            }
+            RebindVerdict::Drop { stripped, first } => {
+                result.stripped_addresses += stripped;
+                if result.first_stripped.is_none() {
+                    result.first_stripped = first;
+                }
                 continue;
             }
         }
@@ -170,19 +412,43 @@ enum RebindVerdict {
     Keep,
     /// Rebindable addressing was removed in place and the rest of the record
     /// is still valid on its own.
-    Rewritten { stripped: usize },
+    Rewritten {
+        stripped: usize,
+        first: Option<(IpAddr, RebindingRange)>,
+    },
     /// The record cannot be made safe without breaking it, so it is removed.
-    Drop { stripped: usize },
+    Drop {
+        stripped: usize,
+        first: Option<(IpAddr, RebindingRange)>,
+    },
 }
 
-fn filter_record(rec: &mut Record) -> RebindVerdict {
+fn filter_record(rec: &mut Record, policy: &RebindingPolicy) -> RebindVerdict {
     match &mut rec.data {
-        RData::A(a) if ip_is_rebindable(&IpAddr::V4(a.0)) => RebindVerdict::Drop { stripped: 1 },
-        RData::AAAA(aaaa) if ip_is_rebindable(&IpAddr::V6(aaaa.0)) => {
-            RebindVerdict::Drop { stripped: 1 }
+        RData::A(a) => {
+            let ip = IpAddr::V4(a.0);
+            if let Some(range) = policy.blocked_range_for(&ip) {
+                RebindVerdict::Drop {
+                    stripped: 1,
+                    first: Some((ip, range)),
+                }
+            } else {
+                RebindVerdict::Keep
+            }
         }
-        RData::HTTPS(https) => filter_svcb(&mut https.0),
-        RData::SVCB(svcb) => filter_svcb(svcb),
+        RData::AAAA(aaaa) => {
+            let ip = IpAddr::V6(aaaa.0);
+            if let Some(range) = policy.blocked_range_for(&ip) {
+                RebindVerdict::Drop {
+                    stripped: 1,
+                    first: Some((ip, range)),
+                }
+            } else {
+                RebindVerdict::Keep
+            }
+        }
+        RData::HTTPS(https) => filter_svcb(&mut https.0, policy),
+        RData::SVCB(svcb) => filter_svcb(svcb, policy),
         _ => RebindVerdict::Keep,
     }
 }
@@ -198,23 +464,44 @@ fn filter_record(rec: &mut Record) -> RebindVerdict {
 /// client MUST reject the entire RRset when that is broken. Removing a key the
 /// record declares mandatory would poison the record's siblings too, so the
 /// record is dropped instead of rewritten.
-fn filter_svcb(svcb: &mut SVCB) -> RebindVerdict {
+fn filter_svcb(svcb: &mut SVCB, policy: &RebindingPolicy) -> RebindVerdict {
     let mut stripped = 0usize;
+    let mut first: Option<(IpAddr, RebindingRange)> = None;
     let mut removed_keys: Vec<SvcParamKey> = Vec::new();
 
     let original = std::mem::take(&mut svcb.svc_params);
     for (key, mut value) in original {
         let emptied = match &mut value {
             SvcParamValue::Ipv4Hint(hint) => {
-                let before = hint.0.len();
-                hint.0.retain(|a| !ip_is_rebindable(&IpAddr::V4(a.0)));
-                stripped += before - hint.0.len();
+                let mut kept = Vec::with_capacity(hint.0.len());
+                for a in hint.0.drain(..) {
+                    let ip = IpAddr::V4(a.0);
+                    if let Some(range) = policy.blocked_range_for(&ip) {
+                        stripped += 1;
+                        if first.is_none() {
+                            first = Some((ip, range));
+                        }
+                    } else {
+                        kept.push(a);
+                    }
+                }
+                hint.0 = kept;
                 hint.0.is_empty()
             }
             SvcParamValue::Ipv6Hint(hint) => {
-                let before = hint.0.len();
-                hint.0.retain(|aaaa| !ip_is_rebindable(&IpAddr::V6(aaaa.0)));
-                stripped += before - hint.0.len();
+                let mut kept = Vec::with_capacity(hint.0.len());
+                for aaaa in hint.0.drain(..) {
+                    let ip = IpAddr::V6(aaaa.0);
+                    if let Some(range) = policy.blocked_range_for(&ip) {
+                        stripped += 1;
+                        if first.is_none() {
+                            first = Some((ip, range));
+                        }
+                    } else {
+                        kept.push(aaaa);
+                    }
+                }
+                hint.0 = kept;
                 hint.0.is_empty()
             }
             _ => false,
@@ -230,9 +517,9 @@ fn filter_svcb(svcb: &mut SVCB) -> RebindVerdict {
         return RebindVerdict::Keep;
     }
     if svcb_mandatory_broken(&svcb.svc_params, &removed_keys) {
-        return RebindVerdict::Drop { stripped };
+        return RebindVerdict::Drop { stripped, first };
     }
-    RebindVerdict::Rewritten { stripped }
+    RebindVerdict::Rewritten { stripped, first }
 }
 
 fn svcb_mandatory_broken(
@@ -611,5 +898,103 @@ mod tests {
         assert_eq!(result.useful_answer_kept, 0);
         assert_eq!(msg.answers.len(), 1, "RRSIG may remain, but is not useful");
         assert!(!msg.metadata.authentic_data);
+    }
+
+    #[test]
+    fn policy_allows_selected_range_while_blocking_others() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &["rfc1918_172", "rfc1918_192", "loopback"],
+            &[] as &[&str],
+        );
+        let name = Name::from_str("internal.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            name.clone(),
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            name.clone(),
+            60,
+            RData::A(A("100.64.1.5".parse().unwrap())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            name.clone(),
+            60,
+            RData::AAAA(AAAA("::ffff:10.0.0.1".parse().unwrap())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            name,
+            60,
+            RData::A(A("192.168.1.1".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "internal.example", &policy);
+        assert_eq!(result.stripped_addresses, 1);
+        assert_eq!(result.useful_answer_kept, 3);
+        assert_eq!(result.summary_rule(), "192.168.1.1 (192.168.0.0/16)");
+        assert_eq!(msg.answers.len(), 3);
+    }
+
+    #[test]
+    fn policy_global_disable_passes_all_private_records() {
+        let policy = RebindingPolicy::from_raw(
+            false,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &[] as &[&str],
+        );
+        let name = Name::from_str("private.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            name,
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "private.example", &policy);
+        assert!(!result.changed());
+        assert_eq!(msg.answers.len(), 1);
+    }
+
+    #[test]
+    fn policy_domain_exceptions_match_exact_suffix_and_wildcard_only() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example", "*.plex.direct", "com"],
+        );
+        assert!(policy.is_domain_allowed("corp.example"));
+        assert!(policy.is_domain_allowed("api.corp.example."));
+        assert!(policy.is_domain_allowed("API.CORP.EXAMPLE"));
+        assert!(!policy.is_domain_allowed("evilcorp.example"));
+
+        assert!(policy.is_domain_allowed("nas.plex.direct"));
+        assert!(policy.is_domain_allowed("a.b.plex.direct"));
+        assert!(!policy.is_domain_allowed("plex.direct"));
+
+        // Invalid bare public TLD was ignored fail-closed.
+        assert!(!policy.is_domain_allowed("evil.com"));
+        assert!(!policy.is_domain_allowed("com"));
+    }
+
+    #[test]
+    fn summary_rule_formats_single_and_multiple_stripped_addresses() {
+        let name = Name::from_str("multi.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            name.clone(),
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            name,
+            60,
+            RData::A(A("10.0.0.2".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records(&mut msg);
+        assert!(result.all_useful_answers_stripped());
+        assert_eq!(result.summary_rule(), "10.0.0.1 (10.0.0.0/8) +1");
     }
 }

@@ -33,7 +33,8 @@ struct QueriesLogGroup: View {
                         QueriesLogRow(entry: entry)
                             .contextMenu {
                                 QueriesHostMenu(
-                                    name: entry.name, blockRule: entry.blockRule, viewModel: viewModel,
+                                    name: entry.name, blockRule: entry.blockRule,
+                                    blockCategory: entry.blockCategory, viewModel: viewModel,
                                     onAddLocalRecord: { addingRecord = String(entry.id) })
                             }
                             .queriesAddLocalRecordPopover(
@@ -135,7 +136,7 @@ private struct QueriesLogRow: View {
             Text(QueriesFormat.answeredBy(route: entry.route, provider: entry.provider))
                 .lineLimit(1)
                 .frame(width: QueriesLogColumns.answeredBy, alignment: .leading)
-                .help(entry.blockRule.isEmpty ? "" : "Blocked by \(entry.blockRule)")
+                .help(answeredByHelp)
             Text(QueriesFormat.logLatency(entry.latencyMs))
                 .foregroundStyle(Color.settingsSecondaryText)
                 .monospacedDigit()
@@ -146,5 +147,13 @@ private struct QueriesLogRow: View {
         .font(.system(size: 12))
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
         .padding(.vertical, 6)
+    }
+
+    private var answeredByHelp: String {
+        guard !entry.blockRule.isEmpty else { return "" }
+        if entry.route == "rebinding" {
+            return "Private address blocked: \(entry.blockRule)"
+        }
+        return "Blocked by \(entry.blockRule)"
     }
 }

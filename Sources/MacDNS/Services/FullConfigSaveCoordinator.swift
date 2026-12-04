@@ -807,6 +807,9 @@ enum FullConfigSnapshotBuilder {
         dohDispatchMode: DoHDispatchMode,
         dnsAnswerRefinementEnabled: Bool,
         blockDohDotEnabled: Bool,
+        rebindingProtectionEnabled: Bool = PolicyMetadata.current.rebindingDefaultEnabled,
+        rebindingBlockedRanges: Set<RebindingRangeID> = Set(RebindingRangeID.defaultBlockedRanges),
+        rebindingAllowedDomains: [AllowedDomain] = [],
         queryHistory: QueryHistorySettings,
         customZones: [ForwardZone],
         dnsOverrides: [DNSOverride],
@@ -825,6 +828,11 @@ enum FullConfigSnapshotBuilder {
             "dohDispatchMode": dohDispatchMode.rawValue,
             "dnsAnswerRefinementEnabled": dnsAnswerRefinementEnabled,
             "blockDohDotEnabled": blockDohDotEnabled,
+            "rebindingProtectionEnabled": rebindingProtectionEnabled,
+            "rebindingBlockedRanges": RebindingRangeID.canonicalOrder
+                .filter { rebindingBlockedRanges.contains($0) }
+                .map(\.rawValue),
+            "rebindingAllowedDomains": rebindingAllowedDomains.map { $0.toDictionary() },
             "customZones": customZones.map { $0.toDictionary() },
             "dnsOverrides": dnsOverrides.map { $0.toDictionary() },
             "allowlist": allowedDomains.map { $0.toDictionary() },

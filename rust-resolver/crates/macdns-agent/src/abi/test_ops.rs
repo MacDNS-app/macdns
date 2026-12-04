@@ -456,6 +456,9 @@ pub(super) fn op_resolver_options_from_config(meta: &JsonObject) -> Result<Value
         "doh_providers": opts.doh_providers,
         "doh_dispatch_mode": opts.doh_dispatch_mode,
         "dns_answer_refinement_enabled": opts.dns_answer_refinement_enabled,
+        "rebinding_protection_enabled": opts.rebinding_protection_enabled,
+        "rebinding_blocked_ranges": opts.rebinding_blocked_ranges,
+        "rebinding_allowed_domains": opts.rebinding_allowed_domains,
     }))
 }
 

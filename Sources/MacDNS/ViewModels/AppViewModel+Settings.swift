@@ -388,4 +388,67 @@ extension AppViewModel {
             }
         }
     }
+
+    // MARK: - DNS Rebinding Protection Management
+
+    func isRebindingRangeBlocked(_ range: RebindingRangeID) -> Bool {
+        rebindingBlockedRanges.contains(range)
+    }
+
+    func setRebindingRange(_ range: RebindingRangeID, blocked: Bool) {
+        if blocked {
+            rebindingBlockedRanges.insert(range)
+        } else {
+            rebindingBlockedRanges.remove(range)
+        }
+    }
+
+    func isDomainAllowedForRebinding(_ domain: String) -> Bool {
+        rebindingAllowedDomains.contains {
+            $0.enabled && $0.domain.caseInsensitiveCompare(domain) == .orderedSame
+        }
+    }
+
+    @discardableResult
+    func addRebindingAllowedDomain(domain: String) -> Bool {
+        guard case .success = DomainValidator.validate(domain) else { return false }
+        var applied = false
+        ConfigurationMutationBoundary.performIfAllowed(
+            availability: persistedStateAvailability
+        ) {
+            if let existingIndex = rebindingAllowedDomains.firstIndex(where: {
+                $0.domain.caseInsensitiveCompare(domain) == .orderedSame
+            }) {
+                if !rebindingAllowedDomains[existingIndex].enabled {
+                    rebindingAllowedDomains[existingIndex].enabled = true
+                    saveFullConfigToDaemon()
+                }
+                applied = true
+                return
+            }
+            rebindingAllowedDomains.append(AllowedDomain(domain: domain, enabled: true))
+            saveFullConfigToDaemon()
+            applied = true
+        }
+        return applied
+    }
+
+    func removeRebindingAllowedDomain(id: UUID) {
+        ConfigurationMutationBoundary.performIfAllowed(
+            availability: persistedStateAvailability
+        ) {
+            rebindingAllowedDomains.removeAll { $0.id == id }
+            saveFullConfigToDaemon()
+        }
+    }
+
+    func toggleRebindingAllowedDomain(id: UUID) {
+        ConfigurationMutationBoundary.performIfAllowed(
+            availability: persistedStateAvailability
+        ) {
+            guard let index = rebindingAllowedDomains.firstIndex(where: { $0.id == id }) else { return }
+            rebindingAllowedDomains[index].enabled.toggle()
+            saveFullConfigToDaemon()
+        }
+    }
 }

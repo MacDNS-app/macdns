@@ -1651,14 +1651,14 @@ pub(crate) fn needs_provider_rebuild(
 
 /// Returns true when the delta changes client-visible cache policy. The DNSSEC
 /// toggle flips the upstream CD bit, so answers cached under the other mode must
-/// go, because those cached with CD set were never validated. The DO bit is
-/// unconditional and plays no part. Log and serve-expired toggles do not
-/// invalidate existing entries.
+/// go, because those cached with CD set were never validated. Changes to DNS
+/// rebinding protection can expose previously filtered answers or block
+/// previously cached private addresses, so they flush the cache too.
 pub(crate) fn needs_cache_flush(
     prev: &crate::config::ResolverOptions,
     next: &crate::config::ResolverOptions,
 ) -> bool {
-    prev.dnssec != next.dnssec
+    prev.dnssec != next.dnssec || prev.rebinding != next.rebinding
 }
 
 fn apply_resolver_options_checked(next: crate::config::ResolverOptions) -> bool {
@@ -1700,10 +1700,15 @@ fn apply_resolver_options_checked(next: crate::config::ResolverOptions) -> bool 
         }
     }
     if needs_cache_flush(&prev, &new_opts) {
+        let reason = if prev.dnssec != new_opts.dnssec {
+            "dnssec toggled"
+        } else {
+            "rebinding policy changed"
+        };
         if let Some(ref state) = state {
-            clear_live_cache_sync(state, "dnssec toggled");
+            clear_live_cache_sync(state, reason);
         }
-        remove_cache_dump_for_session(session_generation, "dnssec toggled");
+        remove_cache_dump_for_session(session_generation, reason);
     }
     true
 }
@@ -1731,6 +1736,11 @@ fn parse_agent_resolver_options(
         doh_providers: provider_ids,
         dispatch_mode,
         answer_refinement: opts.dns_answer_refinement_enabled,
+        rebinding: crate::rebinding::RebindingPolicy::from_raw(
+            opts.rebinding_protection_enabled,
+            &opts.rebinding_blocked_ranges,
+            &opts.rebinding_allowed_domains,
+        ),
     })
 }
 
@@ -4953,6 +4963,7 @@ mod ffi_tests {
             doh_providers: providers.iter().map(|id| (*id).to_owned()).collect(),
             doh_dispatch_mode: dispatch_mode.to_owned(),
             dns_answer_refinement_enabled: true,
+            ..macdns_agent::traits::ResolverOptions::default()
         }
     }
 

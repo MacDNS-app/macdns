@@ -353,15 +353,23 @@ public struct QueryHistoryTopBlocked: Decodable, Equatable, Sendable {
 
     public let domains: [Domain]
 
-    /// Activity rows. A tag the catalog does not name exactly is skipped.
+    /// Activity rows. A tag the catalog does not name (other than `rebinding`) is skipped.
     public var blockedDomains: [BlockedDomain] {
         let catalog = PolicyMetadata.current.blocklistCatalog
         return domains.compactMap { entry in
-            catalog.category(tag: entry.category).map {
+            if entry.category == "rebinding" {
+                return BlockedDomain(
+                    domain: entry.domain,
+                    matchedRule: entry.matchedRule,
+                    category: .rebinding,
+                    blockCount: entry.blockCount
+                )
+            }
+            return catalog.category(tag: entry.category).map {
                 BlockedDomain(
                     domain: entry.domain,
                     matchedRule: entry.matchedRule,
-                    category: $0,
+                    category: .blocklist($0),
                     blockCount: entry.blockCount
                 )
             }

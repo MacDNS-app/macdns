@@ -1834,3 +1834,74 @@ fn history_writer_start_failure_log_never_holds_the_flush_wait() {
     assert!(matches!(outcome, FlushWaitOutcome::WriterGone));
     assert!(!starting.join().unwrap());
 }
+
+#[test]
+fn rebinding_route_appears_in_summary_log_hosts_detail_and_top_blocked() {
+    let dir = TempDir::new().unwrap();
+    let (history, _) = running(&dir);
+    let now = unix_now();
+    history.record(LookupEvent {
+        ts: now,
+        name: "internal.corp.example.".into(),
+        qtype: 1,
+        rcode: 0,
+        answers: 0,
+        route: Route::Rebinding,
+        provider: String::new(),
+        latency_us: 4_200,
+        block_rule: "10.0.0.1 (10.0.0.0/8)".into(),
+        block_category: "rebinding".into(),
+    });
+    assert!(flushed(&history));
+
+    let summary = ask_history(
+        &history,
+        r#"{"kind":"summary","range":"24h","utcOffsetSecs":0}"#,
+    );
+    assert_eq!(summary["blocked"], 1);
+    assert_eq!(summary["answers"]["blocked"], 1);
+
+    let log = ask_history(
+        &history,
+        r#"{"kind":"log","result":"blocked","query":"","limit":10,"beforeId":null}"#,
+    );
+    assert_eq!(log["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(log["entries"][0]["route"], "rebinding");
+    assert_eq!(log["entries"][0]["blockRule"], "10.0.0.1 (10.0.0.0/8)");
+    assert_eq!(log["entries"][0]["blockCategory"], "rebinding");
+
+    let top_hosts = ask_history(
+        &history,
+        r#"{"kind":"topHosts","range":"24h","result":"blocked","query":"","limit":10,"utcOffsetSecs":0}"#,
+    );
+    assert_eq!(top_hosts["hosts"][0]["name"], "internal.corp.example");
+    assert_eq!(top_hosts["hosts"][0]["blocked"], 1);
+    assert_eq!(top_hosts["hosts"][0]["blockRule"], "10.0.0.1 (10.0.0.0/8)");
+    assert_eq!(top_hosts["hosts"][0]["blockCategory"], "rebinding");
+
+    let detail = ask_history(
+        &history,
+        r#"{"kind":"hostDetail","range":"24h","name":"internal.corp.example","utcOffsetSecs":0}"#,
+    );
+    assert_eq!(detail["routes"]["rebinding"], 1);
+    assert_eq!(detail["blockRule"], "10.0.0.1 (10.0.0.0/8)");
+    assert_eq!(detail["blockCategory"], "rebinding");
+
+    let top_blocked = ask_history(
+        &history,
+        r#"{"kind":"topBlocked","range":"24h","category":null,"limit":10,"utcOffsetSecs":0}"#,
+    );
+    assert_eq!(top_blocked["domains"].as_array().unwrap().len(), 1);
+    assert_eq!(top_blocked["domains"][0]["domain"], "internal.corp.example");
+    assert_eq!(
+        top_blocked["domains"][0]["matchedRule"],
+        "10.0.0.1 (10.0.0.0/8)"
+    );
+    assert_eq!(top_blocked["domains"][0]["category"], "rebinding");
+
+    let filtered_top_blocked = ask_history(
+        &history,
+        r#"{"kind":"topBlocked","range":"24h","category":"rebinding","limit":10,"utcOffsetSecs":0}"#,
+    );
+    assert_eq!(filtered_top_blocked["domains"].as_array().unwrap().len(), 1);
+}

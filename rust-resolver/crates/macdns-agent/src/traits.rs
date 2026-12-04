@@ -123,6 +123,9 @@ pub struct ResolverOptions {
     pub doh_providers: Vec<String>,
     pub doh_dispatch_mode: String,
     pub dns_answer_refinement_enabled: bool,
+    pub rebinding_protection_enabled: bool,
+    pub rebinding_blocked_ranges: Vec<String>,
+    pub rebinding_allowed_domains: Vec<String>,
 }
 
 impl Default for ResolverOptions {
@@ -139,6 +142,12 @@ impl Default for ResolverOptions {
                 .collect(),
             doh_dispatch_mode: policy_metadata::DOH_DEFAULT_DISPATCH_MODE.to_owned(),
             dns_answer_refinement_enabled: true,
+            rebinding_protection_enabled: policy_metadata::REBINDING_DEFAULT_ENABLED,
+            rebinding_blocked_ranges: policy_metadata::REBINDING_DEFAULT_BLOCKED_RANGE_IDS
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+            rebinding_allowed_domains: Vec::new(),
         }
     }
 }

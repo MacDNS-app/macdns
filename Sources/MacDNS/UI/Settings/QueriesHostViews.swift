@@ -41,7 +41,8 @@ struct QueriesTopHostsGroup: View {
                 .onTapGesture { model.expandedHost = isExpanded ? nil : host.name }
                 .contextMenu {
                     QueriesHostMenu(
-                        name: host.name, blockRule: host.blockRule, viewModel: viewModel,
+                        name: host.name, blockRule: host.blockRule,
+                        blockCategory: host.blockCategory, viewModel: viewModel,
                         onAddLocalRecord: { addingRecord = host.name })
                 }
                 .queriesAddLocalRecordPopover(
@@ -232,6 +233,9 @@ private struct QueriesHostFacts: View {
     }
 
     private var blockedBy: String {
+        if detail.blockCategory == "rebinding" {
+            return "\(detail.blockRule) · Rebinding Protection"
+        }
         guard let category = PolicyMetadata.current.blocklistCatalog.category(tag: detail.blockCategory) else {
             return detail.blockRule
         }
@@ -250,7 +254,10 @@ private struct QueriesHostActions: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if !host.blockRule.isEmpty {
+            if host.blockCategory == "rebinding" {
+                QueriesAllowRebindingButton(domain: host.name, viewModel: viewModel)
+                    .buttonStyle(.borderedProminent)
+            } else if !host.blockRule.isEmpty {
                 QueriesAllowButton(blockRule: host.blockRule, viewModel: viewModel)
                     .buttonStyle(.borderedProminent)
             }
