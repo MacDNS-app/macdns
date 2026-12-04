@@ -2129,6 +2129,142 @@ final class FullConfigSaveCoordinatorTests: XCTestCase {
         )
     }
 
+    func testWaitForCurrentSaveAttemptWaitsThroughConflictRebaseBeforeReturning() async {
+        let backend = ControlledConfigSaveBackend()
+        let coordinator = FullConfigSaveCoordinator(
+            revision: 86,
+            saveToAgent: { config in
+                await backend.save(config)
+            },
+            loadAuthoritative: {
+                ["configRevision": 88, "isEnabled": true]
+            },
+            saveFallback: { _, _ in nil },
+            applyAuthoritative: { _ in true }
+        )
+        coordinator.adopt(loaded: ["configRevision": 86, "isEnabled": true])
+
+        coordinator.enqueue(["isEnabled": false])
+        await waitUntil { backend.requests.count == 1 }
+
+        var waitCompleted = false
+        let waiter = Task { @MainActor in
+            await coordinator.waitForCurrentSaveAttempt()
+            waitCompleted = true
+        }
+
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+        XCTAssertFalse(waitCompleted)
+
+        // Conflict triggers reload + rebase + a second save inside the same attempt.
+        backend.resolveNext(
+            .success(FullConfigSaveResponse(status: .conflict, authoritativeRevision: 88))
+        )
+        await waitUntil { backend.requests.count == 2 }
+        XCTAssertEqual(backend.requests[1]["configRevision"] as? ConfigRevision, 88)
+        XCTAssertFalse(
+            waitCompleted,
+            "waitForCurrentSaveAttempt must wait for the rebased save before teardown stops the resolver"
+        )
+
+        backend.resolveNext(
+            .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: 89))
+        )
+        await waiter.value
+        XCTAssertTrue(waitCompleted)
+        XCTAssertEqual(coordinator.revision, 89)
+        XCTAssertTrue(coordinator.isIdle)
+    }
+
+    func testWaitForCurrentSaveAttemptReturnsBeforeLifecycleBusyAndStalledBackoff() async {
+        for failureResult in [
+            Result<FullConfigSaveResponse, XPCError>.success(
+                FullConfigSaveResponse(status: .lifecycleBusy, authoritativeRevision: 4)
+            ),
+            .failure(.timeout),
+        ] {
+            let backend = ControlledConfigSaveBackend()
+            var releaseRetryDelay: CheckedContinuation<Void, Never>?
+            var retryDelayEntered = false
+            let coordinator = FullConfigSaveCoordinator(
+                revision: 3,
+                saveToAgent: { config in
+                    await backend.save(config)
+                },
+                loadAuthoritative: {
+                    ["configRevision": 3, "isEnabled": true]
+                },
+                saveFallback: { _, _ in nil },
+                applyAuthoritative: { _ in true },
+                retryDelay: { _ in
+                    retryDelayEntered = true
+                    await withCheckedContinuation { continuation in
+                        releaseRetryDelay = continuation
+                    }
+                }
+            )
+            coordinator.adopt(loaded: ["configRevision": 3, "isEnabled": true])
+
+            coordinator.enqueue(["isEnabled": false])
+            await waitUntil { backend.requests.count == 1 }
+
+            var waitCompleted = false
+            let waiter = Task { @MainActor in
+                await coordinator.waitForCurrentSaveAttempt()
+                waitCompleted = true
+            }
+
+            backend.resolveNext(failureResult)
+            await waitUntil { retryDelayEntered }
+            await waiter.value
+            XCTAssertTrue(
+                waitCompleted,
+                "waitForCurrentSaveAttempt must not block on retry backoff sleeps"
+            )
+
+            // Calling again while sleeping for retry returns immediately.
+            await coordinator.waitForCurrentSaveAttempt()
+
+            // Unblock the retry sleep and let the worker finish cleanly.
+            releaseRetryDelay?.resume()
+            await waitUntil { backend.requests.count == 2 }
+            backend.resolveNext(
+                .success(FullConfigSaveResponse(status: .committed, authoritativeRevision: 5))
+            )
+            await waitUntil { coordinator.isIdle }
+        }
+    }
+
+    func testWaitForCurrentSaveAttemptWaitsForCoalescedFollowUpSave() async {
+        let backend = ControlledConfigSaveBackend()
+        let coordinator = makeCoordinator(backend: backend)
+
+        coordinator.enqueue(snapshot(value: "A"))
+        await waitUntil { backend.requests.count == 1 }
+
+        // A second save arrives while the first is in flight.
+        coordinator.enqueue(snapshot(value: "B"))
+        var waitCompleted = false
+        let waiter = Task { @MainActor in
+            await coordinator.waitForCurrentSaveAttempt()
+            waitCompleted = true
+        }
+
+        backend.resolveNext(.success(FullConfigSaveResponse(status: .committed)))
+        await waitUntil { backend.requests.count == 2 }
+        XCTAssertFalse(
+            waitCompleted,
+            "waiter must wait for the follow-up save that was already queued"
+        )
+
+        backend.resolveNext(.success(FullConfigSaveResponse(status: .committed)))
+        await waiter.value
+        XCTAssertTrue(waitCompleted)
+        XCTAssertEqual(backend.requests[1]["value"] as? String, "B")
+    }
+
     private func makeCoordinator(
         backend: ControlledConfigSaveBackend
     ) -> FullConfigSaveCoordinator {

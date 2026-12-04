@@ -10,7 +10,10 @@
 use crate::allowlist_ops::{self, AllowlistClassification, AllowlistEntry};
 use crate::engine::AgentEngine;
 use crate::policies::{self, HistorySettingsOutcome, IncompleteRollbackOutcome};
-use crate::traits::{FullConfigSaveRejectionReason, FullConfigSaveResponse, ResolverOptions};
+use crate::traits::{
+    FullConfigSaveRejectionReason, FullConfigSaveResponse, ResolverOptions,
+    SessionBlocklistApplyResult,
+};
 use macdns_config::abi::{self as config_abi, AbiPart};
 use macdns_config::base64;
 use macdns_config::file_lock;
@@ -484,19 +487,45 @@ impl AgentEngine {
                 .as_deref()
                 .is_some_and(|snapshot| self.publish_policy_snapshot(snapshot));
             if !applied_policy {
+                if candidate_policy.is_some()
+                    && !self.lifecycle_generations_match(snap_lifecycle, snap_stop)
+                {
+                    log::warn!(
+                        "Configuration save rejected: lifecycle changed during policy apply"
+                    );
+                    let _ = rollback_once();
+                    return FullConfigSaveResponse::lifecycle_busy(Some(next_revision));
+                }
                 let _ = rollback_once();
                 return FullConfigSaveResponse::rejected(
                     FullConfigSaveRejectionReason::RuntimeApplyFailure,
                     Some(next_revision),
                 );
             }
-            if !self.reload_blocklist_for_current_session() {
-                log::error!("resolver: reloadBlocklist failed after full configuration save");
-                let _ = rollback_once();
-                return FullConfigSaveResponse::rejected(
-                    FullConfigSaveRejectionReason::RuntimeApplyFailure,
-                    Some(next_revision),
-                );
+            match self.reload_blocklist_result_for_current_session() {
+                SessionBlocklistApplyResult::Applied => {}
+                SessionBlocklistApplyResult::SessionRetired => {
+                    log::warn!(
+                        "Configuration save rejected: resolver session retired during blocklist reload"
+                    );
+                    let _ = rollback_once();
+                    return FullConfigSaveResponse::lifecycle_busy(Some(next_revision));
+                }
+                SessionBlocklistApplyResult::Failed => {
+                    if !self.lifecycle_generations_match(snap_lifecycle, snap_stop) {
+                        log::warn!(
+                            "Configuration save rejected: lifecycle changed during blocklist reload"
+                        );
+                        let _ = rollback_once();
+                        return FullConfigSaveResponse::lifecycle_busy(Some(next_revision));
+                    }
+                    log::error!("resolver: reloadBlocklist failed after full configuration save");
+                    let _ = rollback_once();
+                    return FullConfigSaveResponse::rejected(
+                        FullConfigSaveRejectionReason::RuntimeApplyFailure,
+                        Some(next_revision),
+                    );
+                }
             }
         }
 
@@ -779,10 +808,23 @@ impl AgentEngine {
         self.allowlist.sync_to_lmdb_strict(&entries).success
     }
 
-    fn reload_blocklist_for_current_session(&self) -> bool {
+    fn lifecycle_generations_match(&self, snap_lifecycle: u64, snap_stop: u64) -> bool {
+        let state = self.lifecycle_mu.lock().unwrap_or_else(|e| e.into_inner());
+        policies::generations_match(
+            state.lifecycle_generation,
+            state.stop_generation,
+            snap_lifecycle,
+            snap_stop,
+        )
+    }
+
+    fn reload_blocklist_result_for_current_session(&self) -> SessionBlocklistApplyResult {
         let session = self.resolver.current_session_generation();
-        self.resolver
-            .reload_blocklist(None, None, session)
+        self.resolver.reload_blocklist(None, None, session)
+    }
+
+    fn reload_blocklist_for_current_session(&self) -> bool {
+        self.reload_blocklist_result_for_current_session()
             .is_applied()
     }
 

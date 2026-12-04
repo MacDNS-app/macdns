@@ -16,6 +16,42 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         _ = typedSave
     }
 
+    func testApplyAuthoritativeConfigFromSaveRefreshesStatusMessageOutsideTransitions() {
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        viewModel.persistedStateAvailability = .loaded
+        viewModel.agentInstalled = true
+        viewModel.agentResponding = true
+        viewModel.servicesRunning = false
+        viewModel.statusMessage = "Ready"
+
+        // Outside an active transition, reverting `isEnabled` back to `true`
+        // must recompute statusMessage instead of leaving stale "Ready".
+        XCTAssertTrue(
+            viewModel.applyAuthoritativeConfigFromSave([
+                "configRevision": 2,
+                "isEnabled": true,
+            ])
+        )
+        XCTAssertTrue(viewModel.isEnabled)
+        XCTAssertEqual(viewModel.statusMessage, "Starting...")
+
+        // While a stop is in flight, keep the transition status until stop completes.
+        viewModel.isStoppingDNS = true
+        viewModel.statusMessage = "Stopping..."
+        XCTAssertTrue(
+            viewModel.applyAuthoritativeConfigFromSave([
+                "configRevision": 3,
+                "isEnabled": false,
+            ])
+        )
+        XCTAssertFalse(viewModel.isEnabled)
+        XCTAssertEqual(viewModel.statusMessage, "Stopping...")
+
+        viewModel.isStoppingDNS = false
+        viewModel.updateStatusMessage()
+        XCTAssertEqual(viewModel.statusMessage, "Ready")
+    }
+
     func testSnapshotBuilderContainsEveryPersistedConfigKey() throws {
         let zone = ForwardZone(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,

@@ -315,6 +315,17 @@ extension AppViewModel {
         }
     }
 
+    /// Applies a configuration returned by `FullConfigSaveCoordinator` when a
+    /// save was rejected or conflicted, keeping the status text aligned with
+    /// the reverted toggle outside an active enable/disable transition.
+    func applyAuthoritativeConfigFromSave(_ config: [String: Any]) -> Bool {
+        guard applyPersistedConfig(config) == nil else { return false }
+        if !isStoppingDNS && !isEnablingDNS {
+            updateStatusMessage()
+        }
+        return true
+    }
+
     /// The structural failure that kept `config` from being applied, or nil.
     func applyPersistedConfig(_ config: [String: Any]) -> DNSPolicyStructuralFailure? {
         let validated: ValidatedDNSPolicyConfig

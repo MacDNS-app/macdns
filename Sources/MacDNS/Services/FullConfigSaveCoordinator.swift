@@ -112,6 +112,7 @@ final class FullConfigSaveCoordinator {
         /// through retries and stalled-write recovery, so an edit is resent
         /// at most once.
         var rebased = false
+        let sequence: UInt64
     }
 
     /// A write the Agent never answered, kept until a reload accounts for it.
@@ -140,6 +141,10 @@ final class FullConfigSaveCoordinator {
     }
     private var pendingSave: PendingSave?
     private var worker: Task<Void, Never>?
+    private var enqueueSequence: UInt64 = 0
+    private var settledSequence: UInt64 = 0
+    private var isSleepingForRetry = false
+    private var saveAttemptWaiters: [(target: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
     private var stalledWrite: StalledWrite?
     /// A write the Agent refused that the App may still show, because no
     /// authoritative configuration has replaced it since. The next edit is a
@@ -207,7 +212,12 @@ final class FullConfigSaveCoordinator {
     }
 
     func enqueue(_ snapshot: [String: Any]) {
-        pendingSave = PendingSave(snapshot: snapshot, agentAttempted: false)
+        enqueueSequence &+= 1
+        pendingSave = PendingSave(
+            snapshot: snapshot,
+            agentAttempted: false,
+            sequence: enqueueSequence
+        )
         guard worker == nil else { return }
         worker = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -216,24 +226,65 @@ final class FullConfigSaveCoordinator {
         }
     }
 
+    /// Waits for every save already queued to finish its current attempt
+    /// (including a conflict rebase), returning immediately once idle or
+    /// before any retry backoff sleep so teardown cannot stall behind an
+    /// unreachable or transitioning Agent.
+    func waitForCurrentSaveAttempt() async {
+        guard !isIdle, !isSleepingForRetry else { return }
+        let target = enqueueSequence
+        guard settledSequence < target else { return }
+        await withCheckedContinuation { continuation in
+            saveAttemptWaiters.append((target: target, continuation: continuation))
+        }
+    }
+
+    private func wakeSaveAttemptWaiters(all: Bool = false) {
+        guard !saveAttemptWaiters.isEmpty else { return }
+        if all {
+            let waiters = saveAttemptWaiters
+            saveAttemptWaiters.removeAll()
+            waiters.forEach { $0.continuation.resume() }
+            return
+        }
+        var remaining: [(target: UInt64, continuation: CheckedContinuation<Void, Never>)] = []
+        for waiter in saveAttemptWaiters {
+            if waiter.target <= settledSequence {
+                waiter.continuation.resume()
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        saveAttemptWaiters = remaining
+    }
+
     private func runLoop() async {
+        defer {
+            isSleepingForRetry = false
+            wakeSaveAttemptWaiters(all: true)
+        }
         var deferredRetryCount = 0
         while let currentSave = pendingSave {
             pendingSave = nil
             switch await save(currentSave) {
             case .completed:
                 deferredRetryCount = 0
+                settledSequence = max(settledSequence, currentSave.sequence)
+                wakeSaveAttemptWaiters()
             case .retryLater(let retry):
                 if pendingSave != nil {
                     deferredRetryCount = 0
                     continue
                 }
                 pendingSave = retry
+                wakeSaveAttemptWaiters(all: true)
                 let delay = retryDelayNanoseconds(
                     deferredRetryCount: deferredRetryCount
                 )
                 deferredRetryCount += 1
+                isSleepingForRetry = true
                 await retryDelay(delay)
+                isSleepingForRetry = false
             case .stalled(let retry, let expectedRevision):
                 stalledWrite = StalledWrite(
                     snapshot: retry.snapshot,
@@ -243,11 +294,14 @@ final class FullConfigSaveCoordinator {
                 if pendingSave == nil {
                     pendingSave = retry
                 }
+                wakeSaveAttemptWaiters(all: true)
                 let delay = retryDelayNanoseconds(
                     deferredRetryCount: deferredRetryCount
                 )
                 deferredRetryCount += 1
+                isSleepingForRetry = true
                 await retryDelay(delay)
+                isSleepingForRetry = false
             }
         }
     }
@@ -526,7 +580,8 @@ final class FullConfigSaveCoordinator {
         pending = PendingSave(
             snapshot: pending.snapshot.keys.reduce(into: [:]) { $0[$1] = shown[$1] },
             agentAttempted: pending.agentAttempted,
-            rebased: pending.rebased
+            rebased: pending.rebased,
+            sequence: pending.sequence
         )
         adoptRevision(readRevision(authoritative.displayConfig))
         setEditBase(authoritative)

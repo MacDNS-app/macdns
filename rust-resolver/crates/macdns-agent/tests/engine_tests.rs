@@ -52,6 +52,7 @@ impl AgentClock for TestClock {
 type StopHook = Box<dyn Fn(bool, Option<u64>) -> bool + Send + Sync>;
 type StartHook = Box<dyn Fn(u16, &ResolverOptions) -> Result<(), String> + Send + Sync>;
 type PolicyHook = Box<dyn Fn(&[u8]) -> Result<(), String> + Send + Sync>;
+type ReloadBlocklistHook = Box<dyn Fn(u64) -> SessionBlocklistApplyResult + Send + Sync>;
 type VoidHook = Arc<dyn Fn() + Send + Sync>;
 
 struct MockResolver {
@@ -73,6 +74,7 @@ struct MockResolver {
     start_hook: Mutex<Option<StartHook>>,
     stop_hook: Mutex<Option<StopHook>>,
     policy_hook: Mutex<Option<PolicyHook>>,
+    reload_blocklist_hook: Mutex<Option<ReloadBlocklistHook>>,
     lifecycle_state_hook: Mutex<Option<VoidHook>>,
     stop_results: Mutex<VecDeque<bool>>,
     wait_until_stopped_result: AtomicBool,
@@ -109,6 +111,7 @@ impl MockResolver {
             start_hook: Mutex::new(None),
             stop_hook: Mutex::new(None),
             policy_hook: Mutex::new(None),
+            reload_blocklist_hook: Mutex::new(None),
             lifecycle_state_hook: Mutex::new(None),
             stop_results: Mutex::new(VecDeque::new()),
             wait_until_stopped_result: AtomicBool::new(true),
@@ -192,6 +195,13 @@ impl BlocklistResolverBackend for MockResolver {
         expected_session: u64,
     ) -> SessionBlocklistApplyResult {
         self.record(format!("resolver.reload_blocklist({expected_session})"));
+        let hook_result = {
+            let guard = self.reload_blocklist_hook.lock().unwrap();
+            guard.as_ref().map(|hook| hook(expected_session))
+        };
+        if let Some(res) = hook_result {
+            return res;
+        }
         self.reload_blocklist_results
             .lock()
             .unwrap()
@@ -1680,6 +1690,117 @@ fn save_full_config_rolls_back_on_policy_allowlist_and_history_failure() {
         );
         assert_eq!(h.read_state_json()["queryHistoryEnabled"], json!(true));
     }
+
+    // 4. Genuine blocklist reload failure (no lifecycle change) still rolls back as RuntimeApplyFailure.
+    {
+        let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+        h.engine.bootstrap_required_files();
+        assert!(h.engine.start_services(true, None, None, false));
+        h.resolver.reload_blocklist_results.lock().unwrap().extend([
+            SessionBlocklistApplyResult::Failed,
+            SessionBlocklistApplyResult::Applied,
+        ]);
+
+        let payload = json!({
+            "configRevision": 1,
+            "prefetchEnabled": false
+        });
+        let resp = h.engine.save_full_config(payload.to_string().as_bytes());
+        assert_eq!(
+            resp,
+            FullConfigSaveResponse::rejected(
+                FullConfigSaveRejectionReason::RuntimeApplyFailure,
+                Some(2)
+            )
+        );
+        assert_eq!(h.read_state_json()["prefetchEnabled"], json!(true));
+    }
+}
+
+#[test]
+fn save_full_config_concurrent_stop_during_blocklist_reload_returns_lifecycle_busy() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.engine.bootstrap_required_files();
+    // Persist isEnabled=true at revision 2, then start services.
+    assert_eq!(
+        h.engine
+            .save_full_config(br#"{"configRevision":1,"isEnabled":true}"#),
+        FullConfigSaveResponse::committed(2)
+    );
+    assert!(h.engine.start_services(true, None, None, false));
+
+    let engine_for_stop = Arc::clone(&h.engine);
+    let stop_once = Arc::new(AtomicBool::new(true));
+    *h.resolver.reload_blocklist_hook.lock().unwrap() = Some(Box::new(move |_session| {
+        if stop_once.swap(false, Ordering::SeqCst) {
+            assert!(engine_for_stop.stop_all_services(false, false, None, false));
+            return SessionBlocklistApplyResult::SessionRetired;
+        }
+        SessionBlocklistApplyResult::Applied
+    }));
+
+    let resp = h
+        .engine
+        .save_full_config(br#"{"configRevision":2,"isEnabled":false}"#);
+    assert_eq!(
+        resp,
+        FullConfigSaveResponse::lifecycle_busy(Some(3)),
+        "a retired session during stop must signal lifecycleBusy so the App retries instead of reverting"
+    );
+    assert!(h.resolver.is_stopped());
+
+    // Rollback consumed revision 3 with the previous state; retrying on revision 3 commits cleanly.
+    let after_busy = h.read_state_json();
+    assert_eq!(after_busy["configRevision"], json!(3));
+    assert_eq!(after_busy["isEnabled"], json!(true));
+
+    let retry = h
+        .engine
+        .save_full_config(br#"{"configRevision":3,"isEnabled":false}"#);
+    assert_eq!(retry, FullConfigSaveResponse::committed(4));
+    let persisted = h.read_state_json();
+    assert_eq!(persisted["configRevision"], json!(4));
+    assert_eq!(persisted["isEnabled"], json!(false));
+}
+
+#[test]
+fn save_full_config_concurrent_stop_during_policy_apply_returns_lifecycle_busy() {
+    let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
+    h.engine.bootstrap_required_files();
+    assert_eq!(
+        h.engine
+            .save_full_config(br#"{"configRevision":1,"isEnabled":true}"#),
+        FullConfigSaveResponse::committed(2)
+    );
+    assert!(h.engine.start_services(true, None, None, false));
+
+    let engine_for_stop = Arc::clone(&h.engine);
+    let stop_once = Arc::new(AtomicBool::new(true));
+    *h.resolver.policy_hook.lock().unwrap() = Some(Box::new(move |_| {
+        if stop_once.swap(false, Ordering::SeqCst) {
+            assert!(engine_for_stop.stop_all_services(false, false, None, false));
+            return Err("resolver session retired".into());
+        }
+        Ok(())
+    }));
+
+    let resp = h
+        .engine
+        .save_full_config(br#"{"configRevision":2,"isEnabled":false}"#);
+    assert_eq!(
+        resp,
+        FullConfigSaveResponse::lifecycle_busy(Some(3)),
+        "a concurrent stop retiring the session during policy apply must return lifecycleBusy"
+    );
+    assert!(h.resolver.is_stopped());
+
+    let retry = h
+        .engine
+        .save_full_config(br#"{"configRevision":3,"isEnabled":false}"#);
+    assert_eq!(retry, FullConfigSaveResponse::committed(4));
+    assert_eq!(h.read_state_json()["isEnabled"], json!(false));
 }
 
 #[test]

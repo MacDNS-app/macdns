@@ -163,8 +163,7 @@ class AppViewModel: ObservableObject {
             )
         },
         applyAuthoritative: { [weak self] config in
-            guard let self else { return false }
-            return self.applyPersistedConfig(config) == nil
+            self?.applyAuthoritativeConfigFromSave(config) ?? false
         },
         publishOutcome: { [weak self] outcome in
             self?.handleConfigSaveOutcome(outcome)
@@ -833,6 +832,11 @@ class AppViewModel: ObservableObject {
             // The snapshot is refreshed only while protection is wanted, so drop it now.
             self.invalidateProviderStateAfterUnreadableRuntimeState()
 
+            // Let the enqueued `isEnabled = false` save (and any revision-conflict
+            // rebase) finish before stopping the resolver, avoiding a concurrent
+            // save vs. stop race on the Agent.
+            await self.fullConfigSaveCoordinator.waitForCurrentSaveAttempt()
+
             var resolverStopped = false
             switch await XPCClient.shared.stopResolverAsync(force: false) {
             case .success(let success):
@@ -847,7 +851,7 @@ class AppViewModel: ObservableObject {
             await MainActor.run {
                 if resolverStopped {
                     self.servicesRunning = false
-                    self.statusMessage = "Ready"
+                    self.updateStatusMessage()
                 } else {
                     self.statusMessage = "Stopping DNS failed - retrying"
                 }
@@ -864,7 +868,7 @@ class AppViewModel: ObservableObject {
         if case .success(true) = await XPCClient.shared.stopResolverAsync(force: true) {
             await MainActor.run {
                 self.servicesRunning = false
-                self.statusMessage = "Ready"
+                self.updateStatusMessage()
             }
             return
         }
