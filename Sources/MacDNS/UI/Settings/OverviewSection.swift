@@ -171,7 +171,7 @@ struct OverviewSection: View {
                 isOn: viewModel.blocklistEnabled, destination: .blocklist)
             chip(
                 viewModel.blockDohDotEnabled ? "Other encrypted DNS blocked" : "Other encrypted DNS allowed",
-                isOn: viewModel.blockDohDotEnabled, destination: .resolver)
+                isOn: viewModel.blockDohDotEnabled, destination: .security)
         }
     }
 

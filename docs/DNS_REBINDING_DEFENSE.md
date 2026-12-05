@@ -1,6 +1,6 @@
 # DNS Rebinding Defense
 
-**Status:** on by default (configurable in Advanced) · **Owner:** Marcus Grando
+**Status:** on by default (configurable in Security) · **Owner:** Marcus Grando
 
 MacDNS strips private-space addresses out of answers that came from the public resolver path. This
 document states what is filtered, how users configure ranges and domain exceptions, how blocked
@@ -26,7 +26,7 @@ Unbound `private-address`, Pi-hole).
 ## Configurable ranges and domain exceptions
 
 DNS rebinding protection defaults to **on** with **all 8 address ranges blocked** (fail-closed) and
-no domain exceptions. The settings live in `state.json` and are edited in **Settings → Advanced**:
+no domain exceptions. The settings live in `state.json` and are edited in **Settings → Security**:
 
 - `rebindingProtectionEnabled` (`bool`, default `true`): master toggle for public upstream answers.
 - `rebindingBlockedRanges` (`[String]`, default all 8 range IDs in canonical order):

@@ -70,19 +70,6 @@ struct ResolverSection: View {
                     SettingsSwitch(isOn: $viewModel.serveExpiredEnabled)
                 }
             }
-
-            SettingsGroup("Other Encrypted DNS") {
-                SettingsRow(
-                    "Block Other Encrypted DNS",
-                    detail:
-                        "Some apps send lookups through their own encrypted DNS and skip your blocklists. This blocks the common methods."
-                ) {
-                    SettingsSwitch(isOn: $viewModel.blockDohDotEnabled)
-                }
-                .help(
-                    "Blocks every DNS over TLS (DoT) and DNS over QUIC (DoQ) connection, plus DNS over HTTPS (DoH) to well-known providers. DoH sent to an unknown server is not blocked."
-                )
-            }
         }
         .disabled(
             !viewModel.persistedStateAvailability.allowsConfigurationMutation

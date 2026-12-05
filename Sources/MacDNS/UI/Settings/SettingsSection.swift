@@ -23,6 +23,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case overrides
     case blocklist
     case allowlist
+    case security
     case queries
     case activity
     case advanced
@@ -38,6 +39,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .overrides: return "Local Records"
         case .blocklist: return "Blocklist"
         case .allowlist: return "Allowlist"
+        case .security: return "Security"
         case .queries: return "Queries"
         case .activity: return "Blocked"
         case .advanced: return "Advanced"
@@ -53,6 +55,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .overrides: return "arrow.triangle.swap"
         case .blocklist: return "nosign"
         case .allowlist: return "checkmark.shield.fill"
+        case .security: return "shield.lefthalf.filled"
         case .queries: return "chart.bar.xaxis"
         case .activity: return "hand.raised"
         case .advanced: return "slider.horizontal.3"
@@ -65,7 +68,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: return nil
         case .resolver, .forwardZones, .overrides: return .dns
-        case .blocklist, .allowlist: return .filtering
+        case .blocklist, .allowlist, .security: return .filtering
         case .queries, .activity: return .insights
         case .advanced, .licenseUpdates: return .macdns
         }
@@ -78,7 +81,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .resolver:
             return [
                 "resolver", "doh", "cloudflare", "google", "quad9", "query mode", "dispatch",
-                "dnssec", "refinement", "prefetch", "serve expired", "dot", "encrypted",
+                "dnssec", "refinement", "prefetch", "serve expired",
             ]
         case .forwardZones:
             return ["zone", "forward", "split", "internal", "vpn"]
@@ -88,15 +91,17 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
             return ["ads", "tracking", "malware", "adult", "gambling", "social", "category"]
         case .allowlist:
             return ["allow", "exception", "whitelist"]
+        case .security:
+            return [
+                "rebinding", "private", "ip", "10.0.0.0", "100.64", "cgnat", "rfc1918",
+                "loopback", "lan", "dot", "doq", "encrypted", "bypass",
+            ]
         case .queries:
             return ["queries", "lookups", "history", "hosts", "log", "rebinding", "private"]
         case .activity:
             return ["stats", "blocked", "top", "statistics", "activity", "rebinding", "private"]
         case .advanced:
-            return [
-                "log", "queries", "replies", "remove", "uninstall", "rebinding", "private", "ip",
-                "10.0.0.0", "100.64", "cgnat", "rfc1918", "loopback", "lan",
-            ]
+            return ["log", "queries", "replies", "remove", "uninstall"]
         case .licenseUpdates:
             return ["license", "trial", "key", "activate", "update", "version", "about"]
         }

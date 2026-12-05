@@ -9,7 +9,7 @@ final class SettingsSectionTests: XCTestCase {
         XCTAssertEqual(SettingsSection.allCases.first, .overview)
         XCTAssertNil(SettingsSection.overview.group)
         XCTAssertEqual(SettingsSection.sections(in: .dns), [.resolver, .forwardZones, .overrides])
-        XCTAssertEqual(SettingsSection.sections(in: .filtering), [.blocklist, .allowlist])
+        XCTAssertEqual(SettingsSection.sections(in: .filtering), [.blocklist, .allowlist, .security])
         XCTAssertEqual(SettingsSection.sections(in: .insights), [.queries, .activity])
         XCTAssertEqual(SettingsSection.sections(in: .macdns), [.advanced, .licenseUpdates])
     }
@@ -30,8 +30,11 @@ final class SettingsSectionTests: XCTestCase {
         )
         XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("history") }.contains(.queries))
         XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("hosts") }.contains(.queries))
-        XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.advanced))
+        XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.security))
+        XCTAssertFalse(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.advanced))
         XCTAssertTrue(SettingsSection.allCases.filter { $0.matches("rebinding") }.contains(.activity))
+        XCTAssertEqual(SettingsSection.allCases.filter { $0.matches("encrypted") }, [.security])
+        XCTAssertEqual(SettingsSection.allCases.filter { $0.matches("dot") }, [.security])
     }
 
     func testKeywordFindsSectionCaseInsensitively() {
@@ -53,7 +56,7 @@ final class SettingsSectionTests: XCTestCase {
         )
         XCTAssertEqual(
             SettingsSection.allCases.filter { $0.matches("filter") },
-            [.blocklist, .allowlist]
+            [.blocklist, .allowlist, .security]
         )
         XCTAssertEqual(
             SettingsSection.allCases.filter { $0.matches("insights") },
@@ -73,8 +76,10 @@ final class SettingsSectionTests: XCTestCase {
         XCTAssertEqual(SettingsSection.overview.next, .resolver)
         XCTAssertEqual(SettingsSection.overrides.next, .blocklist)
         XCTAssertEqual(SettingsSection.blocklist.previous, .overrides)
-        XCTAssertEqual(SettingsSection.allowlist.next, .queries)
-        XCTAssertEqual(SettingsSection.queries.previous, .allowlist)
+        XCTAssertEqual(SettingsSection.allowlist.next, .security)
+        XCTAssertEqual(SettingsSection.security.previous, .allowlist)
+        XCTAssertEqual(SettingsSection.security.next, .queries)
+        XCTAssertEqual(SettingsSection.queries.previous, .security)
         XCTAssertEqual(SettingsSection.queries.next, .activity)
         XCTAssertEqual(SettingsSection.activity.previous, .queries)
         XCTAssertEqual(SettingsSection.activity.next, .advanced)
@@ -95,11 +100,12 @@ final class SettingsSectionTests: XCTestCase {
     func testPinnedTitlesAndSymbols() {
         XCTAssertEqual(SettingsSection.allCases.map(\.title), [
             "Overview", "DNS Providers", "Forward Zones", "Local Records", "Blocklist",
-            "Allowlist", "Queries", "Blocked", "Advanced", "License & Updates",
+            "Allowlist", "Security", "Queries", "Blocked", "Advanced", "License & Updates",
         ])
         XCTAssertEqual(SettingsSection.allCases.map(\.symbolName), [
             "lock.shield.fill", "server.rack", "globe",
             "arrow.triangle.swap", "nosign", "checkmark.shield.fill",
+            "shield.lefthalf.filled",
             "chart.bar.xaxis", "hand.raised", "slider.horizontal.3", "key.fill",
         ])
     }

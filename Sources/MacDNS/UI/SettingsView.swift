@@ -87,6 +87,8 @@ struct SettingsView: View {
             BlocklistSection(viewModel: viewModel)
         case .allowlist:
             AllowlistSection(viewModel: viewModel)
+        case .security:
+            SecuritySection(viewModel: viewModel)
         case .queries:
             QueriesSection(viewModel: viewModel, onNavigate: { selection.wrappedValue = $0 })
         case .activity:
