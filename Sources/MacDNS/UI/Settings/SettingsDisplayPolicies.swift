@@ -9,7 +9,7 @@ struct ActivitySummary: Equatable {
     let topCategory: BlockedCategory?
 
     init(domains: [BlockedDomain]) {
-        domainCount = domains.count
+        domainCount = Set(domains.map(\.domain)).count
         totalBlocks = domains.reduce(0) { $0 + $1.blockCount }
         var perCategory: [BlockedCategory: Int] = [:]
         for domain in domains {

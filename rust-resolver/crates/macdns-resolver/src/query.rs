@@ -1422,7 +1422,10 @@ async fn synthesize_dns64_if_needed(
     message: Message,
     origin: ReplyOrigin,
 ) -> (Message, ReplyOrigin) {
-    if qtype != RecordType::AAAA || req.metadata.checking_disabled {
+    if qtype != RecordType::AAAA
+        || req.metadata.checking_disabled
+        || origin.route == Route::Rebinding
+    {
         return (message, origin);
     }
     let Some(asked) = state.network.active_nat64(Instant::now()) else {
@@ -1903,7 +1906,9 @@ async fn process_hedge_outcome(
                 );
                 // EDE 17 (Filtered) shows the strip to clients.
                 attach_ede(&mut first_msg, EDE_FILTERED, "private-address filter");
-                if filter.all_useful_answers_stripped() {
+                if filter.blocked_all_answers() {
+                    // Replace with NODATA (never leaking a dangling CNAME that
+                    // mDNSResponder could re-query across an exception boundary).
                     first_msg = build_local_nodata(tx_id, name, qtype, request, name);
                     attach_ede(&mut first_msg, EDE_FILTERED, "private-address filter");
                     cacheable = false;
@@ -1969,9 +1974,29 @@ async fn process_hedge_outcome(
                 };
                 match classify_negative_err(tx_id, name, qtype, &err, request) {
                     Some(NegativeAnswer::Cacheable {
-                        message: neg_msg,
-                        ttl_secs,
+                        message: mut neg_msg,
+                        mut ttl_secs,
                     }) => {
+                        if let Some(rule) = apply_negative_rebinding_filter(
+                            &mut neg_msg,
+                            tx_id,
+                            name,
+                            qtype,
+                            domain_trim,
+                            request,
+                            "negative",
+                            Some(&mut ttl_secs),
+                        ) {
+                            return (
+                                neg_msg,
+                                ReplyOrigin {
+                                    route: Route::Rebinding,
+                                    provider: None,
+                                    block: Some((rule, "rebinding".into())),
+                                    log_source: Some("rebinding".into()),
+                                },
+                            );
+                        }
                         if !client_forced_cd {
                             let entry =
                                 CachedEntry::scaffold(neg_msg.clone(), provider_name.clone());
@@ -1998,7 +2023,29 @@ async fn process_hedge_outcome(
                         }
                         (neg_msg, origin)
                     }
-                    Some(NegativeAnswer::Uncacheable { message }) => (message, origin),
+                    Some(NegativeAnswer::Uncacheable { mut message }) => {
+                        if let Some(rule) = apply_negative_rebinding_filter(
+                            &mut message,
+                            tx_id,
+                            name,
+                            qtype,
+                            domain_trim,
+                            request,
+                            "negative",
+                            None,
+                        ) {
+                            return (
+                                message,
+                                ReplyOrigin {
+                                    route: Route::Rebinding,
+                                    provider: None,
+                                    block: Some((rule, "rebinding".into())),
+                                    log_source: Some("rebinding".into()),
+                                },
+                            );
+                        }
+                        (message, origin)
+                    }
                     Some(NegativeAnswer::Unresolvable) => {
                         report_servfail(
                             cfg,
@@ -2730,14 +2777,14 @@ fn apply_background_rebinding_filter(
     source: &str,
 ) -> bool {
     let cfg = crate::config::current();
-    let domain = name.to_utf8();
+    let domain = name.to_ascii();
     let domain_trim = domain.trim_end_matches('.');
     let filter =
         crate::rebinding::filter_rebindable_records_with_policy(msg, domain_trim, &cfg.rebinding);
     if !filter.changed() {
         return true;
     }
-    if filter.all_useful_answers_stripped() {
+    if filter.blocked_all_answers() {
         return false;
     }
     log::info!(
@@ -2749,6 +2796,50 @@ fn apply_background_rebinding_filter(
     );
     attach_ede(msg, EDE_FILTERED, "private-address filter");
     true
+}
+
+/// Applies the DNS-rebinding filter to a negative public reply (NODATA or
+/// NXDOMAIN) before returning or caching it. Strips blocked addresses from the
+/// authority/additional sections in place and attaches EDE 17. Returns
+/// `Some(rule)` when an unallowed QNAME carried a CNAME chain crossing into an
+/// exempted domain: in that case `msg` is rebuilt as NODATA without the CNAME
+/// and callers must not cache it.
+#[allow(clippy::too_many_arguments)]
+fn apply_negative_rebinding_filter(
+    msg: &mut Message,
+    tx_id: u16,
+    name: &Name,
+    qtype: RecordType,
+    domain_trim: &str,
+    request: &Message,
+    source: &str,
+    cache_ttl: Option<&mut u32>,
+) -> Option<String> {
+    let cfg = crate::config::current();
+    let filter =
+        crate::rebinding::filter_rebindable_records_with_policy(msg, domain_trim, &cfg.rebinding);
+    if filter.requires_relaxed_ttl_cap {
+        if let Some(ttl) = cache_ttl {
+            *ttl = (*ttl).min(crate::rebinding::RELAXED_REBINDING_MAX_TTL_SECS);
+        }
+    }
+    if !filter.changed() {
+        return None;
+    }
+    log::info!(
+        "rebinding: filtered {} private address records on {} for {} {:?}",
+        filter.stripped_addresses,
+        source,
+        domain_trim,
+        qtype
+    );
+    if filter.crossed_exception_boundary() {
+        *msg = build_local_nodata(tx_id, name, qtype, request, name);
+        attach_ede(msg, EDE_FILTERED, "private-address filter");
+        return Some(filter.summary_rule());
+    }
+    attach_ede(msg, EDE_FILTERED, "private-address filter");
+    None
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2881,8 +2972,35 @@ async fn prefetch_store_negative(
         return PrefetchOutcome::Aborted;
     }
     let request = prefetch_probe_request(name, qtype);
+    let domain = name.to_ascii();
+    let domain_trim = domain.trim_end_matches('.');
     match classify_negative_err(0, name, qtype, error, &request) {
-        Some(NegativeAnswer::Cacheable { message, ttl_secs }) => {
+        Some(NegativeAnswer::Cacheable {
+            mut message,
+            mut ttl_secs,
+        }) => {
+            if apply_negative_rebinding_filter(
+                &mut message,
+                0,
+                name,
+                qtype,
+                domain_trim,
+                &request,
+                "prefetch-negative",
+                Some(&mut ttl_secs),
+            )
+            .is_some()
+            {
+                return if state
+                    .cache
+                    .invalidate_if_current(key, expected_refresh_state)
+                    .await
+                {
+                    PrefetchOutcome::Withdrawn
+                } else {
+                    PrefetchOutcome::NotRefilled
+                };
+            }
             let provider_name = negative_idx
                 .and_then(|i| state.pool.all().get(i).map(|p| p.name.to_string()))
                 .unwrap_or_else(|| "negative".into());
@@ -4059,13 +4177,25 @@ fn rewrite_stale_for_wire(
     // The cached AD bit stays what the upstream produced.
     echo_request_flags(&mut out, request);
     for rec in &mut out.answers {
-        rec.ttl = ttl_secs;
+        rec.ttl = if rec.ttl > 0 {
+            rec.ttl.min(ttl_secs)
+        } else {
+            ttl_secs
+        };
     }
     for rec in &mut out.authorities {
-        rec.ttl = ttl_secs;
+        rec.ttl = if rec.ttl > 0 {
+            rec.ttl.min(ttl_secs)
+        } else {
+            ttl_secs
+        };
     }
     for rec in &mut out.additionals {
-        rec.ttl = ttl_secs;
+        rec.ttl = if rec.ttl > 0 {
+            rec.ttl.min(ttl_secs)
+        } else {
+            ttl_secs
+        };
     }
     attach_ede(&mut out, EDE_STALE_ANSWER, ede_text);
     out
@@ -11479,6 +11609,370 @@ mod tests {
 
             assert_eq!(outcome, PrefetchOutcome::Refilled, "test setup must refill");
             assert!(capture.events_for(name).is_empty());
+        }
+
+        #[test]
+        fn background_rebinding_filter_honors_idn_exception_and_rejects_cname_only_strip() {
+            let opts = crate::config::ResolverOptions {
+                rebinding: crate::rebinding::RebindingPolicy::from_raw(
+                    true,
+                    &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+                    &["münchen.example"],
+                ),
+                ..Default::default()
+            };
+            let _guard = crate::config::ConfigGuard::new(opts);
+
+            let idn = Name::from_str("xn--mnchen-3ya.example.").unwrap();
+            let mut idn_msg = Message::query();
+            idn_msg.add_answer(Record::from_rdata(
+                idn.clone(),
+                60,
+                RData::A(hickory_proto::rr::rdata::A("10.0.0.1".parse().unwrap())),
+            ));
+            let idn_kept = super::super::apply_background_rebinding_filter(
+                &mut idn_msg,
+                &idn,
+                RecordType::A,
+                "prefetch",
+            );
+            assert!(idn_kept);
+            assert_eq!(idn_msg.answers.len(), 1);
+
+            let alias = Name::from_str("alias.other.example.").unwrap();
+            let target = Name::from_str("private.other.example.").unwrap();
+            let mut cname_msg = Message::query();
+            cname_msg.add_answer(Record::from_rdata(
+                alias.clone(),
+                60,
+                RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+            ));
+            cname_msg.add_answer(Record::from_rdata(
+                target,
+                60,
+                RData::A(hickory_proto::rr::rdata::A("10.0.0.2".parse().unwrap())),
+            ));
+            let cname_kept = super::super::apply_background_rebinding_filter(
+                &mut cname_msg,
+                &alias,
+                RecordType::A,
+                "prefetch",
+            );
+            assert!(!cname_kept);
+        }
+
+        #[test]
+        fn hedge_cname_with_blocked_terminal_address_returns_nodata_skips_cache_and_records_rebinding(
+        ) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let _cfg = crate::config::ConfigGuard::default();
+            let rt = runtime();
+            let upstream = rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        tokio::spawn(async move {
+                            while let Ok(size) = stream.read_u16().await {
+                                let mut wire = vec![0; usize::from(size)];
+                                stream.read_exact(&mut wire).await.unwrap();
+                                let mut msg = Message::from_vec(&wire).unwrap();
+                                msg.metadata.message_type = MessageType::Response;
+                                let qname = msg.queries[0].name().clone();
+                                let target =
+                                    Name::from_ascii("private.target.cname-rebinding-test.com.")
+                                        .unwrap();
+                                msg.add_answer(Record::from_rdata(
+                                    qname,
+                                    300,
+                                    RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+                                ));
+                                msg.add_answer(Record::from_rdata(
+                                    target,
+                                    300,
+                                    RData::A(hickory_proto::rr::rdata::A(
+                                        "10.0.0.1".parse().unwrap(),
+                                    )),
+                                ));
+                                let out = msg.to_vec().unwrap();
+                                stream.write_u16(out.len() as u16).await.unwrap();
+                                stream.write_all(&out).await.unwrap();
+                            }
+                        });
+                    }
+                });
+                addr
+            });
+
+            let (_installed, state) =
+                install(route_test_state_with_pool(ProviderPool::for_local_test(
+                    vec![Provider::for_local_test_with_conns(upstream, 2)],
+                )));
+            let name = "alias.cname-rebinding-test.com.";
+            let req = query(name, RecordType::A);
+            let capture = capture::start();
+
+            let resp = rt.block_on(lookup(&req));
+
+            // Suppress the alias chain as NODATA so mDNSResponder never chases it,
+            // leave the cache empty, and record Route::Rebinding.
+            assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+            assert!(resp.answers.is_empty());
+            assert!(rt
+                .block_on(state.cache.get(&CacheKey::from(
+                    "alias.cname-rebinding-test.com",
+                    RecordType::A
+                )))
+                .is_none());
+
+            let event = only_event(&capture, "alias.cname-rebinding-test.com");
+            assert_eq!(event.route, Route::Rebinding);
+            assert_eq!(event.block_category, "rebinding");
+            assert_eq!(
+                event.block_rule,
+                "10.0.0.1 (10.0.0.0/8) via private.target.cname-rebinding-test.com"
+            );
+        }
+
+        #[test]
+        fn hedge_unlisted_cname_to_exempted_domain_returns_nodata_and_blocks_chase() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let opts = crate::config::ResolverOptions {
+                rebinding: crate::rebinding::RebindingPolicy::from_raw(
+                    true,
+                    &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+                    &["corp-exempt.com"],
+                ),
+                ..Default::default()
+            };
+            let _cfg = crate::config::ConfigGuard::new(opts);
+            let rt = runtime();
+            let upstream = rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        tokio::spawn(async move {
+                            while let Ok(size) = stream.read_u16().await {
+                                let mut wire = vec![0; usize::from(size)];
+                                stream.read_exact(&mut wire).await.unwrap();
+                                let mut msg = Message::from_vec(&wire).unwrap();
+                                msg.metadata.message_type = MessageType::Response;
+                                let qname = msg.queries[0].name().clone();
+                                let target = Name::from_ascii("nas.corp-exempt.com.").unwrap();
+                                msg.add_answer(Record::from_rdata(
+                                    qname,
+                                    300,
+                                    RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+                                ));
+                                msg.add_answer(Record::from_rdata(
+                                    target,
+                                    300,
+                                    RData::A(hickory_proto::rr::rdata::A(
+                                        "10.0.0.9".parse().unwrap(),
+                                    )),
+                                ));
+                                let out = msg.to_vec().unwrap();
+                                stream.write_u16(out.len() as u16).await.unwrap();
+                                stream.write_all(&out).await.unwrap();
+                            }
+                        });
+                    }
+                });
+                addr
+            });
+
+            let (_installed, state) =
+                install(route_test_state_with_pool(ProviderPool::for_local_test(
+                    vec![Provider::for_local_test_with_conns(upstream, 2)],
+                )));
+            let name = "evil.unlisted-alias-test.com.";
+            let req = query(name, RecordType::A);
+            let capture = capture::start();
+
+            let resp = rt.block_on(lookup(&req));
+
+            assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+            assert!(resp.answers.is_empty());
+            assert!(rt
+                .block_on(state.cache.get(&CacheKey::from(
+                    "evil.unlisted-alias-test.com",
+                    RecordType::A
+                )))
+                .is_none());
+            let event = only_event(&capture, "evil.unlisted-alias-test.com");
+            assert_eq!(event.route, Route::Rebinding);
+            assert_eq!(event.block_category, "rebinding");
+            assert_eq!(
+                event.block_rule,
+                "10.0.0.9 (10.0.0.0/8) via nas.corp-exempt.com"
+            );
+        }
+
+        #[test]
+        fn hedge_negative_public_reply_strips_private_authority_before_returning_and_caching() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let _cfg = crate::config::ConfigGuard::default();
+            let rt = runtime();
+            let upstream = rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        tokio::spawn(async move {
+                            while let Ok(size) = stream.read_u16().await {
+                                let mut wire = vec![0; usize::from(size)];
+                                stream.read_exact(&mut wire).await.unwrap();
+                                let mut msg = Message::from_vec(&wire).unwrap();
+                                msg.metadata.message_type = MessageType::Response;
+                                msg.metadata.response_code = ResponseCode::NXDomain;
+                                msg.add_authority(Record::from_rdata(
+                                    Name::from_ascii("neg-rebinding-test.com.").unwrap(),
+                                    60,
+                                    RData::SOA(SOA::new(
+                                        Name::from_ascii("ns.neg-rebinding-test.com.").unwrap(),
+                                        Name::from_ascii("hostmaster.neg-rebinding-test.com.")
+                                            .unwrap(),
+                                        1,
+                                        3600,
+                                        600,
+                                        604800,
+                                        60,
+                                    )),
+                                ));
+                                msg.add_authority(Record::from_rdata(
+                                    Name::from_ascii("poison.neg-rebinding-test.com.").unwrap(),
+                                    60,
+                                    RData::A(hickory_proto::rr::rdata::A(
+                                        "10.0.0.7".parse().unwrap(),
+                                    )),
+                                ));
+                                let out = msg.to_vec().unwrap();
+                                stream.write_u16(out.len() as u16).await.unwrap();
+                                stream.write_all(&out).await.unwrap();
+                            }
+                        });
+                    }
+                });
+                addr
+            });
+
+            let (_installed, state) =
+                install(route_test_state_with_pool(ProviderPool::for_local_test(
+                    vec![Provider::for_local_test_with_conns(upstream, 2)],
+                )));
+            let name = "missing.neg-rebinding-test.com.";
+            let req = query(name, RecordType::A);
+
+            let resp = rt.block_on(lookup(&req));
+            assert_eq!(resp.metadata.response_code, ResponseCode::NXDomain);
+            assert!(
+                !resp
+                    .authorities
+                    .iter()
+                    .any(|r| r.record_type() == RecordType::A),
+                "private A record in negative authority must be stripped"
+            );
+
+            // Cached negative reply and cached NXDOMAIN apex must also be clean.
+            let cached = rt
+                .block_on(state.cache.get(&CacheKey::from(
+                    "missing.neg-rebinding-test.com",
+                    RecordType::A,
+                )))
+                .expect("clean negative should still cache");
+            assert!(!cached
+                .message
+                .authorities
+                .iter()
+                .any(|r| r.record_type() == RecordType::A));
+        }
+
+        #[test]
+        fn dns64_does_not_overwrite_rebinding_denied_aaaa() {
+            use crate::dns64::Nat64Prefix;
+            use crate::network_profile::{Nat64Active, Nat64Status};
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let _cfg = crate::config::ConfigGuard::default();
+            let rt = runtime();
+            let upstream = rt.block_on(async {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        tokio::spawn(async move {
+                            while let Ok(size) = stream.read_u16().await {
+                                let mut wire = vec![0; usize::from(size)];
+                                stream.read_exact(&mut wire).await.unwrap();
+                                let mut msg = Message::from_vec(&wire).unwrap();
+                                msg.metadata.message_type = MessageType::Response;
+                                let q = msg.queries[0].clone();
+                                match q.query_type() {
+                                    RecordType::AAAA => {
+                                        msg.add_answer(Record::from_rdata(
+                                            q.name().clone(),
+                                            300,
+                                            RData::AAAA(hickory_proto::rr::rdata::AAAA(
+                                                "fd00::1".parse().unwrap(),
+                                            )),
+                                        ));
+                                    }
+                                    RecordType::A => {
+                                        msg.add_answer(Record::from_rdata(
+                                            q.name().clone(),
+                                            300,
+                                            RData::A(hickory_proto::rr::rdata::A(
+                                                "93.184.216.34".parse().unwrap(),
+                                            )),
+                                        ));
+                                    }
+                                    _ => {}
+                                }
+                                let out = msg.to_vec().unwrap();
+                                stream.write_u16(out.len() as u16).await.unwrap();
+                                stream.write_all(&out).await.unwrap();
+                            }
+                        });
+                    }
+                });
+                addr
+            });
+
+            let (_installed, state) =
+                install(route_test_state_with_pool(ProviderPool::for_local_test(
+                    vec![Provider::for_local_test_with_conns(upstream, 2)],
+                )));
+            state.network.set_nat64_for_test(Nat64Status::Present {
+                active: Nat64Active {
+                    prefixes: vec![Nat64Prefix::new(
+                        std::net::Ipv6Addr::from_str("64:ff9b::").unwrap(),
+                        96,
+                    )
+                    .unwrap()],
+                    expires_at: Instant::now() + Duration::from_secs(300),
+                },
+                resolver: "172.20.10.1:53".parse().unwrap(),
+            });
+
+            let name = "dual.dns64-rebinding-test.com.";
+            let capture = capture::start();
+            let resp = rt.block_on(lookup(&query(name, RecordType::AAAA)));
+
+            // Must keep the rebinding NODATA denial rather than synthesizing AAAA from A.
+            assert_eq!(resp.metadata.response_code, ResponseCode::NoError);
+            assert!(resp.answers.is_empty());
+            let event = only_event(&capture, "dual.dns64-rebinding-test.com");
+            assert_eq!(event.route, Route::Rebinding);
+            assert_eq!(event.block_category, "rebinding");
+            assert_eq!(event.block_rule, "fd00::1 (fc00::/7)");
         }
     }
 }

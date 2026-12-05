@@ -90,25 +90,8 @@ pub fn full_config_admission_failure(payload_bytes: &[u8]) -> Result<JsonObject,
         return Err(HistoryError::WrongType { key }.to_string());
     }
     validate_dns_policy(&document)?;
-    validate_rebinding_allowed_domains(&document)?;
+    macdns_config::rebinding::validate_settings(&document)?;
     Ok(document)
-}
-
-fn validate_rebinding_allowed_domains(document: &JsonObject) -> Result<(), String> {
-    match normalization::rebinding_allowed_domains(document) {
-        normalization::Allowlist::Missing => Ok(()),
-        normalization::Allowlist::Invalid => Err("malformed rebindingAllowedDomains".to_owned()),
-        normalization::Allowlist::Valid(entries) => {
-            for entry in entries {
-                if let Err(reason) =
-                    macdns_config::ui_validation::validate_domain(&entry.domain, false)
-                {
-                    return Err(format!("invalid rebindingAllowedDomains entry: {reason}"));
-                }
-            }
-            Ok(())
-        }
-    }
 }
 
 fn parse_json_object(bytes: &[u8]) -> Result<JsonObject, String> {

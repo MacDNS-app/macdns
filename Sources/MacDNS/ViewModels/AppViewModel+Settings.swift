@@ -214,8 +214,9 @@ extension AppViewModel {
             isLoadingStats = activityStatsRefresh.isLoading
         }
         let range = activityRange
+        let category = activityCategory
         let result = await XPCClient.shared.queryHistory(
-            QueryHistoryRequest(.topBlocked(range: .last(range), category: nil, limit: 100)),
+            QueryHistoryRequest(.topBlocked(range: .last(range), category: category?.identifier, limit: 100)),
             as: QueryHistoryTopBlocked.self
         )
         // A range switch starts a newer load, and an older answer must not replace it.
@@ -403,22 +404,34 @@ extension AppViewModel {
         }
     }
 
-    func isDomainAllowedForRebinding(_ domain: String) -> Bool {
-        rebindingAllowedDomains.contains {
-            $0.enabled && $0.domain.caseInsensitiveCompare(domain) == .orderedSame
-        }
+    func rebindingAllowStatus(for domain: String, blockRule: String = "") -> RebindingPolicyBridge.DomainStatus {
+        RebindingPolicyBridge.domainStatus(
+            domain: domain,
+            blockRule: blockRule,
+            entries: rebindingAllowedDomains,
+            dylib: policyCore
+        )
+    }
+
+    func isDomainAllowedForRebinding(_ domain: String, blockRule: String = "") -> Bool {
+        rebindingAllowStatus(for: domain, blockRule: blockRule).isCovered
     }
 
     @discardableResult
     func addRebindingAllowedDomain(domain: String) -> Bool {
-        guard case .success = DomainValidator.validate(domain) else { return false }
+        let status = RebindingPolicyBridge.domainStatus(
+            domain: domain,
+            entries: rebindingAllowedDomains,
+            dylib: policyCore
+        )
+        guard status.valid else { return false }
         var applied = false
         ConfigurationMutationBoundary.performIfAllowed(
             availability: persistedStateAvailability
         ) {
-            if let existingIndex = rebindingAllowedDomains.firstIndex(where: {
-                $0.domain.caseInsensitiveCompare(domain) == .orderedSame
-            }) {
+            if let existingIndex = status.matchingEntryIndex,
+                rebindingAllowedDomains.indices.contains(existingIndex)
+            {
                 if !rebindingAllowedDomains[existingIndex].enabled {
                     rebindingAllowedDomains[existingIndex].enabled = true
                     saveFullConfigToDaemon()

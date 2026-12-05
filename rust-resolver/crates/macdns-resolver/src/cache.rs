@@ -483,7 +483,8 @@ impl DnsCache {
             entry.original_ttl_secs = refined_ttl_secs;
             cap_message_ttls(&mut entry.message, refined_ttl_secs);
         } else {
-            cap_message_ttls(&mut entry.message, old.original_ttl_secs);
+            entry.original_ttl_secs = old.original_ttl_secs.min(refined_ttl_secs);
+            cap_message_ttls(&mut entry.message, entry.original_ttl_secs);
         }
         self.inner.insert(key.clone(), entry).await;
         true
@@ -2252,5 +2253,40 @@ mod tests {
         let present_b = cache.get(&key_b).await.is_some();
         // Two 800-byte entries cannot both fit under a 1024-byte cap.
         assert!(!(present_a && present_b), "cache must evict under byte cap");
+    }
+
+    #[tokio::test]
+    async fn replace_refined_caps_original_ttl_when_replacement_has_shorter_ttl() {
+        let msg_with_ttl = |ttl: u32| {
+            let mut msg = Message::query();
+            msg.add_answer(Record::from_rdata(
+                Name::from_ascii("refined-ttl.example.").unwrap(),
+                ttl,
+                hickory_proto::rr::RData::A(hickory_proto::rr::rdata::A(std::net::Ipv4Addr::new(
+                    10, 0, 0, 1,
+                ))),
+            ));
+            msg
+        };
+        let cache = DnsCache::new(1_048_576);
+        let key = CacheKey::from("refined-ttl.example.", RecordType::A);
+        let epoch = cache.capture_epoch();
+        let mut initial = CachedEntry::scaffold(msg_with_ttl(12), "A".into());
+        let now = Instant::now();
+        // Original entry had 12s TTL and has ~11s remaining (so 11 < remaining_secs is false).
+        initial.original_ttl_secs = 12;
+        initial.inserted_at = now - Duration::from_secs(1);
+        initial.expires_at = now + Duration::from_secs(11);
+        let refresh = initial.refresh_state.clone();
+        cache.inner_insert_raw(key.clone(), initial).await;
+
+        let replaced = cache
+            .replace_refined_if_epoch(epoch, &key, msg_with_ttl(11), "B".into(), 11, &refresh)
+            .await;
+        assert!(replaced);
+
+        let after = cache.get(&key).await.expect("entry present");
+        assert_eq!(after.original_ttl_secs, 11);
+        assert!(after.message.answers.iter().all(|r| r.ttl <= 11));
     }
 }

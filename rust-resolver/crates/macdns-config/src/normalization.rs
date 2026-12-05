@@ -175,24 +175,33 @@ pub fn normalize_full_config(
             RawJsonValue::String(policy::DOH_DEFAULT_DISPATCH_MODE.to_owned()),
         );
     }
-    let rebinding_ranges = match merged.get(REBINDING_BLOCKED_RANGES_KEY) {
-        Some(RawJsonValue::Array(items)) => items
-            .iter()
-            .map(RawJsonValue::as_str)
-            .collect::<Option<Vec<&str>>>()
-            .map(|ids| policy::canonicalize_rebinding_ranges(&ids)),
-        _ => None,
-    }
-    .unwrap_or_else(|| policy::REBINDING_DEFAULT_BLOCKED_RANGE_IDS.to_vec());
+    let rebinding = crate::rebinding::parse_settings(&merged);
+    merged.set(
+        REBINDING_PROTECTION_ENABLED_KEY,
+        RawJsonValue::Bool(rebinding.enabled),
+    );
     merged.set(
         REBINDING_BLOCKED_RANGES_KEY,
         RawJsonValue::Array(
-            rebinding_ranges
+            rebinding
+                .blocked_ranges
                 .into_iter()
                 .map(|id| RawJsonValue::String(id.to_owned()))
                 .collect(),
         ),
     );
+    if !matches!(
+        rebinding_allowed_domains(&merged),
+        Allowlist::Valid(ref entries)
+            if entries
+                .iter()
+                .all(|entry| crate::rebinding::RebindingDomainRule::parse(&entry.domain).is_some())
+    ) {
+        merged.set(
+            REBINDING_ALLOWED_DOMAINS_KEY,
+            RawJsonValue::Array(Vec::new()),
+        );
+    }
     merged.remove(SCHEMA_VERSION_KEY);
     Ok(merged)
 }

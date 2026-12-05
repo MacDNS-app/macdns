@@ -7,8 +7,8 @@ document states what is filtered, how users configure ranges and domain exceptio
 answers appear in the App, and which internal paths stay strictly fail-closed.
 
 Source of truth:
-- Policy metadata and defaults: `rust-resolver/crates/macdns-config/src/policy_metadata.rs`,
-  `normalization.rs`
+- Policy metadata, validation, and fail-closed parsing: `rust-resolver/crates/macdns-config/src/policy_metadata.rs`,
+  `rebinding.rs`, `normalization.rs`
 - Runtime filter: `rust-resolver/crates/macdns-resolver/src/rebinding.rs`, driven by
   `ResolverOptions.rebinding` (`config.rs`)
 
@@ -46,8 +46,18 @@ no domain exceptions. The settings live in `state.json` and are edited in **Sett
   subdomains. Wildcard entries (`*.plex.direct`) match strict subdomains. Bare public TLDs are
   rejected by validation and ignored fail-closed by the resolver.
 
-Changing any rebinding setting flushes the live DNS cache and removes the persisted cache dump so
-newly allowed answers resolve fresh and newly blocked private addresses are evicted immediately.
+Changing any rebinding setting flushes MacDNS's live DNS cache and removes the persisted cache dump
+immediately. Any public answer carrying private addresses or hints permitted only by relaxed
+settings (global protection off, an unchecked range, or a domain exception), as well as any allowed
+alias hop (`CNAME`/`HTTPS`/`SVCB`) targeting an exempted domain, has its wire and cache TTL capped
+to **11 seconds**. Because macOS `mDNSResponder` computes ordinary unicast cache lifetimes as
+`max(15, ttl + ttl/4 + 2)` (`11 + 2 + 2 = 15`), revoking an exception or re-enabling protection
+takes effect within **15 seconds** for ordinary lookups. Clients that explicitly request expired
+answers through `dns_sd.h` expired-answer APIs may still read expired entries from `mDNSResponder`,
+and public aliases (`CNAME`/`HTTPS`/`SVCB`) cached by `mDNSResponder` *before* an exception was
+added remain in `mDNSResponder` until their original TTL expires unless the macOS DNS cache is
+flushed (`sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`, as MacDNS runs as a
+non-root LaunchAgent).
 
 Anything outside these ranges — including multicast and unusual-but-routable public space — passes.
 
@@ -60,16 +70,28 @@ authority and additional** sections:
 - HTTPS and SVCB records lose blocked addresses from `ipv4hint` and `ipv6hint`. An emptied hint key
   is removed. If that key is listed in `mandatory`, the whole record is dropped to preserve the
   record's required parameters.
-- Other records are untouched. A CNAME pointing at a private-resolving name survives by design
-  (`filter_keeps_cname_untouched`): the client re-queries the target and the filter runs again on
-  that answer.
+- Other records are untouched. A CNAME pointing at a non-exempted name survives when no terminal
+  address was stripped (`filter_keeps_cname_untouched`). When stripping removes every terminal
+  non-CNAME address record behind a CNAME, or when any reachable CNAME or HTTPS/SVCB hop across
+  Answer and Additional has an unlisted owner pointing into an exempted domain (crossing the
+  exception boundary, even when the original question is exempt), the response is rebuilt as NODATA
+  with EDE 17 (suppressing the alias chain so `mDNSResponder` cannot chase or cache an unlisted alias
+  into an exempted rule), **not** cached, and recorded under route `rebinding`.
+- Negative public replies (NODATA and NXDOMAIN, including prefetch) also pass through the filter so
+  blocked addresses in upstream authority sections are stripped before returning or caching, and
+  boundary-crossing alias chains in negative replies are suppressed.
+- Domain exceptions require both the queried name and the record's own owner name to match an
+  enabled rule. This prevents an unlisted query from riding an exempted target and prevents an
+  exempted alias from caching a private RRset under an unlisted target name in `mDNSResponder`.
+- On NAT64 networks, DNS64 does not synthesize an AAAA record over an AAAA lookup denied by
+  rebinding protection.
 - If anything was stripped, `AD` (authentic data) is cleared.
 - If every *useful* answer record was stripped, the response is rebuilt as NODATA (NOERROR + empty
   answer), tagged with EDE 17 (`private-address filter`), **not** cached, and recorded in lookup
   history under route `rebinding` with `block_category = "rebinding"` and `block_rule` naming the
   first stripped address and range (for example `10.0.0.1 (10.0.0.0/8)`).
-- A partially filtered answer (at least one useful answer record survived) *is* cached, together with
-  its EDE 17 marker.
+- A partially filtered answer (at least one terminal answer record survived) *is* cached, together
+  with its EDE 17 marker.
 
 ### Where the filter runs — and where it does not
 

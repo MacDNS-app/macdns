@@ -628,3 +628,62 @@ fn the_app_fallback_requires_the_last_updated_flag() {
     }
     assert!(!dir.state().exists());
 }
+
+#[test]
+fn writers_reject_malformed_rebinding_settings_and_accept_explicit_empty() {
+    let dir = TempDir::new("rebinding-admission");
+    let state_path = dir.state().to_str().unwrap().to_owned();
+
+    let malformed_payloads = [
+        r#"{"configRevision":0,"rebindingProtectionEnabled":0}"#,
+        r#"{"configRevision":0,"rebindingBlockedRanges":["bogus"]}"#,
+        r#"{"configRevision":0,"rebindingAllowedDomains":[{"id":"ABCDEFAB-CDEF-ABCD-EFAB-000000000001","domain":"evil.example"}]}"#,
+        r#"{"configRevision":0,"rebindingAllowedDomains":[{"id":"ABCDEFAB-CDEF-ABCD-EFAB-000000000001","domain":"com","enabled":true}]}"#,
+    ];
+
+    for payload in malformed_payloads {
+        let cas = data(
+            json!({
+                "op": "cas_save_app_fallback",
+                "state_path": state_path,
+                "expected_revision": 0,
+                "timestamp": 1.5,
+                "preserve_persisted_blocklist_last_updated": true,
+            }),
+            Some(payload),
+        );
+        assert_eq!(
+            cas["status"],
+            json!("invalid_configuration"),
+            "cas: {payload}"
+        );
+
+        let prep = data(
+            json!({
+                "op": "prepare_full_config_save",
+                "state_path": state_path,
+            }),
+            Some(payload),
+        );
+        assert_eq!(
+            prep["status"],
+            json!("invalid_configuration"),
+            "prepare: {payload}"
+        );
+    }
+
+    // Explicit empty range list is valid and must survive save.
+    let cas_ok = data(
+        json!({
+            "op": "cas_save_app_fallback",
+            "state_path": state_path,
+            "expected_revision": 0,
+            "timestamp": 1.5,
+            "preserve_persisted_blocklist_last_updated": true,
+        }),
+        Some(
+            r#"{"rebindingProtectionEnabled":true,"rebindingBlockedRanges":[],"rebindingAllowedDomains":[]}"#,
+        ),
+    );
+    assert_eq!(cas_ok, json!({"status": "written", "revision": 1}));
+}

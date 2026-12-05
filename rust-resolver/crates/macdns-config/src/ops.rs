@@ -76,6 +76,8 @@ pub const VALIDATE_OPS: &[OpSpec] = &[
     crate::ops_ui::UI_PUBLIC_TLD_WARNING,
     crate::ops_ui::POLICY_METADATA,
     crate::ops_ui::CANONICALIZE_DOH_PROVIDERS,
+    crate::ops_ui::REBINDING_PARSE_SETTINGS,
+    crate::ops_ui::REBINDING_DOMAIN_STATUS,
     crate::ops_app::PERSISTED_STATE_LOAD_DECISION,
     crate::ops_app::STATE_FILE_FALLBACK_OUTCOME,
     crate::ops_app::BLOCKLIST_SETTINGS_LOAD_SOURCE,

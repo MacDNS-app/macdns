@@ -257,27 +257,18 @@ pub fn resolver_options_from_config(config: &JsonObject) -> ResolverOptions {
         .unwrap_or(policy_metadata::DOH_DEFAULT_DISPATCH_MODE)
         .to_owned();
 
-    let rebinding_blocked_ranges = match config.get(normalization::REBINDING_BLOCKED_RANGES_KEY) {
-        Some(RawJsonValue::Array(items)) => items
-            .iter()
-            .map(RawJsonValue::as_str)
-            .collect::<Option<Vec<&str>>>()
-            .map(|ids| policy_metadata::canonicalize_rebinding_ranges(&ids)),
-        _ => None,
-    }
-    .unwrap_or_else(|| policy_metadata::REBINDING_DEFAULT_BLOCKED_RANGE_IDS.to_vec())
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-
-    let rebinding_allowed_domains = match normalization::rebinding_allowed_domains(config) {
-        normalization::Allowlist::Valid(entries) => entries
-            .into_iter()
-            .filter(|entry| entry.enabled)
-            .map(|entry| entry.domain)
-            .collect(),
-        normalization::Allowlist::Missing | normalization::Allowlist::Invalid => Vec::new(),
-    };
+    let rebinding = macdns_config::rebinding::parse_settings(config);
+    let rebinding_blocked_ranges = rebinding
+        .blocked_ranges
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let rebinding_allowed_domains = rebinding
+        .allowed_domains
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.domain)
+        .collect();
 
     ResolverOptions {
         dnssec: bool_or_default(config, "dnssecEnabled", true),
@@ -288,11 +279,7 @@ pub fn resolver_options_from_config(config: &JsonObject) -> ResolverOptions {
         doh_providers,
         doh_dispatch_mode,
         dns_answer_refinement_enabled: bool_or_default(config, "dnsAnswerRefinementEnabled", true),
-        rebinding_protection_enabled: bool_or_default(
-            config,
-            normalization::REBINDING_PROTECTION_ENABLED_KEY,
-            policy_metadata::REBINDING_DEFAULT_ENABLED,
-        ),
+        rebinding_protection_enabled: rebinding.enabled,
         rebinding_blocked_ranges,
         rebinding_allowed_domains,
     }

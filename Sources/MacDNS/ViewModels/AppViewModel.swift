@@ -444,6 +444,7 @@ class AppViewModel: ObservableObject {
     /// Set when the history could not give Activity its list.
     @Published var blocklistStatsIssue: QueryHistoryLoad<[BlockedDomain]>?
     @Published var activityRange: QueryHistoryRange = .day
+    @Published var activityCategory: BlockedCategory? = nil
     var activityStatsRefresh = ActivityStatsRefreshState()
 
     // MARK: - Lookup History

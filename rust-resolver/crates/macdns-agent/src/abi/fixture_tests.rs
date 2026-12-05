@@ -112,11 +112,11 @@ fn call_abi_err(meta: Option<&[u8]>, doc1: Option<&[u8]>, doc2: Option<&[u8]>, c
 }
 
 #[test]
-fn total_vector_count_across_all_five_fixtures_is_187() {
+fn total_vector_count_across_all_five_fixtures_is_188() {
     let counts = [
         ("agent-lifecycle-policies.json", 51),
         ("agent-update-checker.json", 45),
-        ("agent-save-config-matrix.json", 38),
+        ("agent-save-config-matrix.json", 39),
         ("agent-blocklist-transaction.json", 33),
         ("agent-runtime-state-snapshot.json", 20),
     ];
@@ -126,7 +126,7 @@ fn total_vector_count_across_all_five_fixtures_is_187() {
         assert_eq!(vectors.len(), expected_count, "{file}");
         total += vectors.len();
     }
-    assert_eq!(total, 187);
+    assert_eq!(total, 188);
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn agent_update_checker_fixture_100_percent() {
 #[test]
 fn agent_save_config_matrix_fixture_100_percent() {
     let vectors = load_vectors("agent-save-config-matrix.json");
-    assert_eq!(vectors.len(), 38);
+    assert_eq!(vectors.len(), 39);
 
     for vector in &vectors {
         let name = vector["name"].as_str().unwrap();

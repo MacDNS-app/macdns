@@ -26,6 +26,18 @@ pub(crate) const UI_RESERVED_TLDS: OpSpec = doc_less("ui_reserved_tlds", reserve
 pub(crate) const POLICY_METADATA: OpSpec = doc_less("policy_metadata", policy_metadata);
 pub(crate) const CANONICALIZE_DOH_PROVIDERS: OpSpec =
     doc_less("canonicalize_doh_providers", canonicalize_doh_providers);
+pub(crate) const REBINDING_PARSE_SETTINGS: OpSpec = OpSpec {
+    name: "rebinding_parse_settings",
+    doc1: DocUse::Required,
+    doc2: DocUse::Unused,
+    run: rebinding_parse_settings,
+};
+pub(crate) const REBINDING_DOMAIN_STATUS: OpSpec = OpSpec {
+    name: "rebinding_domain_status",
+    doc1: DocUse::Required,
+    doc2: DocUse::Unused,
+    run: rebinding_domain_status,
+};
 
 const fn doc_less(name: &'static str, run: fn(&OpRequest<'_>) -> Result<Value, OpError>) -> OpSpec {
     OpSpec {
@@ -136,6 +148,89 @@ fn canonicalize_doh_providers(request: &OpRequest<'_>) -> Result<Value, OpError>
     op_meta::expect_fields(request.meta, &["providers"])?;
     let providers = op_meta::string_array(request.meta, "providers")?;
     Ok(json!({ "providers": policy::canonicalize_doh_providers(&providers) }))
+}
+
+fn rebinding_parse_settings(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &[])?;
+    let document = request
+        .doc1
+        .and_then(crate::json_codec::RawJsonValue::as_object)
+        .ok_or_else(|| OpError::InvalidArgument {
+            part: crate::abi::Part::Doc1,
+            message: "doc1 must be a JSON object".to_owned(),
+        })?;
+    let parsed = crate::rebinding::parse_settings(document);
+    let allowed_domains: Vec<Value> = parsed
+        .allowed_domains
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "id": entry.id.to_string(),
+                "domain": entry.domain,
+                "enabled": entry.enabled,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "enabled": parsed.enabled,
+        "blocked_ranges": parsed.blocked_ranges,
+        "allowed_domains": allowed_domains,
+    }))
+}
+
+fn rebinding_domain_status(request: &OpRequest<'_>) -> Result<Value, OpError> {
+    op_meta::expect_fields(request.meta, &["domain", "block_rule"])?;
+    let domain = op_meta::string(request.meta, "domain")?;
+    let block_rule = op_meta::string(request.meta, "block_rule")?;
+    let document = request
+        .doc1
+        .and_then(crate::json_codec::RawJsonValue::as_object)
+        .ok_or_else(|| OpError::InvalidArgument {
+            part: crate::abi::Part::Doc1,
+            message: "doc1 must be a JSON object".to_owned(),
+        })?;
+    let entries = match document.get("entries") {
+        Some(crate::json_codec::RawJsonValue::Array(items)) => items
+            .iter()
+            .map(|item| {
+                let obj = item.as_object().ok_or_else(|| OpError::InvalidArgument {
+                    part: crate::abi::Part::Doc1,
+                    message: "doc1.entries items must be objects".to_owned(),
+                })?;
+                let d = obj
+                    .get("domain")
+                    .and_then(crate::json_codec::RawJsonValue::as_str)
+                    .ok_or_else(|| OpError::InvalidArgument {
+                        part: crate::abi::Part::Doc1,
+                        message: "doc1.entries[].domain must be a string".to_owned(),
+                    })?;
+                let enabled = match obj.get("enabled") {
+                    Some(crate::json_codec::RawJsonValue::Bool(v)) => *v,
+                    _ => {
+                        return Err(OpError::InvalidArgument {
+                            part: crate::abi::Part::Doc1,
+                            message: "doc1.entries[].enabled must be a boolean".to_owned(),
+                        })
+                    }
+                };
+                Ok((d.to_owned(), enabled))
+            })
+            .collect::<Result<Vec<_>, OpError>>()?,
+        _ => {
+            return Err(OpError::InvalidArgument {
+                part: crate::abi::Part::Doc1,
+                message: "doc1.entries must be an array".to_owned(),
+            })
+        }
+    };
+    let status = crate::rebinding::domain_status_with_rule(domain, block_rule, &entries);
+    Ok(json!({
+        "valid": status.valid,
+        "is_covered": status.is_covered,
+        "matching_entry_index": status.matching_entry_index,
+        "target_domain": status.target_domain,
+        "next_domain_to_allow": status.next_domain_to_allow,
+    }))
 }
 
 #[cfg(test)]

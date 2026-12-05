@@ -138,8 +138,10 @@ fn result_filter_sql() -> String {
 
 const NAME_FILTER_SQL: &str = "(:query = '' OR instr(name, :query) > 0)";
 
-/// The time-bounded rows a range reads, as columns `t` (start time) and `n`
-/// (lookup count) plus the outcome columns.
+/// The time-bounded rows a range reads, as columns `t` (bucket time), `order_t`
+/// (exact event time when available, else bucket time), `seq` (monotone lookup
+/// rowid for raw rows, 0 for hourly aggregates), and `n` (lookup count) plus
+/// outcome columns.
 #[derive(Clone, Copy)]
 enum Source {
     Raw,
@@ -150,13 +152,14 @@ impl Source {
     fn facts_cte(self) -> &'static str {
         match self {
             Source::Raw => {
-                "WITH facts AS (SELECT ts AS t, name, qtype, route, rcode, provider, block_rule, \
-                 block_category, 1 AS n, latency_us AS lat FROM lookups \
+                "WITH facts AS (SELECT rowid AS seq, ts AS t, ts AS order_t, name, qtype, route, rcode, \
+                 provider, block_rule, block_category, 1 AS n, latency_us AS lat FROM lookups \
                  WHERE ts >= :start AND ts < :end)"
             }
             Source::Hourly => {
-                "WITH facts AS (SELECT hour * 3600 AS t, name, qtype, route, rcode, provider, \
-                 block_rule, block_category, count AS n, latency_sum_us AS lat FROM hourly \
+                "WITH facts AS (SELECT 0 AS seq, hour * 3600 AS t, hour * 3600 AS order_t, \
+                 name, qtype, route, rcode, provider, block_rule, block_category, \
+                 count AS n, latency_sum_us AS lat FROM hourly \
                  WHERE hour >= (:start + 3599) / 3600 AND hour < (:end + 3599) / 3600)"
             }
         }
@@ -665,6 +668,29 @@ fn top_hosts(
         ":result": result.as_str(), ":query": query },
         |r| r.get(0),
     )?;
+    // For `Source::Hourly`, union surviving `lookups` rows over the exact same
+    // hour span so exact `(ts, rowid)` ordering wins whenever raw rows still
+    // exist (all of 7d and the last 7 days of 30d), without altering the v1 schema.
+    let blocked_candidates = match window.source {
+        Source::Raw => {
+            "SELECT name, order_t, seq, block_rule, block_category \
+             FROM matched \
+             WHERE route IN ('blocked', 'rebinding') AND name IN (SELECT name FROM ranked)"
+        }
+        Source::Hourly => {
+            "SELECT name, order_t, seq, block_rule, block_category \
+             FROM matched \
+             WHERE route IN ('blocked', 'rebinding') AND name IN (SELECT name FROM ranked) \
+             UNION ALL \
+             SELECT name, ts AS order_t, rowid AS seq, block_rule, block_category \
+             FROM lookups \
+             WHERE ts >= ((:start + 3599) / 3600) * 3600 \
+               AND ts < ((:end + 3599) / 3600) * 3600 \
+               AND route IN ('blocked', 'rebinding') \
+               AND (:result = 'all' OR :result = 'blocked') \
+               AND name IN (SELECT name FROM ranked)"
+        }
+    };
     let hosts_sql = window.sql(&format!(
         ", {matched}, ranked AS (SELECT name, SUM(n) AS total, \
          SUM(CASE WHEN route = 'cache' THEN n ELSE 0 END) AS cache, \
@@ -672,13 +698,23 @@ fn top_hosts(
          SUM(CASE WHEN route IN ('blocked', 'rebinding') THEN n ELSE 0 END) AS blocked, \
          SUM(CASE WHEN {OUTCOME_SQL} = 'notFound' THEN n ELSE 0 END) AS not_found, \
          SUM(CASE WHEN {OUTCOME_SQL} = 'failed' THEN n ELSE 0 END) AS failed, \
-         MAX(t) AS last_t, \
-         COALESCE(MAX(CASE WHEN route IN ('blocked', 'rebinding') THEN block_rule END), '') AS rule, \
-         COALESCE(MAX(CASE WHEN route IN ('blocked', 'rebinding') THEN block_category END), '') AS category \
-         FROM matched GROUP BY name ORDER BY total DESC, name LIMIT :limit) \
+         MAX(t) AS last_t \
+         FROM matched GROUP BY name ORDER BY total DESC, name LIMIT :limit), \
+         blocked_candidates AS ({blocked_candidates}), \
+         blocked_rows AS (SELECT name, block_rule, block_category, \
+         DENSE_RANK() OVER (PARTITION BY name ORDER BY order_t DESC, seq DESC) AS rnk \
+         FROM blocked_candidates), \
+         latest_block AS (SELECT name, \
+         CASE WHEN COUNT(DISTINCT block_category) = 1 AND COUNT(DISTINCT block_rule) = 1 \
+              THEN MIN(block_rule) ELSE '' END AS block_rule, \
+         CASE WHEN COUNT(DISTINCT block_category) = 1 AND COUNT(DISTINCT block_rule) = 1 \
+              THEN MIN(block_category) ELSE '' END AS block_category \
+         FROM blocked_rows WHERE rnk = 1 GROUP BY name) \
          SELECT ranked.name, total, cache, provider, blocked, not_found, failed, \
-         COALESCE(nm.last_seen, last_t), rule, category \
-         FROM ranked LEFT JOIN names nm ON nm.name = ranked.name ORDER BY total DESC, ranked.name"
+         COALESCE(nm.last_seen, last_t), COALESCE(lb.block_rule, ''), COALESCE(lb.block_category, '') \
+         FROM ranked LEFT JOIN names nm ON nm.name = ranked.name \
+         LEFT JOIN latest_block lb ON lb.name = ranked.name \
+         ORDER BY total DESC, ranked.name"
     ));
     let hosts = collect(
         conn,
@@ -760,14 +796,48 @@ fn host_detail(conn: &Connection, window: Window, name: &str) -> Result<Payload,
         span,
         |r| Ok(json!({ "qtype": r.get::<_, i64>(0)?, "count": r.get::<_, i64>(1)? })),
     )?;
-    let (rule, category): (String, String) = conn.query_row(
-        &window.sql(
-            "SELECT COALESCE(MAX(block_rule), ''), COALESCE(MAX(block_category), '') \
-             FROM facts WHERE name = :name AND route IN ('blocked', 'rebinding')",
-        ),
-        span,
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let detail_blocked_candidates = match window.source {
+        Source::Raw => {
+            "SELECT order_t, seq, block_rule, block_category \
+             FROM facts \
+             WHERE name = :name AND route IN ('blocked', 'rebinding')"
+        }
+        Source::Hourly => {
+            "SELECT order_t, seq, block_rule, block_category \
+             FROM facts \
+             WHERE name = :name AND route IN ('blocked', 'rebinding') \
+             UNION ALL \
+             SELECT ts AS order_t, rowid AS seq, block_rule, block_category \
+             FROM lookups \
+             WHERE ts >= ((:start + 3599) / 3600) * 3600 \
+               AND ts < ((:end + 3599) / 3600) * 3600 \
+               AND name = :name \
+               AND route IN ('blocked', 'rebinding')"
+        }
+    };
+    let (rule, category): (String, String) = conn
+        .query_row(
+            &window.sql(&format!(
+                ", blocked_candidates AS ({detail_blocked_candidates}), \
+                 blocked_rows AS ( \
+                   SELECT block_rule, block_category, \
+                          DENSE_RANK() OVER (ORDER BY order_t DESC, seq DESC) AS rnk \
+                   FROM blocked_candidates \
+                 ) \
+                 SELECT \
+                   CASE WHEN COUNT(DISTINCT block_category) = 1 AND COUNT(DISTINCT block_rule) = 1 \
+                        THEN MIN(block_rule) ELSE '' END, \
+                   CASE WHEN COUNT(DISTINCT block_category) = 1 AND COUNT(DISTINCT block_rule) = 1 \
+                        THEN MIN(block_category) ELSE '' END \
+                 FROM blocked_rows WHERE rnk = 1"
+            )),
+            span,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok((String::new(), String::new())),
+            other => Err(other),
+        })?;
 
     let mut payload = Payload::new();
     payload.insert("name".into(), json!(name));
@@ -828,11 +898,63 @@ fn top_blocked(
     category: Option<&str>,
     limit: u32,
 ) -> Result<Payload, Failure> {
-    let sql = window.sql(
-        "SELECT name, MAX(block_rule), MAX(block_category), SUM(n) FROM facts \
-         WHERE route IN ('blocked', 'rebinding') AND (:category IS NULL OR block_category = :category) \
-         GROUP BY name, route ORDER BY SUM(n) DESC, name LIMIT :limit",
-    );
+    let blocked_candidates = match window.source {
+        Source::Raw => {
+            "SELECT bf.name, bf.block_category, bf.order_t, bf.seq, bf.block_rule \
+             FROM blocked_facts bf \
+             JOIN totals t ON t.name = bf.name AND t.block_category = bf.block_category"
+        }
+        Source::Hourly => {
+            "SELECT bf.name, bf.block_category, bf.order_t, bf.seq, bf.block_rule \
+             FROM blocked_facts bf \
+             JOIN totals t ON t.name = bf.name AND t.block_category = bf.block_category \
+             UNION ALL \
+             SELECT l.name, l.block_category, l.ts AS order_t, l.rowid AS seq, l.block_rule \
+             FROM lookups l \
+             JOIN totals t ON t.name = l.name AND t.block_category = l.block_category \
+             WHERE l.ts >= ((:start + 3599) / 3600) * 3600 \
+               AND l.ts < ((:end + 3599) / 3600) * 3600 \
+               AND l.route IN ('blocked', 'rebinding') \
+               AND (:category IS NULL OR l.block_category = :category)"
+        }
+    };
+    let sql = window.sql(&format!(
+        ", blocked_facts AS ( \
+           SELECT name, order_t, seq, block_rule, block_category, n \
+           FROM facts \
+           WHERE route IN ('blocked', 'rebinding') \
+             AND (:category IS NULL OR block_category = :category) \
+         ), \
+         totals AS ( \
+           SELECT name, block_category, SUM(n) AS total \
+           FROM blocked_facts \
+           GROUP BY name, block_category \
+           ORDER BY total DESC, name, block_category \
+           LIMIT :limit \
+         ), \
+         blocked_candidates AS ({blocked_candidates}), \
+         ranked_rules AS ( \
+           SELECT name, block_category, block_rule, \
+                  DENSE_RANK() OVER ( \
+                    PARTITION BY name, block_category \
+                    ORDER BY order_t DESC, seq DESC \
+                  ) AS rnk \
+           FROM blocked_candidates \
+         ), \
+         latest_rule AS ( \
+           SELECT name, block_category, \
+                  CASE WHEN COUNT(DISTINCT block_rule) = 1 \
+                       THEN MIN(block_rule) ELSE '' END AS block_rule \
+           FROM ranked_rules \
+           WHERE rnk = 1 \
+           GROUP BY name, block_category \
+         ) \
+         SELECT totals.name, lr.block_rule, totals.block_category, totals.total \
+         FROM totals \
+         JOIN latest_rule lr \
+           ON lr.name = totals.name AND lr.block_category = totals.block_category \
+         ORDER BY totals.total DESC, totals.name, totals.block_category"
+    ));
     let domains = collect(
         conn,
         &sql,

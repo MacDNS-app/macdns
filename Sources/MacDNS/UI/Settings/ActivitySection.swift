@@ -8,7 +8,6 @@ struct ActivitySection: View {
     @ObservedObject var viewModel: AppViewModel
     var onNavigate: (SettingsSection) -> Void = { _ in }
     @State private var showClearConfirmation = false
-    @State private var selectedCategory: BlockedCategory? = nil
     @State private var showSuccessBanner = false
     @State private var successMessage = ""
     @State private var bannerGeneration = 0
@@ -16,18 +15,26 @@ struct ActivitySection: View {
     struct ReloadKey: Hashable {
         let range: QueryHistoryRange
         let clears: Int
+        let category: BlockedCategory?
+
+        init(range: QueryHistoryRange, clears: Int, category: BlockedCategory? = nil) {
+            self.range = range
+            self.clears = clears
+            self.category = category
+        }
     }
 
     private var reloadKey: ReloadKey {
         ReloadKey(
             range: viewModel.activityRange,
-            clears: viewModel.queryHistoryClear.finishedCount
+            clears: viewModel.queryHistoryClear.finishedCount,
+            category: viewModel.activityCategory
         )
     }
 
     private var filteredStats: [BlockedDomain] {
         let filtered = viewModel.blocklistStats.filter { stat in
-            selectedCategory.map { stat.category == $0 } ?? true
+            viewModel.activityCategory.map { stat.category == $0 } ?? true
         }
         return filtered.sorted {
             $0.blockCount != $1.blockCount ? $0.blockCount > $1.blockCount : $0.domain < $1.domain
@@ -61,7 +68,7 @@ struct ActivitySection: View {
                 } content: {
                     if let issue = viewModel.blocklistStatsIssue {
                         QueryHistoryIssueView(load: issue, onOpenAdvanced: { onNavigate(.advanced) })
-                    } else if viewModel.isLoadingStats && viewModel.blocklistStats.isEmpty {
+                    } else if viewModel.isLoadingStats && stats.isEmpty {
                         ProgressView()
                             .frame(maxWidth: .infinity, minHeight: 140)
                     } else if stats.isEmpty {
@@ -72,6 +79,11 @@ struct ActivitySection: View {
                         ActivityBlockedDomainList(
                             stats: stats,
                             canAllow: viewModel.persistedStateAvailability.allowsConfigurationMutation,
+                            rebindingStatus: { stat in
+                                stat.category == .rebinding
+                                    ? viewModel.rebindingAllowStatus(for: stat.domain, blockRule: stat.matchedRule)
+                                    : nil
+                            },
                             onAllow: allow
                         )
                     }
@@ -103,7 +115,7 @@ struct ActivitySection: View {
 
     private var toolbar: some View {
         HStack(spacing: 8) {
-            Picker("Filter", selection: $selectedCategory) {
+            Picker("Filter", selection: $viewModel.activityCategory) {
                 Text("All Categories").tag(nil as BlockedCategory?)
                 ForEach(BlockedCategory.allCases, id: \.self) { category in
                     Text(category.name).tag(category as BlockedCategory?)
@@ -135,12 +147,19 @@ struct ActivitySection: View {
     private func allow(_ stat: BlockedDomain) {
         switch stat.category {
         case .rebinding:
-            guard viewModel.addRebindingAllowedDomain(domain: stat.domain) else { return }
-            successMessage = "'\(stat.domain)' allowed for private addresses"
+            let status = viewModel.rebindingAllowStatus(for: stat.domain, blockRule: stat.matchedRule)
+            let domainToAllow = status.nextDomainToAllow ?? stat.domain
+            guard !status.isCovered, viewModel.addRebindingAllowedDomain(domain: domainToAllow) else { return }
+            let updated = viewModel.rebindingAllowStatus(for: stat.domain, blockRule: stat.matchedRule)
+            if let remainingTarget = updated.nextDomainToAllow, !updated.isCovered {
+                successMessage = "'\(domainToAllow)' allowed. Also allow target '\(remainingTarget)' to unblock."
+            } else {
+                successMessage = "'\(domainToAllow)' allowed for private addresses"
+            }
         case .blocklist:
             // matchedRule is the actual blocklist rule, which may be a parent of the domain.
             let ruleToAllow = stat.matchedRule
-            guard viewModel.addToAllowlist(domain: ruleToAllow) else { return }
+            guard !ruleToAllow.isEmpty, viewModel.addToAllowlist(domain: ruleToAllow) else { return }
             successMessage = "'\(ruleToAllow)' added to allowlist"
         }
         bannerGeneration += 1
@@ -160,6 +179,7 @@ struct ActivitySection: View {
 struct ActivityBlockedDomainList: View {
     let stats: [BlockedDomain]
     let canAllow: Bool
+    var rebindingStatus: (BlockedDomain) -> RebindingPolicyBridge.DomainStatus? = { _ in nil }
     let onAllow: (BlockedDomain) -> Void
 
     var body: some View {
@@ -175,6 +195,7 @@ struct ActivityBlockedDomainList: View {
                 stat: stat,
                 maxCount: maxCount,
                 canAllow: canAllow,
+                rebindingStatus: rebindingStatus(stat),
                 onAllow: { onAllow(stat) }
             )
         }
@@ -214,6 +235,7 @@ private struct ActivityRow: View {
     let stat: BlockedDomain
     let maxCount: Int
     let canAllow: Bool
+    var rebindingStatus: RebindingPolicyBridge.DomainStatus? = nil
     let onAllow: () -> Void
 
     private var barFraction: CGFloat {
@@ -232,12 +254,14 @@ private struct ActivityRow: View {
                         .onTapGesture { Clipboard.copy(stat.domain) }
 
                     if stat.category == .rebinding {
-                        Text(stat.matchedRule)
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(Color.settingsSecondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    } else if stat.domain != stat.matchedRule {
+                        if !stat.matchedRule.isEmpty {
+                            Text(stat.matchedRule)
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Color.settingsSecondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    } else if !stat.matchedRule.isEmpty && stat.domain != stat.matchedRule {
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(Color.settingsSecondaryText)
@@ -267,17 +291,37 @@ private struct ActivityRow: View {
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
                 .frame(width: 54, alignment: .trailing)
 
-            Button("Allow", action: onAllow)
-                .disabled(!canAllow)
-                .help(allowHelp)
+            if stat.category == .rebinding || !stat.matchedRule.isEmpty {
+                Button(allowButtonLabel, action: onAllow)
+                    .disabled(!canAllow || (stat.category == .rebinding && rebindingStatus?.isCovered == true))
+                    .help(allowHelp)
+            }
         }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
         .padding(.vertical, 9)
     }
 
+    private var allowButtonLabel: String {
+        guard stat.category == .rebinding, let status = rebindingStatus else {
+            return "Allow"
+        }
+        if status.isCovered {
+            return "Allowed"
+        }
+        if let next = status.nextDomainToAllow, next != stat.domain {
+            return "Allow Target"
+        }
+        return "Allow"
+    }
+
     private var rowHelp: String {
         if stat.category == .rebinding {
-            return "Private address blocked: \(stat.matchedRule)"
+            return stat.matchedRule.isEmpty
+                ? "Blocked by Rebinding Protection"
+                : "Private address blocked: \(stat.matchedRule)"
+        }
+        if stat.matchedRule.isEmpty {
+            return "Blocked: \(stat.domain)"
         }
         return stat.domain != stat.matchedRule
             ? "Blocked parent: \(stat.matchedRule)"
@@ -286,6 +330,11 @@ private struct ActivityRow: View {
 
     private var allowHelp: String {
         if stat.category == .rebinding {
+            if let status = rebindingStatus, !status.isCovered,
+                let next = status.nextDomainToAllow, next != stat.domain
+            {
+                return "Add '\(next)' to DNS Rebinding domain exceptions (target of '\(stat.domain)')"
+            }
             return "Add '\(stat.domain)' to DNS Rebinding domain exceptions"
         }
         return "Add '\(stat.matchedRule)' to allowlist"

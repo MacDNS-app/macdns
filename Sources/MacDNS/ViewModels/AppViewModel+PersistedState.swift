@@ -367,18 +367,10 @@ extension AppViewModel {
         dohDispatchMode = rawMode.flatMap(DoHDispatchMode.init(rawValue:)) ?? .defaultMode
         dnsAnswerRefinementEnabled = config["dnsAnswerRefinementEnabled"] as? Bool ?? true
         blockDohDotEnabled = config["blockDohDotEnabled"] as? Bool ?? false
-        rebindingProtectionEnabled =
-            config["rebindingProtectionEnabled"] as? Bool ?? PolicyMetadata.current.rebindingDefaultEnabled
-        if let rawRanges = config["rebindingBlockedRanges"] as? [String] {
-            rebindingBlockedRanges = Set(rawRanges.compactMap(RebindingRangeID.init(rawValue:)))
-        } else {
-            rebindingBlockedRanges = Set(RebindingRangeID.defaultBlockedRanges)
-        }
-        if let rebindingDomainsData = config["rebindingAllowedDomains"] as? [[String: Any]] {
-            rebindingAllowedDomains = AllowedDomain.parseArray(rebindingDomainsData)
-        } else {
-            rebindingAllowedDomains = []
-        }
+        let rebinding = RebindingPolicyBridge.parseSettings(from: config, dylib: policyCore)
+        rebindingProtectionEnabled = rebinding.enabled
+        rebindingBlockedRanges = rebinding.blockedRanges
+        rebindingAllowedDomains = rebinding.allowedDomains
 
         customZones = dnsPolicy.customZones
         dnsOverrides = dnsPolicy.dnsOverrides

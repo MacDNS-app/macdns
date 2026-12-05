@@ -549,4 +549,116 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
             ) as? [String: Any]
         )
     }
+
+    func testRebindingPolicyBridgeFailsClosedOnMalformedPersistedValues() throws {
+        // Malformed JSON decoded through Foundation (0 instead of false, unknown range, missing enabled).
+        let rawJSON = """
+            {
+                "configRevision": 2,
+                "rebindingProtectionEnabled": 0,
+                "rebindingBlockedRanges": ["bogus"],
+                "rebindingAllowedDomains": [
+                    {"id": "00000000-0000-0000-0000-000000000001", "domain": "evil.example"}
+                ]
+            }
+            """
+        let config = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+        )
+        let parsed = RebindingPolicyBridge.parseSettings(from: config)
+        XCTAssertTrue(parsed.enabled)
+        XCTAssertEqual(parsed.blockedRanges, Set(RebindingRangeID.defaultBlockedRanges))
+        XCTAssertTrue(parsed.allowedDomains.isEmpty)
+
+        // Applying that malformed config to AppViewModel must NOT reconstruct an enabled exception.
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        XCTAssertTrue(viewModel.applyAuthoritativeConfigFromSave(config))
+        XCTAssertTrue(viewModel.rebindingProtectionEnabled)
+        XCTAssertEqual(viewModel.rebindingBlockedRanges, Set(RebindingRangeID.defaultBlockedRanges))
+        XCTAssertTrue(viewModel.rebindingAllowedDomains.isEmpty)
+        let snapshot = viewModel.buildFullConfigSnapshot()
+        XCTAssertEqual((snapshot["rebindingAllowedDomains"] as? [[String: Any]])?.count, 0)
+
+        // Explicit empty range list stays empty (not overwritten with defaults).
+        let explicitEmptyJSON = """
+            {
+                "rebindingProtectionEnabled": true,
+                "rebindingBlockedRanges": [],
+                "rebindingAllowedDomains": []
+            }
+            """
+        let explicitEmpty = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(explicitEmptyJSON.utf8)) as? [String: Any]
+        )
+        let parsedEmpty = RebindingPolicyBridge.parseSettings(from: explicitEmpty)
+        XCTAssertTrue(parsedEmpty.enabled)
+        XCTAssertTrue(parsedEmpty.blockedRanges.isEmpty)
+
+        // Valid non-empty allowedDomains round-trips through the dylib within envelope depth limits.
+        let validJSON = """
+            {
+                "rebindingProtectionEnabled": true,
+                "rebindingBlockedRanges": ["rfc1918_10", "cgnat"],
+                "rebindingAllowedDomains": [
+                    {"id": "00000000-0000-0000-0000-000000000007", "domain": "corp.example", "enabled": true},
+                    {"id": "00000000-0000-0000-0000-000000000008", "domain": "*.plex.direct", "enabled": false}
+                ]
+            }
+            """
+        let validConfig = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(validJSON.utf8)) as? [String: Any]
+        )
+        let parsedValid = RebindingPolicyBridge.parseSettings(from: validConfig)
+        XCTAssertTrue(parsedValid.enabled)
+        XCTAssertEqual(parsedValid.blockedRanges, [.private10, .cgnat])
+        XCTAssertEqual(parsedValid.allowedDomains.count, 2)
+        XCTAssertEqual(parsedValid.allowedDomains[0].domain, "corp.example")
+        XCTAssertTrue(parsedValid.allowedDomains[0].enabled)
+        XCTAssertEqual(parsedValid.allowedDomains[1].domain, "*.plex.direct")
+        XCTAssertFalse(parsedValid.allowedDomains[1].enabled)
+    }
+
+    func testRebindingDomainExceptionIdentityAndCoverageUseRustSemantics() {
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        viewModel.persistedStateAvailability = .loaded
+        viewModel.rebindingAllowedDomains = [
+            AllowedDomain(domain: "straße.example", enabled: false),
+            AllowedDomain(domain: "corp.example", enabled: true),
+            AllowedDomain(domain: "*.plex.direct", enabled: true),
+        ]
+
+        // Adding strasse.example must NOT re-enable the disabled straße.example entry.
+        XCTAssertTrue(viewModel.addRebindingAllowedDomain(domain: "strasse.example"))
+        XCTAssertEqual(viewModel.rebindingAllowedDomains.count, 4)
+        XCTAssertFalse(viewModel.rebindingAllowedDomains[0].enabled)
+        XCTAssertEqual(viewModel.rebindingAllowedDomains[0].domain, "straße.example")
+        XCTAssertEqual(viewModel.rebindingAllowedDomains[3].domain, "strasse.example")
+        XCTAssertTrue(viewModel.rebindingAllowedDomains[3].enabled)
+
+        // Coverage follows resolver rules (exact + subdomain, wildcard strict subdomain only).
+        XCTAssertTrue(viewModel.isDomainAllowedForRebinding("api.corp.example"))
+        XCTAssertTrue(viewModel.isDomainAllowedForRebinding("nas.plex.direct"))
+        XCTAssertFalse(viewModel.isDomainAllowedForRebinding("plex.direct"))
+        XCTAssertFalse(viewModel.isDomainAllowedForRebinding("straße.example"))
+
+        // Aliased private IP behind an unlisted target is NOT covered until the target is also allowed.
+        let aliasRule = "10.0.0.6 (10.0.0.0/8) via elb.cloud.invalid"
+        let partial = viewModel.rebindingAllowStatus(for: "app.corp.example", blockRule: aliasRule)
+        XCTAssertFalse(partial.isCovered)
+        XCTAssertEqual(partial.targetDomain, "elb.cloud.invalid")
+        XCTAssertEqual(partial.nextDomainToAllow, "elb.cloud.invalid")
+
+        XCTAssertTrue(viewModel.addRebindingAllowedDomain(domain: "elb.cloud.invalid"))
+        let full = viewModel.rebindingAllowStatus(for: "app.corp.example", blockRule: aliasRule)
+        XCTAssertTrue(full.isCovered)
+        XCTAssertNil(full.nextDomainToAllow)
+    }
+
+    func testActivityReloadKeyChangesWithSelectedCategory() {
+        let all = ActivitySection.ReloadKey(range: .day, clears: 0, category: nil)
+        let rebinding = ActivitySection.ReloadKey(range: .day, clears: 0, category: .rebinding)
+        let ads = ActivitySection.ReloadKey(range: .day, clears: 0, category: .blocklist(.adsTracking))
+        XCTAssertNotEqual(all, rebinding)
+        XCTAssertNotEqual(rebinding, ads)
+    }
 }

@@ -16,7 +16,7 @@ struct QueriesHostMenu: View {
         Button("Copy Name") { Clipboard.copy(name) }
         Divider()
         if blockCategory == "rebinding" {
-            QueriesAllowRebindingButton(domain: name, viewModel: viewModel)
+            QueriesAllowRebindingButton(domain: name, blockRule: blockRule, viewModel: viewModel)
         } else if !blockRule.isEmpty {
             QueriesAllowButton(blockRule: blockRule, viewModel: viewModel)
         }
@@ -28,18 +28,47 @@ struct QueriesHostMenu: View {
 
 struct QueriesAllowRebindingButton: View {
     let domain: String
+    var blockRule: String = ""
     @ObservedObject var viewModel: AppViewModel
 
-    private var isAllowed: Bool {
-        viewModel.isDomainAllowedForRebinding(domain)
+    private var status: RebindingPolicyBridge.DomainStatus {
+        viewModel.rebindingAllowStatus(for: domain, blockRule: blockRule)
+    }
+
+    private var targetToAllow: String {
+        status.nextDomainToAllow ?? domain
+    }
+
+    private var isSecondaryTarget: Bool {
+        !status.isCovered && targetToAllow != domain
+    }
+
+    private var label: String {
+        if status.isCovered {
+            return "Private IPs Allowed"
+        }
+        if isSecondaryTarget {
+            return "Allow Target \(targetToAllow)"
+        }
+        return "Allow Private IPs"
+    }
+
+    private var helpText: String {
+        if isSecondaryTarget {
+            return "Add '\(targetToAllow)' to DNS Rebinding domain exceptions (private address target of '\(domain)')"
+        }
+        if let target = status.targetDomain {
+            return "Add '\(domain)' to DNS Rebinding domain exceptions (target '\(target)' will also need approval)"
+        }
+        return "Add '\(domain)' to DNS Rebinding domain exceptions"
     }
 
     var body: some View {
-        Button(isAllowed ? "Private IPs Allowed" : "Allow Private IPs") {
-            viewModel.addRebindingAllowedDomain(domain: domain)
+        Button(label) {
+            viewModel.addRebindingAllowedDomain(domain: targetToAllow)
         }
-        .disabled(isAllowed || !viewModel.persistedStateAvailability.allowsConfigurationMutation)
-        .help("Add '\(domain)' to DNS Rebinding domain exceptions")
+        .disabled(status.isCovered || !viewModel.persistedStateAvailability.allowsConfigurationMutation)
+        .help(helpText)
     }
 }
 

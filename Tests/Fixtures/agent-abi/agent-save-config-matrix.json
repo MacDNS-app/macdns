@@ -952,7 +952,6 @@
           "rebindingBlockedRanges": [
             "loopback",
             "rfc1918_10",
-            "bogus",
             "loopback"
           ],
           "rebindingAllowedDomains": [
@@ -996,6 +995,50 @@
           "corp.example",
           "*.plex.direct"
         ]
+      }
+    },
+    {
+      "name": "resolver_options malformed rebinding fields fail closed",
+      "meta": {
+        "op": "resolver_options_from_config",
+        "config": {
+          "rebindingProtectionEnabled": 0,
+          "rebindingBlockedRanges": [
+            "bogus"
+          ],
+          "rebindingAllowedDomains": [
+            {
+              "id": "ABCDEFAB-CDEF-ABCD-EFAB-000000000001",
+              "domain": "evil.example"
+            }
+          ]
+        }
+      },
+      "baseline": {
+        "dnssec": true,
+        "log_queries": false,
+        "log_replies": false,
+        "prefetch": true,
+        "serve_expired": true,
+        "doh_providers": [
+          "cloudflare",
+          "google",
+          "quad9"
+        ],
+        "doh_dispatch_mode": "staggeredParallel",
+        "dns_answer_refinement_enabled": true,
+        "rebinding_protection_enabled": true,
+        "rebinding_blocked_ranges": [
+          "rfc1918_10",
+          "rfc1918_172",
+          "rfc1918_192",
+          "cgnat",
+          "loopback",
+          "link_local",
+          "ipv6_ula",
+          "special_use"
+        ],
+        "rebinding_allowed_domains": []
       }
     }
   ]

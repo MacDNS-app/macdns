@@ -50,14 +50,23 @@ pub const REBINDING_RANGE_IDS: [&str; 8] = [
 ];
 pub const REBINDING_DEFAULT_BLOCKED_RANGE_IDS: [&str; 8] = REBINDING_RANGE_IDS;
 
-/// The known rebinding range ids in `ranges`, once each and in canonical
-/// order. Unlike DoH providers, an empty list stays empty because a user may
-/// allow every range explicitly.
-pub fn canonicalize_rebinding_ranges<S: AsRef<str>>(ranges: &[S]) -> Vec<&'static str> {
-    REBINDING_RANGE_IDS
-        .into_iter()
-        .filter(|id| ranges.iter().any(|raw| raw.as_ref() == *id))
-        .collect()
+/// Validates and orders rebinding range ids in `ranges`, deduplicated in
+/// canonical order. Returns `None` if any element is unknown so callers can
+/// reject malformed writes and fail closed on reads. An explicit empty slice
+/// returns `Some([])`.
+pub fn parse_rebinding_ranges<S: AsRef<str>>(ranges: &[S]) -> Option<Vec<&'static str>> {
+    if ranges
+        .iter()
+        .any(|raw| !REBINDING_RANGE_IDS.contains(&raw.as_ref()))
+    {
+        return None;
+    }
+    Some(
+        REBINDING_RANGE_IDS
+            .into_iter()
+            .filter(|id| ranges.iter().any(|raw| raw.as_ref() == *id))
+            .collect(),
+    )
 }
 
 /// The known provider ids in `providers`, once each and in canonical order.
@@ -95,13 +104,14 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_rebinding_ranges_keeps_known_ids_in_order_and_allows_empty() {
+    fn parse_rebinding_ranges_keeps_known_ids_in_order_allows_empty_and_rejects_unknown() {
         assert_eq!(
-            canonicalize_rebinding_ranges(&["loopback", "rfc1918_10", "bogus", "loopback"]),
-            ["rfc1918_10", "loopback"]
+            parse_rebinding_ranges(&["loopback", "rfc1918_10", "loopback"]),
+            Some(vec!["rfc1918_10", "loopback"])
         );
-        assert!(canonicalize_rebinding_ranges::<&str>(&[]).is_empty());
-        assert!(canonicalize_rebinding_ranges(&["bogus"]).is_empty());
+        assert_eq!(parse_rebinding_ranges::<&str>(&[]), Some(vec![]));
+        assert_eq!(parse_rebinding_ranges(&["bogus"]), None);
+        assert_eq!(parse_rebinding_ranges(&["rfc1918_10", "bogus"]), None);
     }
 
     #[test]

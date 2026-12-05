@@ -119,6 +119,123 @@ public enum RebindingRangeID: String, Codable, CaseIterable, Equatable, Hashable
     }
 }
 
+/// Pure Swift facade over `macdns-config`'s DNS rebinding ops
+/// (`rebinding_parse_settings`, `rebinding_domain_status`). Every rule lives
+/// in Rust, and any bridge failure fails closed.
+public enum RebindingPolicyBridge {
+    public struct ParsedSettings: Equatable, Sendable {
+        public let enabled: Bool
+        public let blockedRanges: Set<RebindingRangeID>
+        public let allowedDomains: [AllowedDomain]
+
+        public static var failClosed: ParsedSettings {
+            ParsedSettings(
+                enabled: PolicyMetadata.current.rebindingDefaultEnabled,
+                blockedRanges: Set(RebindingRangeID.defaultBlockedRanges),
+                allowedDomains: []
+            )
+        }
+    }
+
+    public struct DomainStatus: Equatable, Sendable {
+        public let valid: Bool
+        public let isCovered: Bool
+        public let matchingEntryIndex: Int?
+        public let targetDomain: String?
+        public let nextDomainToAllow: String?
+
+        public static let invalid = DomainStatus(
+            valid: false,
+            isCovered: false,
+            matchingEntryIndex: nil,
+            targetDomain: nil,
+            nextDomainToAllow: nil
+        )
+    }
+
+    public static func parseSettings(
+        from config: [String: Any],
+        dylib: CoreDylib = .shared
+    ) -> ParsedSettings {
+        var subset: [String: Any] = [:]
+        for key in ["rebindingProtectionEnabled", "rebindingBlockedRanges", "rebindingAllowedDomains"] {
+            if let value = config[key] {
+                subset[key] = value
+            }
+        }
+        guard JSONSerialization.isValidJSONObject(subset),
+            let doc1 = try? JSONSerialization.data(withJSONObject: subset),
+            case .success(let data) = ConfigOp.run(["op": "rebinding_parse_settings"], doc1: doc1, dylib: dylib),
+            case .success(let enabled) = ConfigOp.boolean(data, "enabled", op: "rebinding_parse_settings"),
+            case .success(let rangeIDs) = ConfigOp.strings(data, "blocked_ranges", op: "rebinding_parse_settings"),
+            let rawDomains = data["allowed_domains"] as? [[String: Any]]
+        else {
+            return .failClosed
+        }
+        let parsedRanges = rangeIDs.compactMap(RebindingRangeID.init(rawValue:))
+        guard parsedRanges.count == rangeIDs.count else {
+            return .failClosed
+        }
+        var allowed: [AllowedDomain] = []
+        allowed.reserveCapacity(rawDomains.count)
+        for entry in rawDomains {
+            guard let idStr = entry["id"] as? String,
+                let id = UUID(uuidString: idStr),
+                let domain = entry["domain"] as? String,
+                case .success(let entryEnabled) = ConfigOp.boolean(
+                    entry, "enabled", op: "rebinding_parse_settings"
+                )
+            else {
+                return .failClosed
+            }
+            allowed.append(AllowedDomain(id: id, domain: domain, enabled: entryEnabled))
+        }
+        return ParsedSettings(
+            enabled: enabled,
+            blockedRanges: Set(parsedRanges),
+            allowedDomains: allowed
+        )
+    }
+
+    public static func domainStatus(
+        domain: String,
+        blockRule: String = "",
+        entries: [AllowedDomain],
+        dylib: CoreDylib = .shared
+    ) -> DomainStatus {
+        let payload: [String: Any] = [
+            "entries": entries.map { ["domain": $0.domain, "enabled": $0.enabled] as [String: Any] }
+        ]
+        guard let doc1 = try? JSONSerialization.data(withJSONObject: payload),
+            case .success(let data) = ConfigOp.run(
+                ["op": "rebinding_domain_status", "domain": domain, "block_rule": blockRule],
+                doc1: doc1,
+                dylib: dylib
+            ),
+            case .success(let valid) = ConfigOp.boolean(data, "valid", op: "rebinding_domain_status"),
+            case .success(let isCovered) = ConfigOp.boolean(data, "is_covered", op: "rebinding_domain_status"),
+            case .success(let matchingIndex) = ConfigOp.nullableInteger(
+                data, "matching_entry_index", op: "rebinding_domain_status"
+            ),
+            case .success(let targetDomain) = ConfigOp.nullableString(
+                data, "target_domain", op: "rebinding_domain_status"
+            ),
+            case .success(let nextDomainToAllow) = ConfigOp.nullableString(
+                data, "next_domain_to_allow", op: "rebinding_domain_status"
+            )
+        else {
+            return .invalid
+        }
+        return DomainStatus(
+            valid: valid,
+            isCovered: isCovered,
+            matchingEntryIndex: matchingIndex,
+            targetDomain: targetDomain,
+            nextDomainToAllow: nextDomainToAllow
+        )
+    }
+}
+
 // MARK: - Forward Zone Model
 public struct ForwardZone: Identifiable, Codable, Equatable {
     public let id: UUID
@@ -430,7 +547,7 @@ public struct BlockedDomain: Codable, Equatable, Identifiable {
 }
 
 // MARK: - Allowlist Model
-public struct AllowedDomain: Codable, Equatable, Identifiable, Hashable {
+public struct AllowedDomain: Codable, Equatable, Identifiable, Hashable, Sendable {
     public let id: UUID
     public var domain: String
     public var enabled: Bool

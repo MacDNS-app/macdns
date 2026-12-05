@@ -131,6 +131,7 @@ fn admit_policy(document: &JsonObject) -> Result<JsonObject, Refusal> {
     if let Some(rejection) = crate::ops_policy::runtime_snapshot(&policy).first_rejection() {
         return Err(Refusal::InvalidConfiguration(rejection.to_string()));
     }
+    crate::rebinding::validate_settings(&normalized).map_err(Refusal::InvalidConfiguration)?;
     Ok(normalized)
 }
 

@@ -30,7 +30,11 @@ const MAX_SNAPSHOT_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 /// it fires on a toggle change, not on an upgrade.
 ///
 /// Version 3 adds capture time. Untimed dumps cannot preserve cache age.
-const SNAPSHOT_VERSION: u16 = 3;
+///
+/// Version 4 invalidates pre-upgrade dumps that could hold alias-only EDE 17
+/// entries after rebinding stripping or negative replies with unfiltered
+/// authority sections.
+const SNAPSHOT_VERSION: u16 = 4;
 
 /// Wire-ready cache entry with lifetime remaining at the snapshot capture time.
 #[derive(Serialize, Deserialize)]
@@ -194,16 +198,21 @@ async fn restore_snapshot_with_clock(
         // captured wire TTLs so the response path subtracts that age once.
         cap_message_ttls(&mut msg, e.remaining_ttl_secs);
         let rebinding_policy = crate::config::current();
-        if !filter_rebinding_for_restore(&mut msg, &e.name, &rebinding_policy.rebinding) {
+        let Some(effective_ttl) = filter_rebinding_for_restore(
+            &mut msg,
+            &e.name,
+            &rebinding_policy.rebinding,
+            e.remaining_ttl_secs,
+        ) else {
             continue;
-        }
+        };
         let key = CacheKey {
             name: e.name,
             qtype: e.qtype,
         };
         let entry = CachedEntry::scaffold(msg, e.provider);
         if cache
-            .insert_restored_aged(key, entry, e.remaining_ttl_secs, downtime, observed_at)
+            .insert_restored_aged(key, entry, effective_ttl, downtime, observed_at)
             .await
         {
             restored += 1;
@@ -289,9 +298,17 @@ fn filter_rebinding_for_restore(
     msg: &mut Message,
     domain: &str,
     policy: &crate::rebinding::RebindingPolicy,
-) -> bool {
-    !crate::rebinding::filter_rebindable_records_with_policy(msg, domain, policy)
-        .all_useful_answers_stripped()
+    remaining_ttl_secs: u32,
+) -> Option<u32> {
+    let result = crate::rebinding::filter_rebindable_records_with_policy(msg, domain, policy);
+    if result.blocked_all_answers() {
+        return None;
+    }
+    if result.requires_relaxed_ttl_cap {
+        Some(remaining_ttl_secs.min(crate::rebinding::RELAXED_REBINDING_MAX_TTL_SECS))
+    } else {
+        Some(remaining_ttl_secs)
+    }
 }
 
 fn decode_gzip_limited(bytes: &[u8], max_output_bytes: u64) -> std::io::Result<Vec<u8>> {
@@ -1024,6 +1041,48 @@ mod tests {
         );
     }
 
+    /// Guards the `SNAPSHOT_VERSION` bump to 4. Version 3 dumps could carry
+    /// alias-only EDE 17 entries from prior rebinding stripping or negative
+    /// replies with unfiltered authority sections.
+    #[tokio::test]
+    async fn version_3_dump_is_rejected_and_deleted() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cache.dump");
+        let src = DnsCache::new(1_048_576);
+        let (k, e) = make_positive_entry(78);
+        src.insert(k.clone(), e, 120).await;
+
+        let mut entries: Vec<SerializedEntry> = Vec::new();
+        for (key_arc, entry) in src.iter() {
+            entries.push(SerializedEntry {
+                name: key_arc.name.clone(),
+                qtype: key_arc.qtype,
+                remaining_ttl_secs: 60,
+                provider: entry.provider.clone(),
+                message_wire: entry.message.to_bytes().unwrap(),
+            });
+        }
+        let raw = postcard::to_allocvec(&Snapshot {
+            version: 3,
+            captured_at_unix_secs: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            entries,
+        })
+        .unwrap();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&raw).unwrap();
+        std::fs::write(&path, gz.finish().unwrap()).unwrap();
+
+        let dst = DnsCache::new(1_048_576);
+        let n = restore_from_path(&dst, &path).await.unwrap();
+
+        assert_eq!(n, 0, "a version-3 dump must restore nothing");
+        assert!(dst.get(&k).await.is_none());
+        assert!(!path.exists(), "the rejected dump must be deleted");
+    }
+
     #[tokio::test]
     async fn expired_entries_are_dropped_on_snapshot() {
         let dir = TempDir::new().unwrap();
@@ -1070,11 +1129,35 @@ mod tests {
             ))),
         ));
 
-        assert!(!filter_rebinding_for_restore(
+        assert!(filter_rebinding_for_restore(
             &mut msg,
             "private.example.",
-            &crate::rebinding::RebindingPolicy::strict_all()
-        ));
+            &crate::rebinding::RebindingPolicy::strict_all(),
+            300,
+        )
+        .is_none());
         assert!(msg.answers.is_empty());
+
+        // Restoring a permitted private answer under relaxed settings caps TTL to 15 s.
+        let mut allowed_msg = Message::query();
+        allowed_msg.add_answer(Record::from_rdata(
+            Name::from_ascii("nas.corp.example.").unwrap(),
+            300,
+            RData::A(hickory_proto::rr::rdata::A(std::net::Ipv4Addr::new(
+                10, 0, 0, 1,
+            ))),
+        ));
+        let relaxed = crate::rebinding::RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let ttl =
+            filter_rebinding_for_restore(&mut allowed_msg, "nas.corp.example.", &relaxed, 300);
+        assert_eq!(ttl, Some(crate::rebinding::RELAXED_REBINDING_MAX_TTL_SECS));
+        assert_eq!(
+            allowed_msg.answers[0].ttl,
+            crate::rebinding::RELAXED_REBINDING_MAX_TTL_SECS
+        );
     }
 }

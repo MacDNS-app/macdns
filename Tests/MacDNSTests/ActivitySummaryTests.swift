@@ -45,4 +45,24 @@ final class ActivitySummaryTests: XCTestCase {
         XCTAssertEqual(summary.totalBlocks, 7)
         XCTAssertEqual(summary.topCategory, .rebinding)
     }
+
+    func testDeduplicatesDomainCountAcrossMultipleCategories() {
+        let summary = ActivitySummary(domains: [
+            BlockedDomain(
+                domain: "dual.example",
+                matchedRule: "ads.dual.example",
+                category: .adsTracking,
+                blockCount: 3
+            ),
+            BlockedDomain(
+                domain: "dual.example",
+                matchedRule: "10.0.0.1 (10.0.0.0/8)",
+                category: .rebinding,
+                blockCount: 5
+            ),
+        ])
+        XCTAssertEqual(summary.domainCount, 1)
+        XCTAssertEqual(summary.totalBlocks, 8)
+        XCTAssertEqual(summary.topCategory, .rebinding)
+    }
 }

@@ -44,9 +44,9 @@ fn defaults_hold_the_twenty_one_shipped_values() {
 }
 
 #[test]
-fn rebinding_ranges_normalize_canonical_order_and_allow_empty() {
+fn rebinding_ranges_normalize_canonical_order_allow_empty_and_fail_closed_on_unknown() {
     let merged = normalized(
-        r#"{"rebindingBlockedRanges":["loopback","rfc1918_10","bogus","loopback"]}"#,
+        r#"{"rebindingBlockedRanges":["loopback","rfc1918_10","loopback"]}"#,
         None,
     );
     assert_eq!(
@@ -57,11 +57,32 @@ fn rebinding_ranges_normalize_canonical_order_and_allow_empty() {
     let cleared = normalized(r#"{"rebindingBlockedRanges":[]}"#, None);
     assert_eq!(member(&cleared, "rebindingBlockedRanges"), "[]");
 
+    // Any unknown range ID must fail closed to all 8 ranges, never [].
+    let unknown = normalized(r#"{"rebindingBlockedRanges":["bogus"]}"#, None);
+    assert_eq!(
+        member(&unknown, "rebindingBlockedRanges"),
+        r#"["rfc1918_10","rfc1918_172","rfc1918_192","cgnat","loopback","link_local","ipv6_ula","special_use"]"#
+    );
+
     let wrong_type = normalized(r#"{"rebindingBlockedRanges":"rfc1918_10"}"#, None);
     assert_eq!(
         member(&wrong_type, "rebindingBlockedRanges"),
         r#"["rfc1918_10","rfc1918_172","rfc1918_192","cgnat","loopback","link_local","ipv6_ula","special_use"]"#
     );
+
+    // Numeric 0 fails closed to true.
+    let numeric_disabled = normalized(r#"{"rebindingProtectionEnabled":0}"#, None);
+    assert_eq!(
+        member(&numeric_disabled, "rebindingProtectionEnabled"),
+        "true"
+    );
+
+    // Malformed rebindingAllowedDomains entry fails closed to [].
+    let malformed_allowed = normalized(
+        r#"{"rebindingAllowedDomains":[{"id":"abcdefab-cdef-abcd-efab-000000000010","domain":"evil.example"}]}"#,
+        None,
+    );
+    assert_eq!(member(&malformed_allowed, "rebindingAllowedDomains"), "[]");
 }
 
 #[test]

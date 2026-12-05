@@ -396,6 +396,8 @@ mod tests {
         "ui_reserved_tlds",
         "policy_metadata",
         "canonicalize_doh_providers",
+        "rebinding_parse_settings",
+        "rebinding_domain_status",
         "policy_validate_structural",
         "policy_validate_semantic",
         // The semantic rules alone, for `DNSPolicySemanticPolicy.rejection`,

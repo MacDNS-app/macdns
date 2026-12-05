@@ -403,7 +403,10 @@ fn history_newer_schema_version_is_deleted_and_replaced() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     Connection::open(&path)
         .unwrap()
-        .execute_batch("CREATE TABLE future (x); PRAGMA user_version = 2;")
+        .execute_batch(&format!(
+            "CREATE TABLE future (x); PRAGMA user_version = {};",
+            store::SCHEMA_VERSION + 1
+        ))
         .unwrap();
 
     Store::open(&path).expect("recovers");
@@ -1904,4 +1907,326 @@ fn rebinding_route_appears_in_summary_log_hosts_detail_and_top_blocked() {
         r#"{"kind":"topBlocked","range":"24h","category":"rebinding","limit":10,"utcOffsetSecs":0}"#,
     );
     assert_eq!(filtered_top_blocked["domains"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn history_top_hosts_and_host_detail_pair_latest_block_rule_with_its_own_category() {
+    let dir = TempDir::new().unwrap();
+    // "photos.example" sorts lexicographically ABOVE "10.0.0.1 (10.0.0.0/8)",
+    // while "rebinding" sorts ABOVE "ads_tracking". Independent MAX() used to
+    // mix them into ("photos.example", "rebinding").
+    let rebinding_latest = LookupEvent {
+        ts: NOW - 10,
+        name: "mixed-a.example".into(),
+        qtype: 1,
+        rcode: 0,
+        answers: 0,
+        route: Route::Rebinding,
+        provider: String::new(),
+        latency_us: 300,
+        block_rule: "10.0.0.1 (10.0.0.0/8)".into(),
+        block_category: "rebinding".into(),
+    };
+    let blocklist_earlier = blocked_event(
+        NOW - 60,
+        "mixed-a.example",
+        "photos.example",
+        "ads_tracking",
+    );
+
+    let rebinding_earlier = LookupEvent {
+        ts: NOW - 60,
+        name: "mixed-b.example".into(),
+        qtype: 1,
+        rcode: 0,
+        answers: 0,
+        route: Route::Rebinding,
+        provider: String::new(),
+        latency_us: 300,
+        block_rule: "10.0.0.1 (10.0.0.0/8)".into(),
+        block_category: "rebinding".into(),
+    };
+    let blocklist_latest = blocked_event(
+        NOW - 10,
+        "mixed-b.example",
+        "photos.example",
+        "ads_tracking",
+    );
+
+    let path = seeded(
+        &dir,
+        &[
+            blocklist_earlier,
+            rebinding_latest,
+            rebinding_earlier,
+            blocklist_latest,
+        ],
+    );
+    let v = view(&path);
+
+    let hosts = ok(
+        &v,
+        r#"{"kind":"topHosts","range":"24h","result":"blocked","query":"","limit":10,"utcOffsetSecs":0}"#,
+    );
+    let rows = hosts["hosts"].as_array().unwrap();
+    let row_a = rows
+        .iter()
+        .find(|r| r["name"] == "mixed-a.example")
+        .unwrap();
+    assert_eq!(row_a["blockCategory"], "rebinding");
+    assert_eq!(row_a["blockRule"], "10.0.0.1 (10.0.0.0/8)");
+
+    let row_b = rows
+        .iter()
+        .find(|r| r["name"] == "mixed-b.example")
+        .unwrap();
+    assert_eq!(row_b["blockCategory"], "ads_tracking");
+    assert_eq!(row_b["blockRule"], "photos.example");
+
+    let detail_a = ok(
+        &v,
+        r#"{"kind":"hostDetail","range":"24h","name":"mixed-a.example","utcOffsetSecs":0}"#,
+    );
+    assert_eq!(detail_a["blockCategory"], "rebinding");
+    assert_eq!(detail_a["blockRule"], "10.0.0.1 (10.0.0.0/8)");
+
+    let detail_b = ok(
+        &v,
+        r#"{"kind":"hostDetail","range":"24h","name":"mixed-b.example","utcOffsetSecs":0}"#,
+    );
+    assert_eq!(detail_b["blockCategory"], "ads_tracking");
+    assert_eq!(detail_b["blockRule"], "photos.example");
+}
+
+#[test]
+fn history_top_blocked_separates_categories_and_filters_before_limit() {
+    let dir = TempDir::new().unwrap();
+    let mut events = Vec::new();
+    // 5 high-volume blocklist hosts so limit=3 would hide rebinding if filtering happened after LIMIT.
+    for i in 0..5 {
+        for j in 0..10 {
+            events.push(blocked_event(
+                NOW - 100 - j,
+                &format!("ads-{i}.example"),
+                "ads.example",
+                "ads_tracking",
+            ));
+        }
+    }
+    // One host blocked under two distinct categories.
+    for j in 0..3 {
+        events.push(blocked_event(
+            NOW - 50 - j,
+            "dual.example",
+            "ads.dual.example",
+            "ads_tracking",
+        ));
+    }
+    for j in 0..4 {
+        events.push(LookupEvent {
+            ts: NOW - 10 - j,
+            name: "dual.example".into(),
+            qtype: 1,
+            rcode: 0,
+            answers: 0,
+            route: Route::Rebinding,
+            provider: String::new(),
+            latency_us: 250,
+            block_rule: "10.0.0.9 (10.0.0.0/8)".into(),
+            block_category: "rebinding".into(),
+        });
+    }
+
+    let path = seeded(&dir, &events);
+    let v = view(&path);
+
+    let all = ok(
+        &v,
+        r#"{"kind":"topBlocked","range":"24h","category":null,"limit":20,"utcOffsetSecs":0}"#,
+    );
+    let dual_rows: Vec<&Value> = all["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["domain"] == "dual.example")
+        .collect();
+    assert_eq!(dual_rows.len(), 2);
+    assert_eq!(dual_rows[0]["category"], "rebinding");
+    assert_eq!(dual_rows[0]["blockCount"], 4);
+    assert_eq!(dual_rows[0]["matchedRule"], "10.0.0.9 (10.0.0.0/8)");
+    assert_eq!(dual_rows[1]["category"], "ads_tracking");
+    assert_eq!(dual_rows[1]["blockCount"], 3);
+    assert_eq!(dual_rows[1]["matchedRule"], "ads.dual.example");
+
+    // With limit=3 and category="rebinding", SQLite must filter BEFORE LIMIT.
+    let only_rebinding = ok(
+        &v,
+        r#"{"kind":"topBlocked","range":"24h","category":"rebinding","limit":3,"utcOffsetSecs":0}"#,
+    );
+    let rebinding_rows = only_rebinding["domains"].as_array().unwrap();
+    assert_eq!(rebinding_rows.len(), 1);
+    assert_eq!(rebinding_rows[0]["domain"], "dual.example");
+    assert_eq!(rebinding_rows[0]["category"], "rebinding");
+    assert_eq!(rebinding_rows[0]["blockCount"], 4);
+}
+
+#[test]
+fn history_hourly_7d_and_30d_preserve_exact_event_order_for_allow_action() {
+    let dir = TempDir::new().unwrap();
+    // Place events in the SAME hour (same hourly bucket timestamp `hour * 3600`):
+    // earlier blocklist ("ads_tracking", "alpha.rule.example"), later rebinding
+    // ("rebinding", "10.0.0.1 (10.0.0.0/8)"), plus two rules within ads_tracking
+    // where the later rule sorts alphabetically AFTER the earlier one.
+    let same_hour = (NOW / 3600) * 3600;
+    let events = vec![
+        blocked_event(
+            same_hour + 10,
+            "mixed.example",
+            "a-older.rule.example",
+            "ads_tracking",
+        ),
+        blocked_event(
+            same_hour + 20,
+            "mixed.example",
+            "z-newer.rule.example",
+            "ads_tracking",
+        ),
+        LookupEvent {
+            ts: same_hour + 30,
+            name: "mixed.example".into(),
+            qtype: 1,
+            rcode: 0,
+            answers: 0,
+            route: Route::Rebinding,
+            provider: String::new(),
+            latency_us: 200,
+            block_rule: "10.0.0.1 (10.0.0.0/8)".into(),
+            block_category: "rebinding".into(),
+        },
+    ];
+    let path = seeded(&dir, &events);
+    let v = view(&path);
+
+    for range in ["7d", "30d"] {
+        let hosts = ok(
+            &v,
+            &format!(
+                r#"{{"kind":"topHosts","range":"{range}","result":"blocked","query":"","limit":10,"utcOffsetSecs":0}}"#
+            ),
+        );
+        let row = &hosts["hosts"][0];
+        assert_eq!(row["blockCategory"], "rebinding", "{range}");
+        assert_eq!(row["blockRule"], "10.0.0.1 (10.0.0.0/8)", "{range}");
+
+        let detail = ok(
+            &v,
+            &format!(
+                r#"{{"kind":"hostDetail","range":"{range}","name":"mixed.example","utcOffsetSecs":0}}"#
+            ),
+        );
+        assert_eq!(detail["blockCategory"], "rebinding", "{range}");
+        assert_eq!(detail["blockRule"], "10.0.0.1 (10.0.0.0/8)", "{range}");
+
+        let blocked = ok(
+            &v,
+            &format!(
+                r#"{{"kind":"topBlocked","range":"{range}","category":"ads_tracking","limit":10,"utcOffsetSecs":0}}"#
+            ),
+        );
+        assert_eq!(
+            blocked["domains"][0]["matchedRule"], "z-newer.rule.example",
+            "{range}"
+        );
+    }
+}
+
+#[test]
+fn history_v1_hourly_uses_raw_order_when_present_and_omits_ambiguous_purged_ties() {
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    // Schema stays v1 so rolling back to v2.7.2 never deletes history.
+    assert_eq!(store::SCHEMA_VERSION, 1);
+
+    let old_hour = (NOW - 10 * 86_400) / 3600; // >7d old: raw rows already purged.
+    let recent_hour = (NOW - 3600) / 3600;
+    let recent_t1 = recent_hour * 3600 + 10;
+    let recent_t2 = recent_hour * 3600 + 20;
+    {
+        let mut store = Store::open(&path).expect("open v1 store");
+        store
+            .insert_batch(&[
+                blocked_event(recent_t1, "recent.example", "ads.example", "ads_tracking"),
+                LookupEvent {
+                    ts: recent_t2,
+                    name: "recent.example".into(),
+                    qtype: 1,
+                    rcode: 0,
+                    answers: 0,
+                    route: Route::Rebinding,
+                    provider: String::new(),
+                    latency_us: 100,
+                    block_rule: "10.0.0.2 (10.0.0.0/8)".into(),
+                    block_category: "rebinding".into(),
+                },
+            ])
+            .unwrap();
+    }
+    // Seed purged >7d hourly rows that tie in old_hour with no raw rows left.
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO hourly VALUES (?1, 'tie.example', 1, 'blocked', 3, '', 'rule-a.example', 'ads_tracking', 1, 100)",
+            [old_hour],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hourly VALUES (?1, 'tie.example', 1, 'blocked', 3, '', 'rule-b.example', 'ads_tracking', 1, 100)",
+            [old_hour],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hourly VALUES (?1, 'tie.example', 1, 'rebinding', 0, '', '10.0.0.1 (10.0.0.0/8)', 'rebinding', 1, 100)",
+            [old_hour],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(count(&path, "PRAGMA user_version"), 1);
+
+    let v = view(&path);
+    let hosts = ok(
+        &v,
+        r#"{"kind":"topHosts","range":"30d","result":"blocked","query":"","limit":10,"utcOffsetSecs":0}"#,
+    );
+    let rows = hosts["hosts"].as_array().unwrap();
+    let tie = rows.iter().find(|r| r["name"] == "tie.example").unwrap();
+    // Order cannot be recovered for purged >7d same-hour tie: omit action.
+    assert_eq!(tie["blockCategory"], "");
+    assert_eq!(tie["blockRule"], "");
+
+    let recent = rows.iter().find(|r| r["name"] == "recent.example").unwrap();
+    // Raw lookups still present in v1: exact latest cause wins in 30d view.
+    assert_eq!(recent["blockCategory"], "rebinding");
+    assert_eq!(recent["blockRule"], "10.0.0.2 (10.0.0.0/8)");
+
+    let tie_detail = ok(
+        &v,
+        r#"{"kind":"hostDetail","range":"30d","name":"tie.example","utcOffsetSecs":0}"#,
+    );
+    assert_eq!(tie_detail["blockCategory"], "");
+    assert_eq!(tie_detail["blockRule"], "");
+
+    let blocked = ok(
+        &v,
+        r#"{"kind":"topBlocked","range":"30d","category":"ads_tracking","limit":10,"utcOffsetSecs":0}"#,
+    );
+    let tie_ads = blocked["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["domain"] == "tie.example")
+        .unwrap();
+    assert_eq!(tie_ads["matchedRule"], "");
 }

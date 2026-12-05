@@ -4,8 +4,8 @@
 use hickory_proto::op::Message;
 use hickory_proto::rr::rdata::svcb::{SvcParamKey, SvcParamValue, SVCB};
 use hickory_proto::rr::{RData, Record, RecordType};
-use macdns_config::domain_name::{self, NameRole};
-use macdns_config::ui_validation;
+pub use macdns_config::rebinding::{normalize_lookup_domain, RebindingDomainRule};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Address spaces that public DNS answers must not resolve to when DNS
@@ -95,52 +95,6 @@ impl RebindingRangeSet {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum RebindingDomainRule {
-    /// Exact name and all of its subdomains (e.g. `corp.example`).
-    DomainAndSubdomains(String),
-    /// Strict subdomains only (e.g. `*.plex.direct` stored as `plex.direct`).
-    WildcardSubdomains(String),
-}
-
-impl RebindingDomainRule {
-    pub fn parse(raw: &str) -> Option<Self> {
-        if ui_validation::validate_domain(raw, false).is_err() {
-            return None;
-        }
-        if raw.starts_with("*.") {
-            let canonical = domain_name::canonicalize(raw, NameRole::OverrideOwner).ok()?;
-            let base = canonical.strip_prefix("*.")?.trim_end_matches('.');
-            if base.is_empty() {
-                return None;
-            }
-            Some(Self::WildcardSubdomains(base.to_owned()))
-        } else {
-            let canonical = domain_name::canonicalize(raw, NameRole::ForwardZone).ok()?;
-            let exact = canonical.trim_end_matches('.');
-            if exact.is_empty() {
-                return None;
-            }
-            Some(Self::DomainAndSubdomains(exact.to_owned()))
-        }
-    }
-
-    fn matches(&self, normalized_domain: &str) -> bool {
-        match self {
-            Self::DomainAndSubdomains(base) => {
-                normalized_domain == base || has_label_suffix(normalized_domain, base)
-            }
-            Self::WildcardSubdomains(base) => has_label_suffix(normalized_domain, base),
-        }
-    }
-}
-
-fn has_label_suffix(domain: &str, base: &str) -> bool {
-    domain.len() > base.len()
-        && domain.ends_with(base)
-        && domain.as_bytes()[domain.len() - base.len() - 1] == b'.'
-}
-
 /// Active DNS rebinding protection policy applied to public upstream answers.
 /// Internal probes (`probe.rs`) and DNS64 (`dns64.rs`) keep using
 /// [`ip_is_rebindable`] regardless of user settings.
@@ -197,14 +151,16 @@ impl RebindingPolicy {
         if self.allowed_domains.is_empty() {
             return false;
         }
-        let trimmed = domain.trim_end_matches('.');
-        if trimmed.is_empty() {
+        let Some(normalized) = normalize_lookup_domain(domain) else {
             return false;
-        }
-        let normalized = trimmed.to_ascii_lowercase();
+        };
+        self.is_normalized_domain_allowed(&normalized)
+    }
+
+    fn is_normalized_domain_allowed(&self, normalized_ascii_lower: &str) -> bool {
         self.allowed_domains
             .iter()
-            .any(|rule| rule.matches(&normalized))
+            .any(|rule| rule.matches_normalized(normalized_ascii_lower))
     }
 
     pub fn blocked_range_for(&self, ip: &IpAddr) -> Option<RebindingRange> {
@@ -316,32 +272,109 @@ fn embedded_nat64_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     ))
 }
 
-#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+/// Maximum wire TTL (in seconds) emitted to downstream stub resolvers (macOS
+/// `mDNSResponder`) when a public answer carries private-space addresses or
+/// hints permitted only because rebinding protection was relaxed (disabled,
+/// range unchecked, or domain exception). Apple's `mDNSResponder` computes
+/// `max(15, ttl + ttl/4 + 2)` for ordinary unicast lookups, so an 11-second
+/// wire TTL yields the exact 15-second minimum (`11 + 2 + 2 = 15`).
+pub const RELAXED_REBINDING_MAX_TTL_SECS: u32 = 11;
+
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct RebindingFilterResult {
     pub stripped_addresses: usize,
+    pub stripped_answer_addresses: usize,
     pub useful_answer_original: usize,
     pub useful_answer_kept: usize,
+    pub non_cname_answer_original: usize,
+    pub non_cname_answer_kept: usize,
     pub first_stripped: Option<(IpAddr, RebindingRange)>,
+    /// Normalized owner(s) distinct from the queried domain that must also be
+    /// exempted for this blocked lookup to succeed (e.g. intermediate CNAME/HTTPS
+    /// hops and the stripped record's owner, in chain order). Surfaced in
+    /// `summary_rule()` as `via d1, d2`.
+    pub required_extra_owners: Vec<String>,
+    /// Set when any reachable CNAME/HTTPS/SVCB hop across Answer or Additional
+    /// has an unlisted owner pointing into `policy.allowed_domains`, which
+    /// would allow macOS `mDNSResponder` to cache that alias and bypass
+    /// rebinding protection for the unlisted name. Stores `(unlisted_owner,
+    /// exempt_target)`.
+    pub crossed_exception_hop: Option<(String, String)>,
+    /// Number of surviving private-space addresses/hints that
+    /// `RebindingPolicy::strict_all()` would have blocked, permitted only by
+    /// relaxed user settings.
+    pub permitted_private_addresses: usize,
+    /// True when the reply depends on relaxed rebinding settings (either a
+    /// surviving private address/hint or an allowed alias hop targeting an
+    /// exempted domain), so its wire and cache TTLs are capped to
+    /// [`RELAXED_REBINDING_MAX_TTL_SECS`].
+    pub requires_relaxed_ttl_cap: bool,
 }
 
 impl RebindingFilterResult {
-    pub fn changed(self) -> bool {
-        self.stripped_addresses > 0
+    pub fn changed(&self) -> bool {
+        self.stripped_addresses > 0 || self.crossed_exception_hop.is_some()
     }
 
-    pub fn all_useful_answers_stripped(self) -> bool {
-        self.changed() && self.useful_answer_original > 0 && self.useful_answer_kept == 0
+    pub fn crossed_exception_boundary(&self) -> bool {
+        self.crossed_exception_hop.is_some()
+    }
+
+    pub fn all_useful_answers_stripped(&self) -> bool {
+        self.stripped_addresses > 0
+            && self.useful_answer_original > 0
+            && self.useful_answer_kept == 0
+    }
+
+    /// True when the answer section lost at least one private address and no
+    /// non-CNAME terminal answer survived (for example a CNAME chain whose
+    /// terminal A/AAAA records were all stripped).
+    pub fn all_terminal_answers_stripped(&self) -> bool {
+        self.stripped_answer_addresses > 0
+            && self.non_cname_answer_original > 0
+            && self.non_cname_answer_kept == 0
+    }
+
+    /// True when the answer must be replaced with NODATA and must not be cached:
+    /// every useful or terminal answer record was stripped, or an unallowed
+    /// QNAME attempted to alias into an exempted domain.
+    pub fn blocked_all_answers(&self) -> bool {
+        self.all_useful_answers_stripped()
+            || self.all_terminal_answers_stripped()
+            || self.crossed_exception_boundary()
     }
 
     /// Short description stored in lookup history `block_rule`, e.g.
-    /// `"10.0.0.1 (10.0.0.0/8)"` or `"10.0.0.1 (10.0.0.0/8) +2"`.
-    pub fn summary_rule(self) -> String {
+    /// `"10.0.0.1 (10.0.0.0/8)"`, `"10.0.0.1 (10.0.0.0/8) +2"`,
+    /// `"10.0.0.6 (10.0.0.0/8) via elb.cloud.invalid"`, or
+    /// `"CNAME -> nas.corp.example via hop.other.example"`.
+    pub fn summary_rule(&self) -> String {
         match self.first_stripped {
-            Some((ip, range)) if self.stripped_addresses > 1 => {
-                format!("{ip} ({}) +{}", range.label(), self.stripped_addresses - 1)
+            Some((ip, range)) => {
+                let mut base = if self.stripped_addresses > 1 {
+                    format!("{ip} ({}) +{}", range.label(), self.stripped_addresses - 1)
+                } else {
+                    format!("{ip} ({})", range.label())
+                };
+                if !self.required_extra_owners.is_empty() {
+                    base.push_str(" via ");
+                    base.push_str(&self.required_extra_owners.join(", "));
+                }
+                base
             }
-            Some((ip, range)) => format!("{ip} ({})", range.label()),
-            None => "private-address".to_owned(),
+            None => match &self.crossed_exception_hop {
+                Some((_, target)) => {
+                    if self.required_extra_owners.is_empty() {
+                        format!("CNAME -> {target}")
+                    } else {
+                        format!(
+                            "CNAME -> {target} via {}",
+                            self.required_extra_owners.join(", ")
+                        )
+                    }
+                }
+                None => "private-address".to_owned(),
+            },
         }
     }
 }
@@ -354,54 +387,315 @@ pub fn filter_rebindable_records(msg: &mut Message) -> RebindingFilterResult {
 
 /// Strips addresses blocked by `policy` for `domain` from the answer,
 /// authority, and additional sections.
+///
+/// Domain exemptions require BOTH the queried name (`domain`) and the record's
+/// own owner name to match an enabled exception rule. Requiring the queried
+/// name prevents an unlisted QNAME from riding an exempted target, and
+/// requiring the record owner prevents an exempted alias from emitting a
+/// private RRset under an unlisted target name into the macOS cache.
 pub fn filter_rebindable_records_with_policy(
     msg: &mut Message,
     domain: &str,
     policy: &RebindingPolicy,
 ) -> RebindingFilterResult {
-    if !policy.enabled || policy.blocked_ranges.is_empty() || policy.is_domain_allowed(domain) {
-        return RebindingFilterResult::default();
-    }
     let mut result = RebindingFilterResult::default();
-    filter_section(&mut msg.answers, true, policy, &mut result);
-    filter_section(&mut msg.authorities, false, policy, &mut result);
-    filter_section(&mut msg.additionals, false, policy, &mut result);
+    let normalized_qname = normalize_lookup_domain(domain);
+    let mut exempt_alias_hop = false;
+    if policy.enabled && !policy.blocked_ranges.is_empty() {
+        let qname_allowed = normalized_qname
+            .as_deref()
+            .is_some_and(|root| policy.is_normalized_domain_allowed(root));
+        let mut first_stripped_owner: Option<String> = None;
+        filter_section(
+            &mut msg.answers,
+            true,
+            policy,
+            qname_allowed,
+            &mut first_stripped_owner,
+            &mut result,
+        );
+        filter_section(
+            &mut msg.authorities,
+            false,
+            policy,
+            qname_allowed,
+            &mut first_stripped_owner,
+            &mut result,
+        );
+        filter_section(
+            &mut msg.additionals,
+            false,
+            policy,
+            qname_allowed,
+            &mut first_stripped_owner,
+            &mut result,
+        );
+        let analysis = analyze_alias_graph(msg, normalized_qname.as_deref(), policy);
+        exempt_alias_hop = analysis.has_exempt_target_hop;
+        if let Some((owner, target, path_intermediates)) = analysis.crossing_hop {
+            for hop_owner in path_intermediates {
+                push_unique_extra_owner(
+                    &mut result.required_extra_owners,
+                    normalized_qname.as_deref(),
+                    hop_owner,
+                );
+            }
+            if let Some(stripped_owner) = first_stripped_owner.take() {
+                push_unique_extra_owner(
+                    &mut result.required_extra_owners,
+                    normalized_qname.as_deref(),
+                    stripped_owner,
+                );
+            }
+            result.crossed_exception_hop = Some((owner, target));
+            msg.answers.clear();
+            msg.additionals.clear();
+        } else if let Some(stripped_owner) = first_stripped_owner {
+            for hop_owner in analysis.path_to(&stripped_owner) {
+                push_unique_extra_owner(
+                    &mut result.required_extra_owners,
+                    normalized_qname.as_deref(),
+                    hop_owner,
+                );
+            }
+            push_unique_extra_owner(
+                &mut result.required_extra_owners,
+                normalized_qname.as_deref(),
+                stripped_owner,
+            );
+        }
+    }
+    let permitted_private: usize = msg
+        .answers
+        .iter()
+        .chain(msg.authorities.iter())
+        .chain(msg.additionals.iter())
+        .map(count_strict_rebindable_addresses)
+        .sum();
+    result.permitted_private_addresses = permitted_private;
+    result.requires_relaxed_ttl_cap = permitted_private > 0 || exempt_alias_hop;
+    if result.requires_relaxed_ttl_cap {
+        crate::cache::cap_message_ttls(msg, RELAXED_REBINDING_MAX_TTL_SECS);
+    }
     if result.changed() {
         msg.metadata.authentic_data = false;
     }
     result
 }
 
+fn push_unique_extra_owner(out: &mut Vec<String>, queried: Option<&str>, owner: String) {
+    let Some(queried) = queried else {
+        return;
+    };
+    if queried == owner.as_str() {
+        return;
+    }
+    if !out.iter().any(|existing| existing == &owner) {
+        out.push(owner);
+    }
+}
+
+struct AliasGraphAnalysis {
+    /// First reachable CNAME/HTTPS/SVCB hop where `!allowed(owner) &&
+    /// allowed(target)`, together with all unlisted intermediate owners along
+    /// the path from `root` to `owner` (inclusive).
+    crossing_hop: Option<(String, String, Vec<String>)>,
+    /// True when any reachable alias hop targets a domain covered by
+    /// `policy.allowed_domains` (so revoking an alias exception stays bounded
+    /// by `RELAXED_REBINDING_MAX_TTL_SECS` even when the packet carries no IP).
+    has_exempt_target_hop: bool,
+    parents: HashMap<String, Option<String>>,
+}
+
+impl AliasGraphAnalysis {
+    fn path_to(&self, node: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut cursor = Some(node.to_owned());
+        let mut seen = HashSet::new();
+        while let Some(name) = cursor {
+            if !seen.insert(name.clone()) {
+                break;
+            }
+            chain.push(name.clone());
+            cursor = self.parents.get(&name).and_then(|p| p.clone());
+        }
+        chain.reverse();
+        chain
+    }
+}
+
+/// Walks reachable CNAME and non-root HTTPS/SVCB hops across Answer and
+/// Additional (RFC 9460 §4.2) starting from `queried_domain`. Detects:
+/// 1. Any hop from an unlisted owner into `policy.allowed_domains` (even when
+///    the original question is exempt, preventing `mDNSResponder` from caching
+///    an unlisted alias into an exception).
+/// 2. Whether any reachable alias targets an exempted domain (requiring the
+///    relaxed 11-second wire TTL cap even on alias-only replies).
+/// 3. The parent chain for recording intermediate owners in `summary_rule()`.
+fn analyze_alias_graph(
+    msg: &Message,
+    queried_domain: Option<&str>,
+    policy: &RebindingPolicy,
+) -> AliasGraphAnalysis {
+    let mut parents: HashMap<String, Option<String>> = HashMap::new();
+    let Some(root) = queried_domain else {
+        return AliasGraphAnalysis {
+            crossing_hop: None,
+            has_exempt_target_hop: false,
+            parents,
+        };
+    };
+    parents.insert(root.to_owned(), None);
+    let mut queue = VecDeque::new();
+    queue.push_back(root.to_owned());
+
+    let mut crossing_hop: Option<(String, String, Vec<String>)> = None;
+    let mut has_exempt_target_hop = false;
+    let has_exceptions = !policy.allowed_domains.is_empty();
+
+    while let Some(current) = queue.pop_front() {
+        for rec in msg.answers.iter().chain(msg.additionals.iter()) {
+            let target_name = match &rec.data {
+                RData::CNAME(cname) => Some(&cname.0),
+                RData::HTTPS(https) if !https.0.target_name.is_root() => Some(&https.0.target_name),
+                RData::SVCB(svcb) if !svcb.target_name.is_root() => Some(&svcb.target_name),
+                _ => None,
+            };
+            let Some(target_name) = target_name else {
+                continue;
+            };
+            let Some(rec_owner) = normalize_lookup_domain(&rec.name.to_ascii()) else {
+                continue;
+            };
+            if rec_owner != current {
+                continue;
+            }
+            let Some(target) = normalize_lookup_domain(&target_name.to_ascii()) else {
+                continue;
+            };
+            if has_exceptions && policy.is_normalized_domain_allowed(&target) {
+                has_exempt_target_hop = true;
+                if crossing_hop.is_none() && !policy.is_normalized_domain_allowed(&rec_owner) {
+                    let temp = AliasGraphAnalysis {
+                        crossing_hop: None,
+                        has_exempt_target_hop,
+                        parents: parents.clone(),
+                    };
+                    let unlisted_path: Vec<String> = temp
+                        .path_to(&rec_owner)
+                        .into_iter()
+                        .filter(|name| !policy.is_normalized_domain_allowed(name))
+                        .collect();
+                    crossing_hop = Some((rec_owner.clone(), target.clone(), unlisted_path));
+                }
+            }
+            if !parents.contains_key(&target) {
+                parents.insert(target.clone(), Some(rec_owner));
+                queue.push_back(target);
+            }
+        }
+    }
+
+    AliasGraphAnalysis {
+        crossing_hop,
+        has_exempt_target_hop,
+        parents,
+    }
+}
+
+fn count_strict_rebindable_addresses(rec: &Record) -> usize {
+    match &rec.data {
+        RData::A(a) => usize::from(ip_is_rebindable(&IpAddr::V4(a.0))),
+        RData::AAAA(aaaa) => usize::from(ip_is_rebindable(&IpAddr::V6(aaaa.0))),
+        RData::HTTPS(https) => count_strict_rebindable_svcb(&https.0),
+        RData::SVCB(svcb) => count_strict_rebindable_svcb(svcb),
+        _ => 0,
+    }
+}
+
+fn count_strict_rebindable_svcb(svcb: &SVCB) -> usize {
+    let mut count = 0usize;
+    for (_, value) in &svcb.svc_params {
+        match value {
+            SvcParamValue::Ipv4Hint(hint) => {
+                count += hint
+                    .0
+                    .iter()
+                    .filter(|a| ip_is_rebindable(&IpAddr::V4(a.0)))
+                    .count();
+            }
+            SvcParamValue::Ipv6Hint(hint) => {
+                count += hint
+                    .0
+                    .iter()
+                    .filter(|aaaa| ip_is_rebindable(&IpAddr::V6(aaaa.0)))
+                    .count();
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// Exemption requires both the queried name and the record's own owner name to
+/// match an enabled exception rule.
+fn record_is_exempt(rec: &Record, policy: &RebindingPolicy, qname_allowed: bool) -> bool {
+    if !qname_allowed {
+        return false;
+    }
+    normalize_lookup_domain(&rec.name.to_ascii())
+        .is_some_and(|owner| policy.is_normalized_domain_allowed(&owner))
+}
+
 fn filter_section(
     records: &mut Vec<Record>,
-    count_useful_answers: bool,
+    is_answer_section: bool,
     policy: &RebindingPolicy,
+    qname_allowed: bool,
+    first_stripped_owner: &mut Option<String>,
     result: &mut RebindingFilterResult,
 ) {
     let original = std::mem::take(records);
     for mut rec in original {
-        let useful_answer = count_useful_answers && is_useful_answer_record(&rec);
+        let useful_answer = is_answer_section && is_useful_answer_record(&rec);
+        let non_cname_answer = useful_answer && rec.record_type() != RecordType::CNAME;
         if useful_answer {
             result.useful_answer_original += 1;
         }
-        match filter_record(&mut rec, policy) {
-            RebindVerdict::Keep => {}
-            RebindVerdict::Rewritten { stripped, first } => {
-                result.stripped_addresses += stripped;
-                if result.first_stripped.is_none() {
-                    result.first_stripped = first;
+        if non_cname_answer {
+            result.non_cname_answer_original += 1;
+        }
+        if !record_is_exempt(&rec, policy, qname_allowed) {
+            match filter_record(&mut rec, policy) {
+                RebindVerdict::Keep => {}
+                RebindVerdict::Rewritten { stripped, first } => {
+                    result.stripped_addresses += stripped;
+                    if is_answer_section {
+                        result.stripped_answer_addresses += stripped;
+                    }
+                    if result.first_stripped.is_none() {
+                        result.first_stripped = first;
+                        *first_stripped_owner = normalize_lookup_domain(&rec.name.to_ascii());
+                    }
                 }
-            }
-            RebindVerdict::Drop { stripped, first } => {
-                result.stripped_addresses += stripped;
-                if result.first_stripped.is_none() {
-                    result.first_stripped = first;
+                RebindVerdict::Drop { stripped, first } => {
+                    result.stripped_addresses += stripped;
+                    if is_answer_section {
+                        result.stripped_answer_addresses += stripped;
+                    }
+                    if result.first_stripped.is_none() {
+                        result.first_stripped = first;
+                        *first_stripped_owner = normalize_lookup_domain(&rec.name.to_ascii());
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         if useful_answer {
             result.useful_answer_kept += 1;
+        }
+        if non_cname_answer {
+            result.non_cname_answer_kept += 1;
         }
         records.push(rec);
     }
@@ -996,5 +1290,418 @@ mod tests {
         let result = filter_rebindable_records(&mut msg);
         assert!(result.all_useful_answers_stripped());
         assert_eq!(result.summary_rule(), "10.0.0.1 (10.0.0.0/8) +1");
+    }
+
+    #[test]
+    fn domain_exception_requires_both_qname_and_owner_and_filters_unlisted_targets() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let qname = Name::from_str("app.corp.example.").unwrap();
+        let allowed_target = Name::from_str("backend.corp.example.").unwrap();
+        let unlisted_target = Name::from_str("elb.cloud.invalid.").unwrap();
+        let unrelated_ans = Name::from_str("sneaky.other.example.").unwrap();
+        let unrelated_add = Name::from_str("router.evil.example.").unwrap();
+
+        // Both QNAME and record owner match `corp.example`: survives, while unrelated owners strip.
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            qname.clone(),
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(allowed_target.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            allowed_target,
+            60,
+            RData::A(A("10.0.0.5".parse().unwrap())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            unrelated_ans,
+            60,
+            RData::A(A("192.168.1.1".parse().unwrap())),
+        ));
+        msg.add_additional(Record::from_rdata(
+            unrelated_add,
+            60,
+            RData::A(A("192.168.1.2".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "app.corp.example", &policy);
+        assert_eq!(result.stripped_addresses, 2);
+        assert_eq!(msg.answers.len(), 2);
+        assert!(msg.additionals.is_empty());
+        assert!(!result.all_terminal_answers_stripped());
+
+        // An exempted alias pointing to an UNLISTED target must NOT emit a private
+        // A record under the unlisted target name (mDNSResponder would cache it for
+        // direct lookups of the unlisted target).
+        let mut cross_target_msg = Message::query();
+        cross_target_msg.add_answer(Record::from_rdata(
+            qname,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(unlisted_target.clone())),
+        ));
+        cross_target_msg.add_answer(Record::from_rdata(
+            unlisted_target,
+            60,
+            RData::A(A("10.0.0.6".parse().unwrap())),
+        ));
+        let cross_result = filter_rebindable_records_with_policy(
+            &mut cross_target_msg,
+            "app.corp.example",
+            &policy,
+        );
+        assert!(cross_result.all_terminal_answers_stripped());
+        assert!(cross_result.blocked_all_answers());
+        assert_eq!(cross_result.stripped_addresses, 1);
+    }
+
+    #[test]
+    fn cname_plus_blocked_terminal_address_marks_all_terminal_answers_stripped_and_keeps_cname() {
+        let alias = Name::from_str("alias.example.").unwrap();
+        let target = Name::from_str("private.target.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            alias,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            target,
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(
+            &mut msg,
+            "alias.example",
+            &RebindingPolicy::strict_all(),
+        );
+        assert!(!result.all_useful_answers_stripped());
+        assert!(result.all_terminal_answers_stripped());
+        assert_eq!(
+            result.summary_rule(),
+            "10.0.0.1 (10.0.0.0/8) via private.target.example"
+        );
+        assert_eq!(msg.answers.len(), 1);
+        assert_eq!(msg.answers[0].record_type(), RecordType::CNAME);
+    }
+
+    #[test]
+    fn unallowed_qname_cannot_bypass_rebinding_via_cname_to_allowed_domain() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let evil = Name::from_str("evil.example.").unwrap();
+        let allowed_target = Name::from_str("nas.corp.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            evil,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(allowed_target.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            allowed_target,
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "evil.example", &policy);
+        assert!(result.all_terminal_answers_stripped());
+        assert!(result.crossed_exception_boundary());
+        assert!(result.blocked_all_answers());
+        assert_eq!(result.stripped_addresses, 1);
+        assert_eq!(
+            result.summary_rule(),
+            "10.0.0.1 (10.0.0.0/8) via nas.corp.example"
+        );
+        // The CNAME must NOT survive on the wire, or mDNSResponder would re-query nas.corp.example.
+        assert!(msg.answers.is_empty());
+    }
+
+    #[test]
+    fn unallowed_cname_to_allowed_domain_without_terminal_a_is_suppressed() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let evil = Name::from_str("evil.example.").unwrap();
+        let hop = Name::from_str("hop.other.example.").unwrap();
+        let allowed_target = Name::from_str("nas.corp.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            evil,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(hop.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            hop,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(allowed_target)),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "evil.example", &policy);
+        assert!(result.changed());
+        assert!(result.crossed_exception_boundary());
+        assert!(result.blocked_all_answers());
+        assert_eq!(
+            result.summary_rule(),
+            "CNAME -> nas.corp.example via hop.other.example"
+        );
+        assert!(msg.answers.is_empty());
+    }
+
+    #[test]
+    fn unallowed_https_alias_mode_to_allowed_domain_is_suppressed() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let evil = Name::from_str("evil.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            evil,
+            60,
+            RData::HTTPS(hickory_proto::rr::rdata::HTTPS(SVCB::new(
+                0,
+                Name::from_str("nas.corp.example.").unwrap(),
+                vec![],
+            ))),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "evil.example", &policy);
+        assert!(result.crossed_exception_boundary());
+        assert!(result.blocked_all_answers());
+        assert!(msg.answers.is_empty());
+    }
+
+    #[test]
+    fn unallowed_https_additional_continuation_to_allowed_domain_is_suppressed() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let evil = Name::from_str("evil.example.").unwrap();
+        let hop = Name::from_str("hop.other.example.").unwrap();
+        let mut msg = Message::query();
+        // RFC 9460 §4.2: Answer points to hop.other.example, Additional continues
+        // the chain into the exempted domain nas.corp.example.
+        msg.add_answer(Record::from_rdata(
+            evil,
+            60,
+            RData::HTTPS(hickory_proto::rr::rdata::HTTPS(SVCB::new(
+                1,
+                hop.clone(),
+                vec![],
+            ))),
+        ));
+        msg.add_additional(Record::from_rdata(
+            hop,
+            60,
+            RData::HTTPS(hickory_proto::rr::rdata::HTTPS(SVCB::new(
+                0,
+                Name::from_str("nas.corp.example.").unwrap(),
+                vec![],
+            ))),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "evil.example", &policy);
+        assert!(result.crossed_exception_boundary());
+        assert!(result.blocked_all_answers());
+        assert_eq!(
+            result.summary_rule(),
+            "CNAME -> nas.corp.example via hop.other.example"
+        );
+        assert!(msg.answers.is_empty());
+        assert!(msg.additionals.is_empty());
+    }
+
+    #[test]
+    fn exempt_query_with_intermediate_unlisted_alias_into_exception_is_suppressed() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let qname = Name::from_str("app.corp.example.").unwrap();
+        let unlisted = Name::from_str("unlisted.other.example.").unwrap();
+        let exempt_target = Name::from_str("nas.corp.example.").unwrap();
+        let mut msg = Message::query();
+        // Exempt QNAME -> unlisted intermediate -> exempt target -> private IP.
+        // Returning this would let mDNSResponder cache `unlisted.other.example -> nas.corp.example`.
+        msg.add_answer(Record::from_rdata(
+            qname,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(unlisted.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            unlisted,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(exempt_target.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            exempt_target,
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+
+        let result = filter_rebindable_records_with_policy(&mut msg, "app.corp.example", &policy);
+        assert!(result.crossed_exception_boundary());
+        assert!(result.blocked_all_answers());
+        assert_eq!(
+            result.summary_rule(),
+            "CNAME -> nas.corp.example via unlisted.other.example"
+        );
+        assert!(msg.answers.is_empty());
+    }
+
+    #[test]
+    fn relaxed_rebinding_caps_downstream_ttl_for_permitted_private_answers_only() {
+        use hickory_proto::rr::rdata::svcb::IpHint;
+
+        // Apple mDNSResponder computes max(15, ttl + ttl/4 + 2) for ordinary unicast answers.
+        assert_eq!(RELAXED_REBINDING_MAX_TTL_SECS, 11);
+        assert_eq!(
+            RELAXED_REBINDING_MAX_TTL_SECS + RELAXED_REBINDING_MAX_TTL_SECS / 4 + 2,
+            15
+        );
+        let empty_domains: &[&str] = &[];
+        let policies = [
+            // 1. Global disable
+            RebindingPolicy::from_raw(
+                false,
+                &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+                empty_domains,
+            ),
+            // 2. Unchecked range (rfc1918_10 omitted)
+            RebindingPolicy::from_raw(
+                true,
+                &["rfc1918_172", "rfc1918_192", "loopback"],
+                empty_domains,
+            ),
+            // 3. Domain exception
+            RebindingPolicy::from_raw(
+                true,
+                &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+                &["corp.example"],
+            ),
+        ];
+
+        for policy in &policies {
+            // Permitted private A record gets TTL capped to RELAXED_REBINDING_MAX_TTL_SECS (15 s).
+            let name = Name::from_str("nas.corp.example.").unwrap();
+            let mut private_msg = Message::query();
+            private_msg.add_answer(Record::from_rdata(
+                name.clone(),
+                3600,
+                RData::A(A("10.0.0.1".parse().unwrap())),
+            ));
+            let res =
+                filter_rebindable_records_with_policy(&mut private_msg, "nas.corp.example", policy);
+            assert!(!res.changed());
+            assert_eq!(res.permitted_private_addresses, 1);
+            assert_eq!(private_msg.answers[0].ttl, RELAXED_REBINDING_MAX_TTL_SECS);
+
+            // Permitted private HTTPS ipv4hint also gets TTL capped.
+            let mut https_msg = Message::query();
+            https_msg.add_answer(Record::from_rdata(
+                name.clone(),
+                3600,
+                RData::HTTPS(hickory_proto::rr::rdata::HTTPS(SVCB::new(
+                    1,
+                    Name::root(),
+                    vec![(
+                        SvcParamKey::Ipv4Hint,
+                        SvcParamValue::Ipv4Hint(IpHint(vec![A("10.0.0.1".parse().unwrap())])),
+                    )],
+                ))),
+            ));
+            let https_res =
+                filter_rebindable_records_with_policy(&mut https_msg, "nas.corp.example", policy);
+            assert!(!https_res.changed());
+            assert_eq!(https_res.permitted_private_addresses, 1);
+            assert_eq!(https_msg.answers[0].ttl, RELAXED_REBINDING_MAX_TTL_SECS);
+
+            // Purely public answers keep their full upstream TTL untouched.
+            let mut public_msg = Message::query();
+            public_msg.add_answer(Record::from_rdata(
+                name,
+                3600,
+                RData::A(A("93.184.216.34".parse().unwrap())),
+            ));
+            let pub_res =
+                filter_rebindable_records_with_policy(&mut public_msg, "nas.corp.example", policy);
+            assert!(!pub_res.changed());
+            assert_eq!(pub_res.permitted_private_addresses, 0);
+            assert_eq!(public_msg.answers[0].ttl, 3600);
+        }
+    }
+
+    #[test]
+    fn exempt_alias_without_private_address_still_caps_wire_ttl_to_11s() {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["alias.example", "corp.example"],
+        );
+        let alias = Name::from_str("alias.example.").unwrap();
+        let target = Name::from_str("nas.corp.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            alias,
+            3600,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(target)),
+        ));
+
+        let res = filter_rebindable_records_with_policy(&mut msg, "alias.example", &policy);
+        assert!(!res.changed());
+        assert_eq!(res.permitted_private_addresses, 0);
+        assert!(res.requires_relaxed_ttl_cap);
+        assert_eq!(msg.answers[0].ttl, RELAXED_REBINDING_MAX_TTL_SECS);
+    }
+
+    #[test]
+    fn multi_hop_alias_into_exempt_target_with_stripped_private_ip_preserves_intermediate_owner_in_rule(
+    ) {
+        let policy = RebindingPolicy::from_raw(
+            true,
+            &macdns_config::policy_metadata::REBINDING_RANGE_IDS,
+            &["corp.example"],
+        );
+        let evil = Name::from_str("evil.example.").unwrap();
+        let hop = Name::from_str("hop.other.example.").unwrap();
+        let exempt_target = Name::from_str("nas.corp.example.").unwrap();
+        let mut msg = Message::query();
+        msg.add_answer(Record::from_rdata(
+            evil,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(hop.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            hop,
+            60,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(exempt_target.clone())),
+        ));
+        msg.add_answer(Record::from_rdata(
+            exempt_target,
+            60,
+            RData::A(A("10.0.0.1".parse().unwrap())),
+        ));
+
+        let res = filter_rebindable_records_with_policy(&mut msg, "evil.example", &policy);
+        assert!(res.crossed_exception_boundary());
+        assert!(res.blocked_all_answers());
+        assert_eq!(
+            res.summary_rule(),
+            "10.0.0.1 (10.0.0.0/8) via hop.other.example, nas.corp.example"
+        );
+        assert!(msg.answers.is_empty());
     }
 }

@@ -140,6 +140,28 @@ Level labels (`Pro+`), category descriptions and the names of DoH providers and 
 
 Keeps the known ids once each, in the canonical order `cloudflare`, `google`, `quad9`. Ids are case-sensitive. When none is known the result is every provider. An absent `dohProviders` key is the caller's to handle: it sends the defaults.
 
+### `rebinding_parse_settings`
+
+| | |
+| --- | --- |
+| `meta` | none besides `op` |
+| `doc1` | configuration object (at least the `rebinding*` keys) |
+| `data` | `enabled: bool`, `blocked_ranges: [string]`, `allowed_domains: [{id, domain, enabled}]` |
+| Swift | `RebindingPolicyBridge.parseSettings(from:dylib:)` |
+
+Fail-closed reader of `rebindingProtectionEnabled`, `rebindingBlockedRanges`, and `rebindingAllowedDomains`. Non-boolean `rebindingProtectionEnabled` defaults to `true`. Any unknown range id or non-string entry in `rebindingBlockedRanges` falls back to all default ranges, while an explicit empty array `[]` stays empty. Any malformed or invalid domain entry in `rebindingAllowedDomains` makes the list read as empty.
+
+### `rebinding_domain_status`
+
+| | |
+| --- | --- |
+| `meta` | `domain: string`, `block_rule: string` |
+| `doc1` | `{"entries": [{"domain": string, "enabled": bool}]}` |
+| `data` | `valid: bool`, `is_covered: bool`, `matching_entry_index: int \| null`, `target_domain: string \| null`, `next_domain_to_allow: string \| null` |
+| Swift | `RebindingPolicyBridge.domainStatus(domain:blockRule:entries:dylib:)` |
+
+Evaluates `domain` (and any secondary target owner named in `block_rule` as `... via <target>`) against `rebindingAllowedDomains` using the resolver's UTS-46 strict rule identity (`matching_entry_index`, keeping `straße.example` and `strasse.example` distinct) and enabled rule coverage (`is_covered`, requiring both `domain` and any `target_domain` to be covered, with `next_domain_to_allow` naming the next domain still needing approval).
+
 ### `policy_validate_structural`
 
 | | |

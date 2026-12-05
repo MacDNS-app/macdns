@@ -26,6 +26,7 @@ mod ops_ui;
 pub mod policy_metadata;
 pub mod policy_semantic;
 pub mod policy_structural;
+pub mod rebinding;
 pub mod save_decision;
 pub mod state_file;
 #[cfg(test)]
