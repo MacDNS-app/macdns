@@ -169,6 +169,13 @@ impl Category {
         }
     }
 
+    /// True when the category only toggles on/off (a single non-disabled level
+    /// whose `display_name` is empty).
+    pub const fn is_binary(self) -> bool {
+        let levels = self.levels();
+        levels.len() == 1 && levels[0].display_name.is_empty()
+    }
+
     /// The category whose identifier is exactly `identifier`.
     pub fn from_identifier(identifier: &str) -> Option<Self> {
         Self::ALL

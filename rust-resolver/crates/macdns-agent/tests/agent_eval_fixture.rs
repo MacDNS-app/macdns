@@ -135,6 +135,13 @@ fn enum_inputs_reject_unknown_values() {
         json!({"op": "history_older_log_request", "before_id": 1, "page_size": 200,
             "loaded_with": null, "current": {"result": "everything", "query": "", "zoom": null}}),
         json!({"op": "history_merge_newest_log", "newest_ids": [3, "2"], "loaded_newest_id": null}),
+        json!({"op": "history_classify_outcomes", "entries": [{"route": "cache"}]}),
+        json!({"op": "history_classify_outcomes", "entries": [{"route": "cache", "rcode": "0"}]}),
+        json!({"op": "history_classify_outcomes", "entries": [{"route": "cache", "rcode": 0, "extra": 1}]}),
+        json!({"op": "history_answer_sources", "routes": {"cache": "10"}, "providers": []}),
+        json!({"op": "history_answer_sources", "routes": {}, "providers": [{"name": "Quad9"}]}),
+        json!({"op": "history_activity_summary", "category_filter": null, "entries": [{"domain": "a.example", "category": "misc"}]}),
+        json!({"op": "content_filter_should_keep_enabled", "block_doh_dot_enabled": true, "is_enabled": true, "services_running": true, "dns_proxy_enabled": true, "captive_mode": "bypass", "license_valid": true}),
     ] {
         assert_eq!(
             error_code(&call(meta.to_string().as_bytes())),

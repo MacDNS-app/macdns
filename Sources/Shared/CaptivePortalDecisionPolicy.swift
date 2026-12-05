@@ -16,6 +16,18 @@ public enum CaptivePortalCompatibilityMode: String, Codable, Equatable, Sendable
     /// network.
     case approvedFullBypass
 
+    /// The wire string accepted by `dns_agent_eval_json` and `dns_captive_eval_json`.
+    public var abiWireValue: String {
+        switch self {
+        case .none:
+            return "none"
+        case .scopedForwarding:
+            return "scoped_forwarding"
+        case .approvedFullBypass:
+            return "approved_full_bypass"
+        }
+    }
+
     fileprivate init?(abiMode: String) {
         switch abiMode {
         case "none":

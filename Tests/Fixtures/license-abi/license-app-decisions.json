@@ -480,6 +480,391 @@
       "baseline": {
         "needs_attention": false
       }
+    },
+    {
+      "name": "load_failure_resolution refreshed beats fallback and last authoritative",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": true,
+        "has_last_authoritative": true,
+        "can_use_file_fallback": true
+      },
+      "baseline": {
+        "action": "use_refreshed"
+      }
+    },
+    {
+      "name": "load_failure_resolution refreshed with fallback only",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": true,
+        "has_last_authoritative": false,
+        "can_use_file_fallback": true
+      },
+      "baseline": {
+        "action": "use_refreshed"
+      }
+    },
+    {
+      "name": "load_failure_resolution refreshed with last authoritative only",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": true,
+        "has_last_authoritative": true,
+        "can_use_file_fallback": false
+      },
+      "baseline": {
+        "action": "use_refreshed"
+      }
+    },
+    {
+      "name": "load_failure_resolution refreshed alone",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": true,
+        "has_last_authoritative": false,
+        "can_use_file_fallback": false
+      },
+      "baseline": {
+        "action": "use_refreshed"
+      }
+    },
+    {
+      "name": "load_failure_resolution file fallback beats last authoritative",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": false,
+        "has_last_authoritative": true,
+        "can_use_file_fallback": true
+      },
+      "baseline": {
+        "action": "read_file_fallback"
+      }
+    },
+    {
+      "name": "load_failure_resolution file fallback without last authoritative",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": false,
+        "has_last_authoritative": false,
+        "can_use_file_fallback": true
+      },
+      "baseline": {
+        "action": "read_file_fallback"
+      }
+    },
+    {
+      "name": "load_failure_resolution keeps last authoritative when fallback disallowed",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": false,
+        "has_last_authoritative": true,
+        "can_use_file_fallback": false
+      },
+      "baseline": {
+        "action": "keep_last_authoritative"
+      }
+    },
+    {
+      "name": "load_failure_resolution fails closed when nothing available",
+      "meta": {
+        "op": "load_failure_resolution",
+        "has_refreshed": false,
+        "has_last_authoritative": false,
+        "can_use_file_fallback": false
+      },
+      "baseline": {
+        "action": "fail_closed"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action ignores stale generation",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": false,
+        "is_enabled": true,
+        "is_stopping_dns": false,
+        "generations_current": false,
+        "allows_lifecycle_actions": true
+      },
+      "baseline": {
+        "should_apply": false,
+        "action": "none"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action ignores while stopping DNS",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": false,
+        "is_enabled": true,
+        "is_stopping_dns": true,
+        "generations_current": true,
+        "allows_lifecycle_actions": true
+      },
+      "baseline": {
+        "should_apply": false,
+        "action": "none"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action disables when service not allowed",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": false,
+        "is_enabled": false,
+        "is_stopping_dns": false,
+        "generations_current": true,
+        "allows_lifecycle_actions": false
+      },
+      "baseline": {
+        "should_apply": true,
+        "action": "disable"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action none when lifecycle actions disallowed",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": true,
+        "is_enabled": true,
+        "is_stopping_dns": false,
+        "generations_current": true,
+        "allows_lifecycle_actions": false
+      },
+      "baseline": {
+        "should_apply": true,
+        "action": "none"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action reconciles when allowed and enabled",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": true,
+        "is_enabled": true,
+        "is_stopping_dns": false,
+        "generations_current": true,
+        "allows_lifecycle_actions": true
+      },
+      "baseline": {
+        "should_apply": true,
+        "action": "reconcile"
+      }
+    },
+    {
+      "name": "wake_lifecycle_action none when allowed and disabled",
+      "meta": {
+        "op": "wake_lifecycle_action",
+        "is_service_allowed": true,
+        "is_enabled": false,
+        "is_stopping_dns": false,
+        "generations_current": true,
+        "allows_lifecycle_actions": true
+      },
+      "baseline": {
+        "should_apply": true,
+        "action": "none"
+      }
+    },
+    {
+      "name": "expiration_notification_plan null status clears all reminders",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": null,
+        "expires_at": null,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": []
+      }
+    },
+    {
+      "name": "expiration_notification_plan trial without expiry clears all reminders",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "trial",
+        "expires_at": null,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": []
+      }
+    },
+    {
+      "name": "expiration_notification_plan trial schedules all four thresholds",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "trial",
+        "expires_at": 1700108000.0,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": [
+          {
+            "id": "trial-expiring-24h",
+            "kind": "trial",
+            "threshold": "24h",
+            "time_interval": 21600.0
+          },
+          {
+            "id": "trial-expiring-12h",
+            "kind": "trial",
+            "threshold": "12h",
+            "time_interval": 64800.0
+          },
+          {
+            "id": "trial-expiring-2h",
+            "kind": "trial",
+            "threshold": "2h",
+            "time_interval": 100800.0
+          },
+          {
+            "id": "trial-expiring-now",
+            "kind": "trial",
+            "threshold": "now",
+            "time_interval": 108000.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "expiration_notification_plan valid license schedules remaining thresholds",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "valid",
+        "expires_at": 1700036000.0,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": [
+          {
+            "id": "license-expiring-2h",
+            "kind": "license",
+            "threshold": "2h",
+            "time_interval": 28800.0
+          },
+          {
+            "id": "license-expiring-now",
+            "kind": "license",
+            "threshold": "now",
+            "time_interval": 36000.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "expiration_notification_plan excludes interval equal to one second",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "trial",
+        "expires_at": 1700000001.0,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": []
+      }
+    },
+    {
+      "name": "expiration_notification_plan includes interval strictly greater than one second",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "valid",
+        "expires_at": 1700000001.5,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": [
+          {
+            "id": "license-expiring-now",
+            "kind": "license",
+            "threshold": "now",
+            "time_interval": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "expiration_notification_plan past expiry clears without scheduling",
+      "meta": {
+        "op": "expiration_notification_plan",
+        "status": "expired",
+        "expires_at": 1699996400.0,
+        "now": 1700000000.0
+      },
+      "baseline": {
+        "remove_ids": [
+          "trial-expiring-24h",
+          "trial-expiring-12h",
+          "trial-expiring-2h",
+          "trial-expiring-now",
+          "license-expiring-24h",
+          "license-expiring-12h",
+          "license-expiring-2h",
+          "license-expiring-now"
+        ],
+        "notifications": []
+      }
     }
   ]
 }

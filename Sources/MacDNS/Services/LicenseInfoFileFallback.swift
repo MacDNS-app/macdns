@@ -13,12 +13,16 @@ enum LicenseInfoLoadFailurePolicy {
     static func resolve(
         lastAuthoritativeInfo: LicenseInfo?,
         canUseFileFallback: Bool,
+        dylib: CoreDylib = .shared,
         loadFileFallback: () -> LicenseInfo?
     ) -> LicenseInfo? {
-        guard canUseFileFallback else {
-            return lastAuthoritativeInfo ?? failClosedInfo()
-        }
-        return loadFileFallback()
+        resolveRefresh(
+            refreshed: nil,
+            lastAuthoritativeInfo: lastAuthoritativeInfo,
+            canUseFileFallback: canUseFileFallback,
+            dylib: dylib,
+            loadFileFallback: loadFileFallback
+        )
     }
 
     /// A refresh that returns no info is a failure, never permission: the UI
@@ -28,16 +32,24 @@ enum LicenseInfoLoadFailurePolicy {
         refreshed: LicenseInfo?,
         lastAuthoritativeInfo: LicenseInfo?,
         canUseFileFallback: Bool,
+        dylib: CoreDylib = .shared,
         loadFileFallback: () -> LicenseInfo?
     ) -> LicenseInfo? {
-        guard let refreshed else {
-            return resolve(
-                lastAuthoritativeInfo: lastAuthoritativeInfo,
-                canUseFileFallback: canUseFileFallback,
-                loadFileFallback: loadFileFallback
-            )
+        switch LicenseDecisions.loadFailureResolution(
+            hasRefreshed: refreshed != nil,
+            hasLastAuthoritative: lastAuthoritativeInfo != nil,
+            canUseFileFallback: canUseFileFallback,
+            dylib: dylib
+        ) {
+        case .useRefreshed:
+            return refreshed
+        case .readFileFallback:
+            return loadFileFallback()
+        case .keepLastAuthoritative:
+            return lastAuthoritativeInfo
+        case .failClosed:
+            return failClosedInfo()
         }
-        return refreshed
     }
 
     static func failClosedInfo() -> LicenseInfo {

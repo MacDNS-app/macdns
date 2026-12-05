@@ -381,13 +381,13 @@ fn fixture_license_store_roundtrip_all_vectors() {
     }
 }
 
-// MARK: - 6. license-app-decisions.json (37 vectors)
+// MARK: - 6. license-app-decisions.json (58 vectors)
 
 #[test]
 fn fixture_license_app_decisions_all_vectors() {
     let doc = load_fixture("license-app-decisions.json");
     let vectors = doc["vectors"].as_array().expect("vectors array");
-    assert_eq!(vectors.len(), 37);
+    assert_eq!(vectors.len(), 58);
 
     for vector in vectors {
         let name = vector["name"].as_str().expect("vector name");
@@ -437,6 +437,34 @@ fn app_decision_ops_reject_malformed_inputs() {
     invalid(json!({ "op": "license_attention" }));
     invalid(json!({ "op": "license_attention", "status": "active" }));
     invalid(json!({ "op": "license_attention", "status": true }));
+
+    invalid(
+        json!({ "op": "load_failure_resolution", "has_refreshed": true, "has_last_authoritative": false }),
+    );
+    invalid(
+        json!({ "op": "load_failure_resolution", "has_refreshed": "yes", "has_last_authoritative": false, "can_use_file_fallback": false }),
+    );
+
+    invalid(
+        json!({ "op": "wake_lifecycle_action", "is_service_allowed": true, "is_enabled": true, "is_stopping_dns": false, "generations_current": true }),
+    );
+    invalid(
+        json!({ "op": "wake_lifecycle_action", "is_service_allowed": 1, "is_enabled": true, "is_stopping_dns": false, "generations_current": true, "allows_lifecycle_actions": true }),
+    );
+
+    invalid(
+        json!({ "op": "expiration_notification_plan", "expires_at": null, "now": 1700000000.0 }),
+    );
+    invalid(json!({ "op": "expiration_notification_plan", "status": null, "now": 1700000000.0 }));
+    invalid(
+        json!({ "op": "expiration_notification_plan", "status": "active", "expires_at": null, "now": 1700000000.0 }),
+    );
+    invalid(
+        json!({ "op": "expiration_notification_plan", "status": "trial", "expires_at": "soon", "now": 1700000000.0 }),
+    );
+    invalid(
+        json!({ "op": "expiration_notification_plan", "status": "trial", "expires_at": null, "now": "now" }),
+    );
 }
 
 /// The App's view of the license before the first Enable: whatever the file

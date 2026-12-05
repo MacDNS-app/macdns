@@ -1,34 +1,22 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-@testable import Shared
 import SwiftUI
 import XCTest
 
 @testable import MacDNS
+@testable import Shared
 
-/// How Queries turns history rows into words. The result rules follow the
-/// `result` filter of the history contract, so a row and its filter agree.
+/// How Queries turns history rows into words and colors. Classification rules
+/// live in `macdns-agent` (`history_classify_outcomes`, `history_dominant_outcome`,
+/// `history_answer_sources`) and are pinned by `AgentOpContractTests`.
 final class QueriesPresentationTests: XCTestCase {
-    func testOutcomeFollowsTheResultFilterRules() {
-        XCTAssertEqual(QueryOutcome(route: "cache", rcode: 0), .answered)
-        XCTAssertEqual(QueryOutcome(route: "provider", rcode: 0), .answered)
-        XCTAssertEqual(QueryOutcome(route: "blocked", rcode: 0), .blocked)
-        XCTAssertEqual(QueryOutcome(route: "blocked", rcode: 3), .blocked)
-        XCTAssertEqual(QueryOutcome(route: "rebinding", rcode: 0), .blocked)
-        XCTAssertEqual(QueryOutcome(route: "provider", rcode: 3), .notFound)
-        XCTAssertEqual(QueryOutcome(route: "local", rcode: 3), .notFound)
-        XCTAssertEqual(QueryOutcome(route: "failed", rcode: 2), .failed)
-        XCTAssertEqual(QueryOutcome(route: "invalid", rcode: 1), .failed)
-        XCTAssertEqual(QueryOutcome(route: "forward", rcode: 2), .failed)
-        XCTAssertEqual(QueryOutcome(route: "provider", rcode: 5), .failed)
-    }
-
-    func testHostOutcomeIsTheMostCommonResult() {
-        XCTAssertEqual(QueryOutcome.dominant(in: host(count: 10, blocked: 0, notFound: 0, failed: 0)), .answered)
-        XCTAssertEqual(QueryOutcome.dominant(in: host(count: 10, blocked: 10, notFound: 0, failed: 0)), .blocked)
-        XCTAssertEqual(QueryOutcome.dominant(in: host(count: 10, blocked: 0, notFound: 7, failed: 0)), .notFound)
-        XCTAssertEqual(QueryOutcome.dominant(in: host(count: 10, blocked: 0, notFound: 2, failed: 6)), .failed)
+    func testOtherOutcomePresentationAndExclusionFromSummaryCases() {
+        XCTAssertEqual(QueryOutcome.classify(route: "provider", rcode: 1), .other)
+        XCTAssertEqual(QueryOutcome.other.title, "Other")
+        XCTAssertEqual(QueryOutcome.other.color, Color.settingsSecondaryText)
+        XCTAssertEqual(QueryOutcome.summaryCases, [.answered, .blocked, .notFound, .failed])
+        XCTAssertFalse(QueryOutcome.summaryCases.contains(.other))
     }
 
     func testAnsweredByNamesTheSourceInPlainWords() {
@@ -67,7 +55,8 @@ final class QueriesPresentationTests: XCTestCase {
     }
 
     func testPeriodChangeWithoutAPreviousPeriodNamesThePeriod() {
-        XCTAssertEqual(QueriesFormat.periodChange(total: 40, previous: nil, period: .init(range: .month)), "last 30 days")
+        XCTAssertEqual(
+            QueriesFormat.periodChange(total: 40, previous: nil, period: .init(range: .month)), "last 30 days")
         XCTAssertEqual(QueriesFormat.periodChange(total: 40, previous: nil, period: .init(range: .hour)), "last hour")
         let zoomedDay = QueriesPeriod(range: .month, zoom: QueryHistoryZoom(span: .day, start: 0))
         XCTAssertEqual(QueriesFormat.periodChange(total: 40, previous: nil, period: zoomedDay), "this day")
@@ -113,11 +102,5 @@ final class QueriesPresentationTests: XCTestCase {
             QueriesFormat.popularPrefetchImpact(count: 500),
             "Adds about 1.7 lookups per second to your providers while this Mac is awake."
         )
-    }
-
-    private func host(count: Int, blocked: Int, notFound: Int, failed: Int) -> QueryHistoryTopHosts.Host {
-        QueryHistoryTopHosts.Host(
-            name: "example.com", count: count, cache: 0, provider: 0, blocked: blocked, notFound: notFound,
-            failed: failed, lastSeen: 0, blockRule: "", blockCategory: "")
     }
 }

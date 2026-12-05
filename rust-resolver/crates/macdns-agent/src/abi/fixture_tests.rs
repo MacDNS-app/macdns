@@ -3,7 +3,7 @@
 
 //! Golden fixture parity suite for `macdns-agent`.
 //!
-//! Runs 100% of all 196 vectors across the 5 JSON fixtures in
+//! Runs 100% of all 172 vectors across the 5 JSON fixtures in
 //! `Tests/Fixtures/agent-abi/` through BOTH the fixture-only dispatcher
 //! (`abi::eval_json`, in `test_ops`) and the idiomatic Rust APIs, plus
 //! protocol error and envelope depth checks.
@@ -14,10 +14,9 @@ use crate::blocklist_ops::{
     BlocklistSettings, CategoryConfig,
 };
 use crate::policies::{
-    can_restore_after_license_check, captive_status_wire_string, generations_match,
-    history_settings_outcome, incomplete_rollback_recovery, license_status_change_action,
-    network_config_change_orchestrator, provider_knob_differs,
-    proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
+    can_restore_after_license_check, generations_match, history_settings_outcome,
+    incomplete_rollback_recovery, license_status_change_action, network_config_change_orchestrator,
+    provider_knob_differs, proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
     proxy_readiness_stop_actions, resolver_options_from_config, should_reconcile_running_resolver,
     HistorySettingsOutcome, ProxyReadinessAction,
 };
@@ -25,7 +24,6 @@ use crate::traits::{AgentRuntimeStateSnapshot, ResolverLifecycleState};
 use crate::update_checker::{
     parse_appcast_version, UpdateInfo, CHECK_INTERVAL_SECS, INITIAL_RETRY_DELAYS,
 };
-use macdns_captive::connectivity::CaptivePortalStatus;
 use macdns_config::base64;
 use macdns_config::json_codec;
 use serde_json::{json, Value};
@@ -112,13 +110,13 @@ fn call_abi_err(meta: Option<&[u8]>, doc1: Option<&[u8]>, doc2: Option<&[u8]>, c
 }
 
 #[test]
-fn total_vector_count_across_all_five_fixtures_is_188() {
+fn total_vector_count_across_all_five_fixtures_is_172() {
     let counts = [
         ("agent-lifecycle-policies.json", 51),
         ("agent-update-checker.json", 45),
         ("agent-save-config-matrix.json", 39),
         ("agent-blocklist-transaction.json", 33),
-        ("agent-runtime-state-snapshot.json", 20),
+        ("agent-runtime-state-snapshot.json", 4),
     ];
     let mut total = 0;
     for (file, expected_count) in counts {
@@ -126,7 +124,7 @@ fn total_vector_count_across_all_five_fixtures_is_188() {
         assert_eq!(vectors.len(), expected_count, "{file}");
         total += vectors.len();
     }
-    assert_eq!(total, 188);
+    assert_eq!(total, 172);
 }
 
 #[test]
@@ -447,7 +445,7 @@ fn agent_blocklist_transaction_fixture_100_percent() {
 #[test]
 fn agent_runtime_state_snapshot_fixture_100_percent() {
     let vectors = load_vectors("agent-runtime-state-snapshot.json");
-    assert_eq!(vectors.len(), 20);
+    assert_eq!(vectors.len(), 4);
 
     for vector in &vectors {
         let name = vector["name"].as_str().unwrap();
@@ -479,17 +477,6 @@ fn agent_runtime_state_snapshot_fixture_100_percent() {
                     serde_json::from_str::<AgentRuntimeStateSnapshot>(&wire).unwrap();
                 assert_eq!(round_tripped, snapshot, "roundtrip {name}");
                 json!({ "wire_json": wire })
-            }
-            "captive_status_wire_string" => {
-                let status =
-                    CaptivePortalStatus::from_wire(meta["detector_status"].as_str().unwrap())
-                        .unwrap();
-                let wire = captive_status_wire_string(
-                    status,
-                    meta["full_bypass_active"].as_bool().unwrap(),
-                    meta["forwarding"].as_bool().unwrap(),
-                );
-                json!({ "wire_string": wire })
             }
             other => panic!("unexpected op {other} in {name}"),
         };

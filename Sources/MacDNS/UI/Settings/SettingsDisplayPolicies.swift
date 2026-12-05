@@ -1,29 +1,57 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Foundation
 import Shared
 
 struct ActivitySummary: Equatable {
+    let filteredDomains: [BlockedDomain]
     let domainCount: Int
     let totalBlocks: Int
     let topCategory: BlockedCategory?
 
-    init(domains: [BlockedDomain]) {
-        domainCount = Set(domains.map(\.domain)).count
-        totalBlocks = domains.reduce(0) { $0 + $1.blockCount }
-        var perCategory: [BlockedCategory: Int] = [:]
-        for domain in domains {
-            perCategory[domain.category, default: 0] += domain.blockCount
+    init(
+        domains: [BlockedDomain],
+        categoryFilter: BlockedCategory? = nil,
+        dylib: CoreDylib = .shared
+    ) {
+        let op = "history_activity_summary"
+        let wireEntries = domains.map { entry in
+            [
+                "domain": entry.domain,
+                "category": entry.category.identifier,
+                "block_count": entry.blockCount,
+            ] as [String: Any]
         }
-        // allCases order breaks ties. Strict > keeps the earlier category.
-        var best: (category: BlockedCategory, count: Int)?
-        for category in BlockedCategory.allCases {
-            guard let count = perCategory[category] else { continue }
-            if best.map({ count > $0.count }) ?? true {
-                best = (category, count)
-            }
+        let meta: [String: Any] = [
+            "op": op,
+            "category_filter": categoryFilter?.identifier ?? NSNull(),
+            "entries": wireEntries,
+        ]
+        guard case .success(let data) = AgentOp.run(meta, dylib: dylib),
+            case .success(let indices) = ConfigOp.integers(data, "filtered_indices", op: op),
+            case .success(let domainCount) = ConfigOp.integer(data, "domain_count", op: op),
+            case .success(let totalBlocks) = ConfigOp.integer(data, "total_blocks", op: op),
+            case .success(let topCategoryRaw) = ConfigOp.nullableString(data, "top_category", op: op),
+            indices.allSatisfy({ domains.indices.contains($0) })
+        else {
+            self.filteredDomains = []
+            self.domainCount = 0
+            self.totalBlocks = 0
+            self.topCategory = nil
+            return
         }
-        topCategory = best?.category
+        self.filteredDomains = indices.map { domains[$0] }
+        self.domainCount = domainCount
+        self.totalBlocks = totalBlocks
+        self.topCategory = topCategoryRaw.flatMap(Self.blockedCategory(for:))
+    }
+
+    private static func blockedCategory(for identifier: String) -> BlockedCategory? {
+        if identifier == BlockedCategory.rebinding.identifier {
+            return .rebinding
+        }
+        return PolicyMetadata.current.blocklistCatalog.category(tag: identifier).map(BlockedCategory.blocklist)
     }
 }
 

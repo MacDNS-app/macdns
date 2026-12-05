@@ -77,7 +77,7 @@ struct QueriesAllowButton: View {
     @ObservedObject var viewModel: AppViewModel
 
     private var isAllowed: Bool {
-        viewModel.allowedDomains.contains { $0.domain.caseInsensitiveCompare(blockRule) == .orderedSame }
+        viewModel.allowlistStatus(for: blockRule).isCovered
     }
 
     var body: some View {

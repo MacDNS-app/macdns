@@ -1,8 +1,8 @@
 {
   "comment": [
-    "Contract of dns_agent_eval_json: the pure Agent decisions the App asks for (protection status and the Queries page period and paging rules).",
+    "Contract of dns_agent_eval_json: the pure Agent decisions the App asks for (protection status, content filter, runtime refresh retry, and Queries/Activity rules).",
     "Rust (macdns-agent tests/agent_eval_fixture.rs) replays every vector through the export's dispatcher. Swift AgentOpContractTests replays it through AgentOp.",
-    "Rust owners: macdns-agent src/protection_status.rs and src/history_view.rs. The App keeps only the words and icons for each answer."
+    "Rust owners: macdns-agent src/protection_status.rs, src/policies.rs, and src/history_view.rs. The App keeps only the words and icons for each answer."
   ],
   "baseline_source": "swift",
   "vectors": [
@@ -1418,6 +1418,527 @@
       },
       "baseline": {
         "request": null
+      }
+    },
+    {
+      "name": "history_classify_outcomes batch matches SQL precedence",
+      "meta": {
+        "op": "history_classify_outcomes",
+        "entries": [
+          { "route": "blocked", "rcode": 3 },
+          { "route": "rebinding", "rcode": 2 },
+          { "route": "failed", "rcode": 0 },
+          { "route": "invalid", "rcode": 3 },
+          { "route": "provider", "rcode": 2 },
+          { "route": "forward", "rcode": 5 },
+          { "route": "provider", "rcode": 3 },
+          { "route": "cache", "rcode": 0 },
+          { "route": "provider", "rcode": 1 },
+          { "route": "override", "rcode": 4 }
+        ]
+      },
+      "baseline": {
+        "outcomes": [
+          "blocked",
+          "blocked",
+          "failed",
+          "failed",
+          "failed",
+          "failed",
+          "notFound",
+          "answered",
+          "other",
+          "other"
+        ]
+      }
+    },
+    {
+      "name": "history_classify_outcomes empty batch",
+      "meta": {
+        "op": "history_classify_outcomes",
+        "entries": []
+      },
+      "baseline": {
+        "outcomes": []
+      }
+    },
+    {
+      "name": "history_classify_outcomes single answered entry",
+      "meta": {
+        "op": "history_classify_outcomes",
+        "entries": [
+          { "route": "provider", "rcode": 0 }
+        ]
+      },
+      "baseline": {
+        "outcomes": ["answered"]
+      }
+    },
+    {
+      "name": "history_dominant_outcome answered dominates",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 100,
+        "blocked": 20,
+        "not_found": 10,
+        "failed": 5
+      },
+      "baseline": {
+        "outcome": "answered"
+      }
+    },
+    {
+      "name": "history_dominant_outcome blocked dominates",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 10,
+        "blocked": 6,
+        "not_found": 2,
+        "failed": 1
+      },
+      "baseline": {
+        "outcome": "blocked"
+      }
+    },
+    {
+      "name": "history_dominant_outcome notFound dominates",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 10,
+        "blocked": 1,
+        "not_found": 5,
+        "failed": 2
+      },
+      "baseline": {
+        "outcome": "notFound"
+      }
+    },
+    {
+      "name": "history_dominant_outcome failed dominates",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 10,
+        "blocked": 1,
+        "not_found": 1,
+        "failed": 7
+      },
+      "baseline": {
+        "outcome": "failed"
+      }
+    },
+    {
+      "name": "history_dominant_outcome tie breaks toward earlier case",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 10,
+        "blocked": 4,
+        "not_found": 4,
+        "failed": 2
+      },
+      "baseline": {
+        "outcome": "blocked"
+      }
+    },
+    {
+      "name": "history_dominant_outcome zero counts default to answered",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 0,
+        "blocked": 0,
+        "not_found": 0,
+        "failed": 0
+      },
+      "baseline": {
+        "outcome": "answered"
+      }
+    },
+    {
+      "name": "history_dominant_outcome clamps negative answered to zero",
+      "meta": {
+        "op": "history_dominant_outcome",
+        "count": 3,
+        "blocked": 5,
+        "not_found": 0,
+        "failed": 0
+      },
+      "baseline": {
+        "outcome": "blocked"
+      }
+    },
+    {
+      "name": "history_answer_sources expands provider route and slices top 3",
+      "meta": {
+        "op": "history_answer_sources",
+        "routes": {
+          "cache": 100,
+          "provider": 99,
+          "stale": 1,
+          "blocked": 0
+        },
+        "providers": [
+          { "name": "Cloudflare", "count": 60 },
+          { "name": "Quad9", "count": 39 }
+        ]
+      },
+      "baseline": {
+        "total": 200,
+        "sources": [
+          { "kind": "route", "name": "cache", "count": 100, "percent": 50, "under_one_percent": false },
+          { "kind": "provider", "name": "Cloudflare", "count": 60, "percent": 30, "under_one_percent": false },
+          { "kind": "provider", "name": "Quad9", "count": 39, "percent": 20, "under_one_percent": false }
+        ]
+      }
+    },
+    {
+      "name": "history_answer_sources keeps provider route when providers list is empty",
+      "meta": {
+        "op": "history_answer_sources",
+        "routes": {
+          "provider": 80,
+          "cache": 20
+        },
+        "providers": []
+      },
+      "baseline": {
+        "total": 100,
+        "sources": [
+          { "kind": "route", "name": "provider", "count": 80, "percent": 80, "under_one_percent": false },
+          { "kind": "route", "name": "cache", "count": 20, "percent": 20, "under_one_percent": false }
+        ]
+      }
+    },
+    {
+      "name": "history_answer_sources flags under one percent share",
+      "meta": {
+        "op": "history_answer_sources",
+        "routes": {
+          "cache": 200,
+          "stale": 1,
+          "override": 2
+        },
+        "providers": []
+      },
+      "baseline": {
+        "total": 203,
+        "sources": [
+          { "kind": "route", "name": "cache", "count": 200, "percent": 99, "under_one_percent": false },
+          { "kind": "route", "name": "override", "count": 2, "percent": 1, "under_one_percent": true },
+          { "kind": "route", "name": "stale", "count": 1, "percent": 0, "under_one_percent": true }
+        ]
+      }
+    },
+    {
+      "name": "history_answer_sources breaks equal count ties by name ascending",
+      "meta": {
+        "op": "history_answer_sources",
+        "routes": {
+          "stale": 10,
+          "cache": 10,
+          "provider": 20
+        },
+        "providers": [
+          { "name": "Quad9", "count": 10 },
+          { "name": "Cloudflare", "count": 10 }
+        ]
+      },
+      "baseline": {
+        "total": 40,
+        "sources": [
+          { "kind": "provider", "name": "Cloudflare", "count": 10, "percent": 25, "under_one_percent": false },
+          { "kind": "provider", "name": "Quad9", "count": 10, "percent": 25, "under_one_percent": false },
+          { "kind": "route", "name": "cache", "count": 10, "percent": 25, "under_one_percent": false }
+        ]
+      }
+    },
+    {
+      "name": "history_answer_sources empty routes",
+      "meta": {
+        "op": "history_answer_sources",
+        "routes": {},
+        "providers": []
+      },
+      "baseline": {
+        "total": 0,
+        "sources": []
+      }
+    },
+    {
+      "name": "history_activity_summary sorts counts deduplicates domains and breaks category ties canonically",
+      "meta": {
+        "op": "history_activity_summary",
+        "category_filter": null,
+        "entries": [
+          { "domain": "b.example", "category": "rebinding", "block_count": 5 },
+          { "domain": "a.example", "category": "ads_tracking", "block_count": 5 },
+          { "domain": "a.example", "category": "misc", "block_count": 2 }
+        ]
+      },
+      "baseline": {
+        "filtered_indices": [1, 0, 2],
+        "domain_count": 2,
+        "total_blocks": 12,
+        "top_category": "ads_tracking"
+      }
+    },
+    {
+      "name": "history_activity_summary filters by category",
+      "meta": {
+        "op": "history_activity_summary",
+        "category_filter": "rebinding",
+        "entries": [
+          { "domain": "b.example", "category": "rebinding", "block_count": 5 },
+          { "domain": "a.example", "category": "ads_tracking", "block_count": 10 },
+          { "domain": "c.example", "category": "rebinding", "block_count": 8 }
+        ]
+      },
+      "baseline": {
+        "filtered_indices": [2, 0],
+        "domain_count": 2,
+        "total_blocks": 13,
+        "top_category": "rebinding"
+      }
+    },
+    {
+      "name": "history_activity_summary empty after filter returns null top_category",
+      "meta": {
+        "op": "history_activity_summary",
+        "category_filter": "gambling",
+        "entries": [
+          { "domain": "a.example", "category": "ads_tracking", "block_count": 10 }
+        ]
+      },
+      "baseline": {
+        "filtered_indices": [],
+        "domain_count": 0,
+        "total_blocks": 0,
+        "top_category": null
+      }
+    },
+    {
+      "name": "history_activity_summary unknown categories break ties after rebinding lexicographically",
+      "meta": {
+        "op": "history_activity_summary",
+        "category_filter": null,
+        "entries": [
+          { "domain": "z.example", "category": "custom_z", "block_count": 4 },
+          { "domain": "a.example", "category": "custom_a", "block_count": 4 }
+        ]
+      },
+      "baseline": {
+        "filtered_indices": [1, 0],
+        "domain_count": 2,
+        "total_blocks": 8,
+        "top_category": "custom_a"
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled true when all layers active and captive mode none",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": true,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": true,
+        "captive_mode": "none",
+        "license_valid": true
+      },
+      "baseline": {
+        "keep_enabled": true
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled true during scoped_forwarding",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": true,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": true,
+        "captive_mode": "scoped_forwarding",
+        "license_valid": true
+      },
+      "baseline": {
+        "keep_enabled": true
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled false during approved_full_bypass",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": true,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": true,
+        "captive_mode": "approved_full_bypass",
+        "license_valid": true
+      },
+      "baseline": {
+        "keep_enabled": false
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled false when setting disabled",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": false,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": true,
+        "captive_mode": "none",
+        "license_valid": true
+      },
+      "baseline": {
+        "keep_enabled": false
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled false when license invalid",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": true,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": true,
+        "captive_mode": "none",
+        "license_valid": false
+      },
+      "baseline": {
+        "keep_enabled": false
+      }
+    },
+    {
+      "name": "content_filter_should_keep_enabled false when dns proxy disabled",
+      "meta": {
+        "op": "content_filter_should_keep_enabled",
+        "block_doh_dot_enabled": true,
+        "is_enabled": true,
+        "services_running": true,
+        "dns_proxy_enabled": false,
+        "captive_mode": "none",
+        "license_valid": true
+      },
+      "baseline": {
+        "keep_enabled": false
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh true without state",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": false,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "needs_refresh": true
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh true during transition",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": true,
+        "services_running": false,
+        "captive_portal_detected": true,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "needs_refresh": true
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh false when services stopped",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": false,
+        "captive_portal_detected": false,
+        "proxy_interception_state": null,
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "needs_refresh": false
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh false when captive portal detected",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": true,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "resolverNotReady"
+      },
+      "baseline": {
+        "needs_refresh": false
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh false when intercepting",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": false,
+        "proxy_interception_state": "intercepting",
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "needs_refresh": false
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh false when bypassing for stop",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "stopping"
+      },
+      "baseline": {
+        "needs_refresh": false
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh true when bypassing while starting",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": false,
+        "proxy_interception_state": "bypass",
+        "proxy_interception_reason": "starting"
+      },
+      "baseline": {
+        "needs_refresh": true
+      }
+    },
+    {
+      "name": "runtime_state_needs_refresh true when provider state unknown",
+      "meta": {
+        "op": "runtime_state_needs_refresh",
+        "has_state": true,
+        "transition_in_progress": false,
+        "services_running": true,
+        "captive_portal_detected": false,
+        "proxy_interception_state": null,
+        "proxy_interception_reason": null
+      },
+      "baseline": {
+        "needs_refresh": true
       }
     }
   ]

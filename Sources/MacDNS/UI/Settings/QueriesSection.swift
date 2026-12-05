@@ -39,7 +39,7 @@ struct QueriesSection: View {
             case .log:
                 QueriesLogGroup(
                     model: model, viewModel: viewModel, isHistoryOn: viewModel.queryHistorySettings.enabled,
-                    onOpenAdvanced: { onNavigate(.advanced) })
+                    onOpenAdvanced: { onNavigate(.advanced) }, now: model.now)
             }
         } footer: {
             QueriesFooter(
@@ -185,7 +185,8 @@ private struct QueriesSummaryContent: View {
                 )
             }
         case .loaded(let summary):
-            QueriesSummaryView(summary: summary, model: model, viewModel: viewModel, onNavigate: onNavigate)
+            QueriesSummaryView(
+                summary: summary, model: model, viewModel: viewModel, onNavigate: onNavigate, now: model.now)
         case .some(let issue):
             SettingsCard {
                 QueryHistoryIssueView(load: issue, onOpenAdvanced: { onNavigate(.advanced) })

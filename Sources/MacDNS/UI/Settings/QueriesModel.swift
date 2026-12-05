@@ -13,8 +13,14 @@ final class QueriesModel: ObservableObject {
         case log = "Log"
     }
 
-    static let hostPageSize = 10
-    static let logPageSize = 200
+    static var hostPageSize: Int { PolicyMetadata.current.historyHostPageSize }
+    static var logPageSize: Int { PolicyMetadata.current.historyLogPageSize }
+
+    let now: () -> Int
+
+    init(now: @escaping () -> Int = { Int(Date().timeIntervalSince1970) }) {
+        self.now = now
+    }
 
     @Published var mode: Mode = .summary
     @Published var range: QueryHistoryRange = .day {
@@ -27,6 +33,7 @@ final class QueriesModel: ObservableObject {
     @Published private(set) var hosts: QueryHistoryLoad<QueryHistoryTopHosts>?
     @Published private(set) var hostDetail: QueryHistoryLoad<QueryHistoryHostDetail>?
     @Published private(set) var log: QueryHistoryLoad<[QueryHistoryLog.Entry]>?
+    @Published private(set) var logOutcomes: [Int: QueryOutcome] = [:]
     @Published private(set) var logHasMore = false
 
     @Published var hostQuery = "" {
@@ -69,7 +76,7 @@ final class QueriesModel: ObservableObject {
 
     /// Zooms into the chart bar starting at `bucketStart` when it has a finer view.
     func zoomIn(at bucketStart: Int) {
-        if let next = period.zoom(into: bucketStart, now: Int(Date().timeIntervalSince1970)) { zoom = next }
+        if let next = period.zoom(into: bucketStart, now: now()) { zoom = next }
     }
 
     /// Reloads what the current mode shows. An automatic refresh keeps older
@@ -101,10 +108,14 @@ final class QueriesModel: ObservableObject {
         guard let page = await fetch(.log, request, as: QueryHistoryLog.self) else { return }
         switch page {
         case .loaded(let next):
+            let newOutcomes = QueryOutcome.classify(entries: next.entries.map { ($0.route, $0.rcode) })
+            for (entry, outcome) in zip(next.entries, newOutcomes) {
+                logOutcomes[entry.id] = outcome
+            }
             log = .loaded(entries + next.entries)
             logHasMore = next.entries.count == Self.logPageSize
         default:
-            log = page.map(\.entries)
+            setLog(page.map(\.entries))
             logHasMore = false
         }
     }
@@ -115,11 +126,19 @@ final class QueriesModel: ObservableObject {
         let request = logFilter.request(limit: QueryHistoryRequest.maxLimit)
         guard let load = await fetch(.log, request, as: QueryHistoryLog.self) else { return }
         guard case .loaded(let newest) = load, case .loaded(let loaded) = log else {
-            log = load.map(\.entries)
+            setLog(load.map(\.entries))
             logHasMore = false
             return
         }
         if let merged = QueriesPaging.mergingNewestLog(newest.entries, into: loaded) {
+            let prependedCount = max(0, merged.count - loaded.count)
+            if prependedCount > 0 {
+                let prepended = merged.prefix(prependedCount)
+                let newOutcomes = QueryOutcome.classify(entries: prepended.map { ($0.route, $0.rcode) })
+                for (entry, outcome) in zip(prepended, newOutcomes) {
+                    logOutcomes[entry.id] = outcome
+                }
+            }
             log = .loaded(merged)
         }
     }
@@ -144,9 +163,19 @@ final class QueriesModel: ObservableObject {
     private func loadLog(limit: Int) async {
         let filter = logFilter
         guard let load = await fetch(.log, filter.request(limit: limit), as: QueryHistoryLog.self) else { return }
-        log = load.map(\.entries)
+        setLog(load.map(\.entries))
         logLoadedWith = filter
         logHasMore = load.payload?.entries.count == limit
+    }
+
+    private func setLog(_ next: QueryHistoryLoad<[QueryHistoryLog.Entry]>) {
+        if case .loaded(let entries) = next {
+            let classified = QueryOutcome.classify(entries: entries.map { ($0.route, $0.rcode) })
+            logOutcomes = Dictionary(uniqueKeysWithValues: zip(entries.map(\.id), classified))
+        } else {
+            logOutcomes = [:]
+        }
+        log = next
     }
 
     /// Typing in a filter field waits for a short pause before asking again.

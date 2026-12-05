@@ -163,6 +163,9 @@ fn eval_inner(meta: Option<&[u8]>) -> Result<Value, ProtocolErr> {
         "first_run_enable_gate" => op_first_run_enable_gate(obj),
         "activation_feedback" => op_activation_feedback(obj),
         "license_attention" => op_license_attention(obj),
+        "load_failure_resolution" => op_load_failure_resolution(obj),
+        "wake_lifecycle_action" => op_wake_lifecycle_action(obj),
+        "expiration_notification_plan" => op_expiration_notification_plan(obj),
         _ => Err(ProtocolErr::new("unknown_op", "meta.op names no operation")),
     }
 }
@@ -298,6 +301,68 @@ fn op_license_attention(meta: &Map<String, Value>) -> Result<Value, ProtocolErr>
         Some(_) => Some(req_status(meta, "status")?),
     };
     Ok(json!({ "needs_attention": app_decisions::needs_attention(status) }))
+}
+
+fn op_load_failure_resolution(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
+    let action = app_decisions::load_failure_resolution(
+        req_bool(meta, "has_refreshed")?,
+        req_bool(meta, "has_last_authoritative")?,
+        req_bool(meta, "can_use_file_fallback")?,
+    );
+    Ok(json!({ "action": action.as_str() }))
+}
+
+fn op_wake_lifecycle_action(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
+    let decision = app_decisions::wake_lifecycle_action(
+        req_bool(meta, "is_service_allowed")?,
+        req_bool(meta, "is_enabled")?,
+        req_bool(meta, "is_stopping_dns")?,
+        req_bool(meta, "generations_current")?,
+        req_bool(meta, "allows_lifecycle_actions")?,
+    );
+    Ok(json!({
+        "should_apply": decision.should_apply,
+        "action": decision.action.as_str(),
+    }))
+}
+
+fn op_expiration_notification_plan(meta: &Map<String, Value>) -> Result<Value, ProtocolErr> {
+    let status = match meta.get("status") {
+        None => {
+            return Err(ProtocolErr::invalid_arg(
+                "meta.status must be a string or null",
+            ))
+        }
+        Some(Value::Null) => None,
+        Some(_) => Some(req_status(meta, "status")?),
+    };
+    let expires_at = match meta.get("expires_at") {
+        None => {
+            return Err(ProtocolErr::invalid_arg(
+                "meta.expires_at must be a number or null",
+            ))
+        }
+        Some(Value::Null) => None,
+        Some(_) => Some(req_f64(meta, "expires_at")?),
+    };
+    let now = req_f64(meta, "now")?;
+    let plan = app_decisions::expiration_notification_plan(status, expires_at, now);
+    let notifications: Vec<Value> = plan
+        .notifications
+        .into_iter()
+        .map(|item| {
+            json!({
+                "id": item.id,
+                "kind": item.kind,
+                "threshold": item.threshold,
+                "time_interval": item.time_interval,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "remove_ids": plan.remove_ids,
+        "notifications": notifications,
+    }))
 }
 
 // MARK: - Argument helpers

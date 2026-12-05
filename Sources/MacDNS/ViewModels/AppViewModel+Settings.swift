@@ -9,14 +9,24 @@ import Shared
 @MainActor
 extension AppViewModel {
     func toggleDoHProvider(_ provider: DoHProviderID) {
-        var next = dohProviders
-        if next.contains(provider) {
-            guard next.count > 1 else { return }
-            next.remove(provider)
-        } else {
-            next.insert(provider)
-        }
-        dohProviders = next
+        let selected = DoHProviderID.allCases.filter { dohProviders.contains($0) }
+        let result = DoHProviderPolicyBridge.toggle(
+            selected: selected,
+            provider: provider,
+            dylib: policyCore
+        )
+        guard result.changed else { return }
+        dohProviders = Set(result.providers)
+    }
+
+    func canDeselectDoHProvider(_ provider: DoHProviderID) -> Bool {
+        guard dohProviders.contains(provider) else { return false }
+        let selected = DoHProviderID.allCases.filter { dohProviders.contains($0) }
+        return DoHProviderPolicyBridge.toggle(
+            selected: selected,
+            provider: provider,
+            dylib: policyCore
+        ).changed
     }
 
     var dohProviderSummary: String {
@@ -33,27 +43,6 @@ extension AppViewModel {
     }
 
     // MARK: - Captive Portal Status
-    func updateCaptivePortalStatus() {
-        XPCClient.shared.getCaptivePortalStatus { [weak self] _, resolverMode in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-
-                // The detector status only reports a suspicion raised by an
-                // unauthenticated HTTP probe. The agent's resolver mode is the
-                // authoritative report of whether a full bypass is active.
-                if let mode = resolverMode {
-                    self.captivePortalDetected = (mode == "bypass")
-                    if mode == "normal" {
-                        self.resolverMode = ProtectionStatusPolicy.encryptedModeMessage
-                    } else if mode == "forwarding" {
-                        self.resolverMode = ProtectionStatusPolicy.forwardingModeMessage
-                    } else if mode == "bypass" {
-                        self.resolverMode = ProtectionStatusPolicy.captiveBypassMessage
-                    }
-                }
-            }
-        }
-    }
 
     /// Grants the agent's full-bypass approval for the attached network. This is
     /// the only writer: a probe result can neither create nor renew it.
@@ -69,10 +58,7 @@ extension AppViewModel {
                 self.logger.warning("Captive portal bypass approval refused by the agent")
                 return
             }
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self?.updateCaptivePortalStatus()
-            }
+            self.scheduleServiceStateReconciliation(reason: "captive-bypass-approved")
         }
     }
 
@@ -216,7 +202,13 @@ extension AppViewModel {
         let range = activityRange
         let category = activityCategory
         let result = await XPCClient.shared.queryHistory(
-            QueryHistoryRequest(.topBlocked(range: .last(range), category: category?.identifier, limit: 100)),
+            QueryHistoryRequest(
+                .topBlocked(
+                    range: .last(range),
+                    category: category?.identifier,
+                    limit: PolicyMetadata.current.historyTopBlockedLimit
+                )
+            ),
             as: QueryHistoryTopBlocked.self
         )
         // A range switch starts a newer load, and an older answer must not replace it.
@@ -328,26 +320,56 @@ extension AppViewModel {
 
     // MARK: - Allowlist Management
 
+    func allowlistStatus(for domain: String) -> AllowlistPolicyBridge.DomainStatus {
+        AllowlistPolicyBridge.domainStatus(
+            domain: domain,
+            entries: allowedDomains,
+            dylib: policyCore
+        )
+    }
+
     @discardableResult
     func addToAllowlist(domain: String) -> Bool {
+        let status = allowlistStatus(for: domain)
+        guard status.valid else { return false }
+        var applied = false
         ConfigurationMutationBoundary.performIfAllowed(
             availability: persistedStateAvailability
         ) {
-            let newDomain = AllowedDomain(domain: domain, enabled: true)
-            allowedDomains.append(newDomain)
+            if let existingIndex = status.matchingEntryIndex,
+                allowedDomains.indices.contains(existingIndex)
+            {
+                if !allowedDomains[existingIndex].enabled {
+                    allowedDomains[existingIndex].enabled = true
+                    saveFullConfigToDaemon()
+                }
+                applied = true
+                return
+            }
+            allowedDomains.append(AllowedDomain(domain: domain, enabled: true))
+            saveFullConfigToDaemon()
+            applied = true
+        }
+        return applied
+    }
+
+    func removeFromAllowlist(id: UUID) {
+        ConfigurationMutationBoundary.performIfAllowed(
+            availability: persistedStateAvailability
+        ) {
+            allowedDomains.removeAll { $0.id == id }
             saveFullConfigToDaemon()
         }
     }
 
-    func removeFromAllowlist(id: UUID) {
-        allowedDomains.removeAll { $0.id == id }
-        saveFullConfigToDaemon()
-    }
-
     func toggleAllowlistDomain(id: UUID) {
-        guard let index = allowedDomains.firstIndex(where: { $0.id == id }) else { return }
-        allowedDomains[index].enabled.toggle()
-        saveFullConfigToDaemon()
+        ConfigurationMutationBoundary.performIfAllowed(
+            availability: persistedStateAvailability
+        ) {
+            guard let index = allowedDomains.firstIndex(where: { $0.id == id }) else { return }
+            allowedDomains[index].enabled.toggle()
+            saveFullConfigToDaemon()
+        }
     }
 
     func refreshAllowlist() {
@@ -355,38 +377,44 @@ extension AppViewModel {
         let mutationGenerationAtStart = persistedStateMutationGeneration
         isLoadingAllowlist = true
 
-        XPCClient.shared.getFullConfig { [weak self] config in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                defer { self.isLoadingAllowlist = false }
-                guard
-                    PersistedStateResponsePolicy.canApply(
-                        requestGeneration: mutationGenerationAtStart,
-                        currentGeneration: self.persistedStateMutationGeneration,
-                        coordinatorIsIdle: self.fullConfigSaveCoordinator.isIdle
-                    )
-                else {
-                    self.logger.info(
-                        "Ignoring stale allowlist refresh after a newer local change"
-                    )
-                    return
-                }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isLoadingAllowlist = false }
 
-                let finalConfig: [String: Any]?
-                if let config = config {
-                    finalConfig = config
-                } else if self.agentInstaller.canUseStateFileFallback() {
-                    finalConfig = self.loadStateFromFile()
-                } else {
-                    finalConfig = nil
-                }
-
-                guard let config = finalConfig,
-                    let allowlistData = config["allowlist"] as? [[String: Any]]
-                else { return }
-
-                self.allowedDomains = AllowedDomain.parseArray(allowlistData)
+            let loadResult = await XPCClient.shared.readAuthoritativeConfigAsync()
+            guard
+                PersistedStateResponsePolicy.canApply(
+                    requestGeneration: mutationGenerationAtStart,
+                    currentGeneration: self.persistedStateMutationGeneration,
+                    coordinatorIsIdle: self.fullConfigSaveCoordinator.isIdle
+                )
+            else {
+                self.logger.info(
+                    "Ignoring stale allowlist refresh after a newer local change"
+                )
+                return
             }
+
+            let config: [String: Any]?
+            switch loadResult {
+            case .success(let authoritative):
+                config = authoritative.displayConfig
+            case .failure(let error):
+                let decision = PersistedStateLoadPolicy.decision(
+                    for: error,
+                    canUseStateFileFallback: self.agentInstaller.canUseStateFileFallback()
+                )
+                if case .useStateFileFallback = decision,
+                    case .valid(let fileConfig) = self.readStateFileFallback().outcome
+                {
+                    config = fileConfig
+                } else {
+                    config = nil
+                }
+            }
+
+            guard let config else { return }
+            self.allowedDomains = (config["allowlist"] as? [[String: Any]]).map(AllowedDomain.parseArray) ?? []
         }
     }
 
@@ -411,10 +439,6 @@ extension AppViewModel {
             entries: rebindingAllowedDomains,
             dylib: policyCore
         )
-    }
-
-    func isDomainAllowedForRebinding(_ domain: String, blockRule: String = "") -> Bool {
-        rebindingAllowStatus(for: domain, blockRule: blockRule).isCovered
     }
 
     @discardableResult

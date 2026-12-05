@@ -85,7 +85,7 @@ struct ResolverSection: View {
     private func providerTile(_ provider: DoHProviderID) -> some View {
         let isSelected = viewModel.dohProviders.contains(provider)
         // toggleDoHProvider refuses to remove the last provider, so the tooltip says so up front.
-        let isLocked = isSelected && viewModel.dohProviders.count == 1
+        let isLocked = isSelected && !viewModel.canDeselectDoHProvider(provider)
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         Button {
             viewModel.toggleDoHProvider(provider)
@@ -241,16 +241,6 @@ private struct ProviderMark: View {
         case .cloudflare: return "CF"
         case .google: return "G"
         case .quad9: return "Q9"
-        }
-    }
-}
-
-extension DoHProviderID {
-    var endpointHost: String {
-        switch self {
-        case .cloudflare: return "one.one.one.one"
-        case .google: return "dns.google"
-        case .quad9: return "dns.quad9.net"
         }
     }
 }

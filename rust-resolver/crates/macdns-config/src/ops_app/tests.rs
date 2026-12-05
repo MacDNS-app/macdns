@@ -13,7 +13,7 @@ const FIXTURES: &str = concat!(
     "/../../../Tests/Fixtures/config-abi"
 );
 
-const VALIDATE_FIXTURE_OPS: [&str; 7] = [
+const VALIDATE_FIXTURE_OPS: [&str; 11] = [
     "persisted_state_load_decision",
     "state_file_fallback_outcome",
     "blocklist_settings_load_source",
@@ -21,6 +21,10 @@ const VALIDATE_FIXTURE_OPS: [&str; 7] = [
     "local_record_unblock",
     "local_record_add",
     "local_record_initial_type",
+    "history_settings_parse",
+    "history_settings_set_retention",
+    "doh_toggle_provider",
+    "allowlist_domain_status",
 ];
 
 const STORE_FIXTURE_OPS: [&str; 3] = [
@@ -150,8 +154,31 @@ fn enum_values_outside_their_set_are_invalid_arguments() {
         json!({"op": "blocklist_settings_load_source", "agent_has_settings": false, "file_has_settings": "yes"}),
         json!({"op": "local_record_initial_type"}),
         json!({"op": "local_record_initial_type", "lookup_type": 28}),
+        json!({"op": "history_settings_set_retention", "enabled": true, "retention_days": 30, "popular_count": 0, "popular_days": 7}),
+        json!({"op": "history_settings_set_retention", "enabled": 1, "retention_days": 30, "popular_count": 0, "popular_days": 7, "new_retention_days": 14}),
+        json!({"op": "history_settings_set_retention", "enabled": true, "retention_days": 30.5, "popular_count": 0, "popular_days": 7, "new_retention_days": 14}),
+        json!({"op": "history_settings_set_retention", "enabled": true, "retention_days": 30, "popular_count": 0, "popular_days": 7, "new_retention_days": "14"}),
+        json!({"op": "doh_toggle_provider", "selected": ["cloudflare"]}),
+        json!({"op": "doh_toggle_provider", "selected": ["cloudflare"], "provider": "Cloudflare"}),
+        json!({"op": "doh_toggle_provider", "selected": ["cloudflare"], "provider": "unknown"}),
+        json!({"op": "doh_toggle_provider", "selected": "cloudflare", "provider": "cloudflare"}),
+        json!({"op": "doh_toggle_provider", "selected": ["cloudflare", 1], "provider": "cloudflare"}),
     ] {
         assert_invalid(&validate(&meta, None), "meta");
+    }
+    assert_invalid(
+        &validate(
+            &json!({"op": "history_settings_parse", "extra": 1}),
+            Some(&json!({})),
+        ),
+        "meta",
+    );
+    for meta in [
+        json!({"op": "allowlist_domain_status"}),
+        json!({"op": "allowlist_domain_status", "domain": 42}),
+        json!({"op": "allowlist_domain_status", "domain": "example.com", "extra": 1}),
+    ] {
+        assert_invalid(&validate(&meta, Some(&json!({"entries": []}))), "meta");
     }
     for (meta, doc1, doc2) in [
         (
@@ -213,6 +240,47 @@ fn documents_outside_their_shape_are_invalid_arguments() {
     let add =
         json!({"op": "local_record_add", "host": "a.example", "qtype": "A", "value": "10.0.0.1"});
     assert_invalid(&validate(&add, None), "doc1");
+    let parse_history = json!({"op": "history_settings_parse"});
+    assert_invalid(&validate(&parse_history, None), "doc1");
+    assert_invalid(&validate(&parse_history, Some(&json!([]))), "doc1");
+    let set_retention = json!({
+        "op": "history_settings_set_retention",
+        "enabled": true,
+        "retention_days": 30,
+        "popular_count": 0,
+        "popular_days": 7,
+        "new_retention_days": 14,
+    });
+    assert_invalid(&validate(&set_retention, Some(&json!({}))), "doc1");
+    let toggle_doh =
+        json!({"op": "doh_toggle_provider", "selected": ["cloudflare"], "provider": "google"});
+    assert_invalid(&validate(&toggle_doh, Some(&json!({}))), "doc1");
+    let allowlist = json!({"op": "allowlist_domain_status", "domain": "example.com"});
+    assert_invalid(&validate(&allowlist, None), "doc1");
+    assert_invalid(&validate(&allowlist, Some(&json!([]))), "doc1");
+    assert_invalid(&validate(&allowlist, Some(&json!({}))), "doc1");
+    assert_invalid(
+        &validate(&allowlist, Some(&json!({"entries": "nope"}))),
+        "doc1",
+    );
+    assert_invalid(
+        &validate(&allowlist, Some(&json!({"entries": ["example.com"]}))),
+        "doc1",
+    );
+    assert_invalid(
+        &validate(
+            &allowlist,
+            Some(&json!({"entries": [{"domain": "example.com", "enabled": 1}]})),
+        ),
+        "doc1",
+    );
+    assert_invalid(
+        &validate(
+            &allowlist,
+            Some(&json!({"entries": [{"domain": 123, "enabled": true}]})),
+        ),
+        "doc1",
+    );
     let changed = json!({"op": "full_config_changed_keys"});
     assert_invalid(&store(&changed, None, Some("{}")), "doc1");
     assert_invalid(&store(&changed, Some("{}"), None), "doc2");

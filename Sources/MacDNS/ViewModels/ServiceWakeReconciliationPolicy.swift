@@ -127,7 +127,7 @@ struct ServiceWakeGenerationPolicy {
     }
 }
 
-enum LicenseStatusLifecycleAction: Equatable {
+enum LicenseStatusLifecycleAction: String, Equatable {
     case none
     case reconcile
     case disable
@@ -142,6 +142,8 @@ struct LicenseStatusWakeResponsePolicy {
     let capturedLifecycleGeneration: UInt64
     let currentLifecycleGeneration: UInt64
     let persistedStateAvailability: PersistedStateAvailability
+    let shouldApply: Bool
+    let lifecycleAction: LicenseStatusLifecycleAction
 
     init(
         authoritativeInfo: LicenseInfo,
@@ -151,7 +153,8 @@ struct LicenseStatusWakeResponsePolicy {
         currentWakeGeneration: UInt64,
         capturedLifecycleGeneration: UInt64,
         currentLifecycleGeneration: UInt64,
-        persistedStateAvailability: PersistedStateAvailability
+        persistedStateAvailability: PersistedStateAvailability,
+        dylib: CoreDylib = .shared
     ) {
         self.authoritativeInfo = authoritativeInfo
         self.isEnabled = isEnabled
@@ -161,26 +164,22 @@ struct LicenseStatusWakeResponsePolicy {
         self.capturedLifecycleGeneration = capturedLifecycleGeneration
         self.currentLifecycleGeneration = currentLifecycleGeneration
         self.persistedStateAvailability = persistedStateAvailability
-    }
-
-    private var generationPolicy: ServiceWakeGenerationPolicy {
-        ServiceWakeGenerationPolicy(
+        let generationPolicy = ServiceWakeGenerationPolicy(
             capturedWakeGeneration: capturedWakeGeneration,
             currentWakeGeneration: currentWakeGeneration,
             capturedLifecycleGeneration: capturedLifecycleGeneration,
             currentLifecycleGeneration: currentLifecycleGeneration
         )
-    }
-
-    var shouldApply: Bool {
-        generationPolicy.isCurrent && !isStoppingDNS
-    }
-
-    var lifecycleAction: LicenseStatusLifecycleAction {
-        guard shouldApply else { return .none }
-        guard authoritativeInfo.isServiceAllowed else { return .disable }
-        guard persistedStateAvailability.allowsLifecycleActions else { return .none }
-        return isEnabled ? .reconcile : .none
+        let decision = LicenseDecisions.wakeLifecycleAction(
+            isServiceAllowed: authoritativeInfo.isServiceAllowed,
+            isEnabled: isEnabled,
+            isStoppingDNS: isStoppingDNS,
+            generationsCurrent: generationPolicy.isCurrent,
+            allowsLifecycleActions: persistedStateAvailability.allowsLifecycleActions,
+            dylib: dylib
+        )
+        self.shouldApply = decision.shouldApply
+        self.lifecycleAction = decision.action
     }
 
     func agentRespondingUpdate(forXPCSucceeded succeeded: Bool) -> Bool? {

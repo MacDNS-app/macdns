@@ -1,0 +1,96 @@
+{
+  "comment": [
+    "Lenient reader of the four lookup-history config keys (QueryHistorySettings.persisted(in:)).",
+    "Missing or mistyped keys fall back to HISTORY_DEFAULT_*; valid stored integers are returned as-is.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "history_settings_parse",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "empty object falls back to defaults",
+      "meta": {
+        "op": "history_settings_parse"
+      },
+      "doc1": {},
+      "baseline": {
+        "enabled": true,
+        "retention_days": 30,
+        "popular_count": 0,
+        "popular_days": 7
+      }
+    },
+    {
+      "name": "valid persisted settings are returned verbatim",
+      "meta": {
+        "op": "history_settings_parse"
+      },
+      "doc1": {
+        "queryHistoryEnabled": false,
+        "queryHistoryRetentionDays": 14,
+        "popularPrefetchCount": 500,
+        "popularPrefetchDays": 1
+      },
+      "baseline": {
+        "enabled": false,
+        "retention_days": 14,
+        "popular_count": 500,
+        "popular_days": 1
+      }
+    },
+    {
+      "name": "non-choice stored integers are returned as-is without clamping",
+      "meta": {
+        "op": "history_settings_parse"
+      },
+      "doc1": {
+        "queryHistoryEnabled": true,
+        "queryHistoryRetentionDays": 45,
+        "popularPrefetchCount": 999,
+        "popularPrefetchDays": 60
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 45,
+        "popular_count": 999,
+        "popular_days": 60
+      }
+    },
+    {
+      "name": "booleans are rejected for ints and ints are rejected for booleans",
+      "meta": {
+        "op": "history_settings_parse"
+      },
+      "doc1": {
+        "queryHistoryEnabled": 0,
+        "queryHistoryRetentionDays": true,
+        "popularPrefetchCount": false,
+        "popularPrefetchDays": "14"
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 30,
+        "popular_count": 0,
+        "popular_days": 7
+      }
+    },
+    {
+      "name": "exact decimal integer is accepted while fractional float falls back",
+      "meta": {
+        "op": "history_settings_parse"
+      },
+      "doc1": {
+        "queryHistoryEnabled": "false",
+        "queryHistoryRetentionDays": 90.0,
+        "popularPrefetchCount": 100.5,
+        "popularPrefetchDays": null
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 90,
+        "popular_count": 0,
+        "popular_days": 7
+      }
+    }
+  ]
+}

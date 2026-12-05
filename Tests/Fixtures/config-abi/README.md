@@ -121,10 +121,10 @@ This is the UI check, not the save gate. It accepts any value for a type it has 
 | | |
 | --- | --- |
 | `meta` | none besides `op` |
-| `data` | `history_retention_day_choices: [int]`, `history_popular_count_choices: [int]`, `history_popular_day_choices: [int]`, `history_default_enabled: bool`, `history_default_retention_days: int`, `history_default_popular_count: int`, `history_default_popular_days: int`, `history_single_lookup_days: int`, `doh_provider_ids: [string]`, `doh_default_provider_ids: [string]`, `doh_dispatch_mode_ids: [string]` (indexed by FFI value), `doh_default_dispatch_mode: string`, `blocklist_categories: [{identifier, name, default_level}]`, `blocklist_levels: [{category, level, list_id, entry_name}]`, `local_record_types: [string]`, `rebinding_default_enabled: bool`, `rebinding_range_ids: [string]`, `rebinding_default_blocked_range_ids: [string]` |
+| `data` | `config_defaults: {is_enabled, dnssec_enabled, log_queries_enabled, log_replies_enabled, prefetch_enabled, serve_expired_enabled, dns_answer_refinement_enabled, block_doh_dot_enabled}`, `history_retention_day_choices: [int]`, `history_popular_count_choices: [int]`, `history_popular_day_choices: [int]`, `history_default_enabled: bool`, `history_default_retention_days: int`, `history_default_popular_count: int`, `history_default_popular_days: int`, `history_single_lookup_days: int`, `history_host_page_size: int`, `history_log_page_size: int`, `history_top_blocked_limit: int`, `doh_provider_ids: [string]`, `doh_default_provider_ids: [string]`, `doh_provider_hosts: {cloudflare, google, quad9}`, `doh_dispatch_mode_ids: [string]` (indexed by FFI value), `doh_default_dispatch_mode: string`, `blocklist_categories: [{identifier, name, default_level, is_binary}]`, `blocklist_levels: [{category, level, list_id, entry_name}]`, `local_record_types: [string]`, `rebinding_default_enabled: bool`, `rebinding_range_ids: [string]`, `rebinding_default_blocked_range_ids: [string]` |
 | Swift | `QueryHistorySettings` choices and `default`, `historySingleLookupDays` (the Queries Log caption and empty note), `DoHProviderID.defaultProviders` and `DoHDispatchMode.defaultMode`, all read through `PolicyMetadata` (`Sources/Shared/PolicyMetadata.swift`), which checks the provider and mode ids against `DoHProviderID.allCases` and `DoHDispatchMode.allCases`. `PolicyMetadata.blocklistCatalog` (`BlocklistCatalog`) checks the category identifiers against `BlocklistCategory.allCases` in order and feeds `CategoryLevel.availableLevels(for:)`, `BlocklistSettings.level(for:)`, `setLevel(_:for:)`, the default `BlocklistSettings` profile and the exact lookup of history tags. `localRecordTypes` feeds `LocalRecordShortcut.recordTypes` and the type pickers of `OverridesPopover` and `OverridesSection` |
 
-The blocklist catalog has one owner, `macdns_config::blocklist_catalog`, which the Agent (`blocklist_ops.rs`), the scheduler (`blocklist_scheduler`) and the fresh-install profile (`BlocklistFragment::default_profile`) read too. `blocklist_categories` lists the categories in App order. `identifier` is the persisted `identifier` and the tag lookup history records, `name` the persisted name of the category, `default_level` the level of a fresh install. `blocklist_levels` holds one row per level a category offers, in category order and lightest first, flat so `data` stays at depth 3. `level` is one of `light`, `normal`, `pro`, `pro_plus`, `ultimate`, `list_id` the persisted `level` of the category entry, `entry_name` its persisted `name`. Every category also offers `disabled`, which writes no entry and is not listed. A persisted `level` that is not one of the category's `list_id`s reads as `disabled`. Identifiers and list ids are persisted, so none may change.
+The blocklist catalog has one owner, `macdns_config::blocklist_catalog`, which the Agent (`blocklist_ops.rs`), the scheduler (`blocklist_scheduler`) and the fresh-install profile (`BlocklistFragment::default_profile`) read too. `blocklist_categories` lists the categories in App order. `identifier` is the persisted `identifier` and the tag lookup history records, `name` the persisted name of the category, `default_level` the level of a fresh install, `is_binary` true when the category offers a single non-disabled level with an empty `display_name` (`adult`, `social`). `blocklist_levels` holds one row per level a category offers, in category order and lightest first, flat so `data` stays at depth 3. `level` is one of `light`, `normal`, `pro`, `pro_plus`, `ultimate`, `list_id` the persisted `level` of the category entry, `entry_name` its persisted `name`. Every category also offers `disabled`, which writes no entry and is not listed. A persisted `level` that is not one of the category's `list_id`s reads as `disabled`. Identifiers and list ids are persisted, so none may change.
 
 `history_single_lookup_days` is `HISTORY_SINGLE_LOOKUP_DAYS`, the one constant the history store purges single lookups by and the Agent's Queries zoom rule (`macdns-agent/src/history_view.rs`) reads.
 
@@ -275,6 +275,44 @@ The Agent's settings win, and the file is read only when the op answers `read_fi
 | `local_record_initial_type` | `lookup_type: string \| null` | `qtype: string` | `LocalRecordShortcut.initialType(forLookupType:)` |
 
 The first three take `doc1` as `{"dnsOverrides": [...]}` in the structural shape, as `ui_validate_cname_exclusivity` does, and answer with indexes into that array. Blocking a host writes A `0.0.0.0` and AAAA `::`. A host's records match by `comparable_domain`, so `Ａ.example` and `a.example` are one host. `blocked` means both records are on, decided before the name is checked, so a blocked host can always be unblocked. `available` turns on the records at `enable` and appends `add` for the host, in that order of records: a blocking record that is off is turned on instead of being added twice, unless another spelling of the host has it on already, because the save gate refuses two enabled copies of one record. `enable` and `add` are empty unless `available`. `unavailable` and `local_record_add` give as `reason` and `error` the text the editor's validators return (`ui_validate_domain`, `ui_validate_cname_exclusivity`, `ui_validate_override_value`), never a text of their own. An empty value has no `error` yet, but the name and the type are already checked, and `can_add` is false. `local_record_unblock` removes the blocking records of the host whether on or off and keeps its other records. `local_record_initial_type` answers the looked-up type when it is one of `local_record_types` (case-sensitive), `A` otherwise.
+
+#### `history_settings_parse`
+
+| | |
+| --- | --- |
+| `meta` | none besides `op` |
+| `doc1` | configuration JSON object with optional `queryHistoryEnabled`, `queryHistoryRetentionDays`, `popularPrefetchCount`, `popularPrefetchDays` keys |
+| `data` | `enabled: bool`, `retention_days: int`, `popular_count: int`, `popular_days: int` |
+
+Lenient reader for display (`QueryHistorySettings.persisted(in:)`). Missing or mistyped keys fall back to `HISTORY_DEFAULT_*`. Booleans are not accepted as integers and integers are not accepted as booleans. Valid stored integers are returned as-is without clamping.
+
+#### `history_settings_set_retention`
+
+| | |
+| --- | --- |
+| `meta` | `enabled: bool`, `retention_days: int`, `popular_count: int`, `popular_days: int`, `new_retention_days: int` |
+| `data` | `enabled: bool`, `retention_days: int`, `popular_count: int`, `popular_days: int`, `popular_day_choices: [int]` |
+
+Updates `retention_days` to `new_retention_days`, computes `popular_day_choices` as `HISTORY_POPULAR_DAY_CHOICES` filtered to `<= new_retention_days`, and clamps `popular_days` to the last element of `popular_day_choices` when `popular_days > new_retention_days` (keeping `popular_days` if no choice fits).
+
+#### `doh_toggle_provider`
+
+| | |
+| --- | --- |
+| `meta` | `selected: [string]`, `provider: "cloudflare" \| "google" \| "quad9"` |
+| `data` | `providers: [string]`, `changed: bool`, `can_deselect: bool` |
+
+Canonicalizes `selected` (only known ids in canonical order, falling back to defaults when none are known), then removes `provider` if present and more than one remains (`changed: true`), keeps it if it is the last remaining provider (`changed: false`), or adds it in canonical order if absent (`changed: true`). `can_deselect` is `providers.len() > 1`.
+
+#### `allowlist_domain_status`
+
+| | |
+| --- | --- |
+| `meta` | `domain: string` |
+| `doc1` | `{"entries": [{"domain": string, "enabled": bool}]}` |
+| `data` | `valid: bool`, `is_covered: bool`, `matching_entry_index: int \| null` |
+
+Evaluates `domain` against allowlist entries using the allowlist validator (`ui_validation::validate_domain(..., false)`) and LMDB `AllowlistDb` canonicalization (`*.` and trailing root dot stripped, lowercase ASCII / UTS-46 strict IDNA). An invalid `domain` answers `{valid: false, is_covered: false, matching_entry_index: null}`. `matching_entry_index` is the first entry (enabled or disabled) with the same canonical domain. `is_covered` is true when any enabled entry matches exactly or is a multi-label parent of `domain` (bare single-label entries only match exact names).
 
 ## Vectors with two columns
 

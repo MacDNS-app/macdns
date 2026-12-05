@@ -85,6 +85,10 @@ pub const VALIDATE_OPS: &[OpSpec] = &[
     crate::ops_app::LOCAL_RECORD_UNBLOCK,
     crate::ops_app::LOCAL_RECORD_ADD,
     crate::ops_app::LOCAL_RECORD_INITIAL_TYPE,
+    crate::ops_app::HISTORY_SETTINGS_PARSE,
+    crate::ops_app::HISTORY_SETTINGS_SET_RETENTION,
+    crate::ops_app::DOH_TOGGLE_PROVIDER,
+    crate::ops_app::ALLOWLIST_DOMAIN_STATUS,
 ];
 
 /// The ops `dns_config_store_json` answers. Section 2.3 of the Wave 1 plan

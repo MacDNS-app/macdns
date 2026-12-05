@@ -53,18 +53,9 @@ final class AgentXPCBoundarySmokeTests: XCTestCase {
         XCTAssertEqual(saveResponse.status, .committed)
         XCTAssertEqual(saveResponse.authoritativeRevision, initialRevision + 1)
 
-        // 3. Query runtime snapshot and captive status through Swift XPC shell.
+        // 3. Query runtime snapshot through Swift XPC shell.
         let runtime = try readRuntimeState(agent)
         XCTAssertFalse(runtime.servicesRunning)
-
-        let captiveExp = expectation(description: "getCaptivePortalStatus replied")
-        var captiveStatus = ""
-        agent.getCaptivePortalStatus { status in
-            captiveStatus = status
-            captiveExp.fulfill()
-        }
-        wait(for: [captiveExp], timeout: 10)
-        XCTAssertFalse(captiveStatus.isEmpty)
 
         // 4. Approval with no active portal fails closed.
         let approveExp = expectation(description: "approveCaptivePortalBypass replied")

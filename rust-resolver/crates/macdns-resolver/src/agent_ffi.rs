@@ -1648,11 +1648,6 @@ fn dispatch_command(
             })?;
             Ok(json!({ "wire_json": wire_json }))
         }
-        "engine_get_full_config" => {
-            let engine = handle.engine()?;
-            let config_json = engine.get_full_config_json();
-            Ok(json!({ "config_json": config_json }))
-        }
         "engine_save_full_config" => {
             let engine = handle.engine()?;
             let doc = doc_bytes.ok_or_else(|| {
@@ -1798,11 +1793,6 @@ fn dispatch_command(
                 })?;
             engine.system_did_wake(callback_lifecycle_generation);
             Ok(json!({ "ok": true }))
-        }
-        "engine_get_captive_status" => {
-            let engine = handle.engine()?;
-            let status = engine.get_captive_status();
-            Ok(json!({ "status": status }))
         }
         "engine_approve_captive_bypass" => {
             let engine = handle.engine()?;
@@ -2302,6 +2292,8 @@ mod tests {
             "engine_license_cached_service_allowed",
             "engine_license_set_services_running",
             "engine_license_reconcile_after_wake",
+            "engine_get_full_config",
+            "engine_get_captive_status",
             "engine_is_network_ready_current",
             "engine_lifecycle_snapshot",
             "engine_captive_outcome_confirmed",
@@ -2420,10 +2412,6 @@ mod tests {
         assert_eq!(marked["ok"], json!(true));
         assert_eq!(marked["data"]["released"], json!(true));
 
-        // The live detector has not probed yet.
-        let status = cmd_call(handle, &json!({"op": "engine_get_captive_status"}), None);
-        assert_eq!(status["ok"], json!(true));
-        assert_eq!(status["data"]["status"], json!("unknown|normal"));
         // Approval binds to the network identity the host reports.
         let approved = cmd_call(
             handle,

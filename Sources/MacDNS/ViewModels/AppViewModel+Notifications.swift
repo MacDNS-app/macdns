@@ -16,38 +16,21 @@ struct LicenseExpirationNotificationPlan {
     let identifiersToRemove: [String]
     let notifications: [Notification]
 
-    private static let thresholds: [(suffix: String, hoursBefore: Int, message: String)] = [
-        ("24h", 24, "expires in 24 hours"),
-        ("12h", 12, "expires in 12 hours"),
-        ("2h", 2, "expires in 2 hours"),
-        ("now", 0, "has expired"),
-    ]
-
     static func make(
         for info: LicenseInfo?,
-        now: Date = Date()
+        now: Date = Date(),
+        dylib: CoreDylib = .shared
     ) -> LicenseExpirationNotificationPlan {
-        let identifiersToRemove = ["trial", "license"].flatMap { prefix in
-            thresholds.map { "\(prefix)-expiring-\($0.suffix)" }
-        }
-        guard let info, let expiresAt = info.expiresAt else {
-            return LicenseExpirationNotificationPlan(
-                identifiersToRemove: identifiersToRemove,
-                notifications: []
-            )
-        }
-
-        let isTrial = info.status == .trial
-        let prefix = isTrial ? "trial" : "license"
-        let typeLabel = isTrial ? "trial" : "license"
-        let notifications = thresholds.compactMap { threshold -> Notification? in
-            let fireDate = expiresAt.addingTimeInterval(
-                -Double(threshold.hoursBefore) * 3600
-            )
-            let timeInterval = fireDate.timeIntervalSince(now)
-            guard timeInterval > 1 else { return nil }
-
-            let isExpired = threshold.hoursBefore == 0
+        let plan = LicenseDecisions.expirationNotificationPlan(
+            status: info?.status,
+            expiresAt: info?.expiresAt,
+            now: now,
+            dylib: dylib
+        )
+        let notifications = plan.notifications.map { reminder in
+            let isTrial = reminder.kind == .trial
+            let typeLabel = isTrial ? "trial" : "license"
+            let isExpired = reminder.threshold == .now
             let title =
                 isTrial
                 ? (isExpired ? "Trial Expired" : "Trial Expiring Soon")
@@ -56,20 +39,27 @@ struct LicenseExpirationNotificationPlan {
                 isTrial
                 ? "Get a license to continue using MacDNS."
                 : "Renew your subscription to continue using MacDNS."
-            let body =
-                isExpired
-                ? "Your \(typeLabel) has expired. \(actionMessage)"
-                : "Your \(typeLabel) \(threshold.message). \(actionMessage)"
+            let body: String
+            switch reminder.threshold {
+            case .hours24:
+                body = "Your \(typeLabel) expires in 24 hours. \(actionMessage)"
+            case .hours12:
+                body = "Your \(typeLabel) expires in 12 hours. \(actionMessage)"
+            case .hours2:
+                body = "Your \(typeLabel) expires in 2 hours. \(actionMessage)"
+            case .now:
+                body = "Your \(typeLabel) has expired. \(actionMessage)"
+            }
             return Notification(
-                id: "\(prefix)-expiring-\(threshold.suffix)",
+                id: reminder.id,
                 title: title,
                 body: body,
-                timeInterval: timeInterval
+                timeInterval: reminder.timeInterval
             )
         }
 
         return LicenseExpirationNotificationPlan(
-            identifiersToRemove: identifiersToRemove,
+            identifiersToRemove: plan.removeIds,
             notifications: notifications
         )
     }

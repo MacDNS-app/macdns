@@ -14,14 +14,30 @@ import Foundation
 /// broken, and no default chosen here would match what the resolver enforces,
 /// so `current` stops the process with the reason instead of guessing.
 public struct PolicyMetadata: Equatable {
+    public struct ConfigDefaults: Equatable, Sendable {
+        public let isEnabled: Bool
+        public let dnssecEnabled: Bool
+        public let logQueriesEnabled: Bool
+        public let logRepliesEnabled: Bool
+        public let prefetchEnabled: Bool
+        public let serveExpiredEnabled: Bool
+        public let dnsAnswerRefinementEnabled: Bool
+        public let blockDohDotEnabled: Bool
+    }
+
+    public let configDefaults: ConfigDefaults
     public let historyRetentionDayChoices: [Int]
     public let historyPopularCountChoices: [Int]
     public let historyPopularDayChoices: [Int]
     public let historyDefault: QueryHistorySettings
     /// Days the resolver keeps single lookups, and so five-minute detail.
     public let historySingleLookupDays: Int
+    public let historyHostPageSize: Int
+    public let historyLogPageSize: Int
+    public let historyTopBlockedLimit: Int
     public let dohDefaultProviders: [DoHProviderID]
     public let dohDefaultDispatchMode: DoHDispatchMode
+    public let dohProviderHosts: [DoHProviderID: String]
     public let blocklistCatalog: BlocklistCatalog
     /// The record types Local Records accept, in the order the editors offer them.
     public let localRecordTypes: [String]
@@ -80,7 +96,33 @@ public struct PolicyMetadata: Equatable {
             let rebindingDefaultBlockedRanges = try ConfigOp.strings(
                 data, "rebinding_default_blocked_range_ids", op: op
             ).get().map { try rebindingRange($0, op: op) }
+            guard let rawDefaults = data["config_defaults"] as? [String: Any],
+                let rawHosts = data["doh_provider_hosts"] as? [String: Any],
+                rawHosts.count == DoHProviderID.allCases.count
+            else {
+                throw ConfigOpError.malformedExchange(op: op)
+            }
+            let configDefaults = ConfigDefaults(
+                isEnabled: try ConfigOp.boolean(rawDefaults, "is_enabled", op: op).get(),
+                dnssecEnabled: try ConfigOp.boolean(rawDefaults, "dnssec_enabled", op: op).get(),
+                logQueriesEnabled: try ConfigOp.boolean(rawDefaults, "log_queries_enabled", op: op).get(),
+                logRepliesEnabled: try ConfigOp.boolean(rawDefaults, "log_replies_enabled", op: op).get(),
+                prefetchEnabled: try ConfigOp.boolean(rawDefaults, "prefetch_enabled", op: op).get(),
+                serveExpiredEnabled: try ConfigOp.boolean(rawDefaults, "serve_expired_enabled", op: op).get(),
+                dnsAnswerRefinementEnabled: try ConfigOp.boolean(
+                    rawDefaults, "dns_answer_refinement_enabled", op: op
+                ).get(),
+                blockDohDotEnabled: try ConfigOp.boolean(rawDefaults, "block_doh_dot_enabled", op: op).get()
+            )
+            var dohProviderHosts: [DoHProviderID: String] = [:]
+            for id in DoHProviderID.allCases {
+                guard let host = rawHosts[id.rawValue] as? String, !host.isEmpty else {
+                    throw ConfigOpError.malformedExchange(op: op)
+                }
+                dohProviderHosts[id] = host
+            }
             return PolicyMetadata(
+                configDefaults: configDefaults,
                 historyRetentionDayChoices: try ConfigOp.integers(data, "history_retention_day_choices", op: op).get(),
                 historyPopularCountChoices: try ConfigOp.integers(data, "history_popular_count_choices", op: op).get(),
                 historyPopularDayChoices: try ConfigOp.integers(data, "history_popular_day_choices", op: op).get(),
@@ -91,8 +133,12 @@ public struct PolicyMetadata: Equatable {
                     popularDays: try ConfigOp.integer(data, "history_default_popular_days", op: op).get()
                 ),
                 historySingleLookupDays: try ConfigOp.integer(data, "history_single_lookup_days", op: op).get(),
+                historyHostPageSize: try ConfigOp.integer(data, "history_host_page_size", op: op).get(),
+                historyLogPageSize: try ConfigOp.integer(data, "history_log_page_size", op: op).get(),
+                historyTopBlockedLimit: try ConfigOp.integer(data, "history_top_blocked_limit", op: op).get(),
                 dohDefaultProviders: defaultProviders,
                 dohDefaultDispatchMode: defaultMode,
+                dohProviderHosts: dohProviderHosts,
                 blocklistCatalog: try BlocklistCatalog.decode(data, op: op),
                 localRecordTypes: try ConfigOp.strings(data, "local_record_types", op: op).get(),
                 rebindingDefaultEnabled: try ConfigOp.boolean(data, "rebinding_default_enabled", op: op).get(),
@@ -122,6 +168,7 @@ public struct BlocklistCatalog: Equatable, Sendable {
         public let category: BlocklistCategory
         public let name: String
         public let defaultLevel: CategoryLevel
+        public let isBinary: Bool
     }
 
     /// One level a category offers. `disabled` is offered by every category
@@ -148,7 +195,8 @@ public struct BlocklistCatalog: Equatable, Sendable {
             Category(
                 category: try choice(entry["identifier"], op: op),
                 name: try text(entry["name"], op: op),
-                defaultLevel: try choice(entry["default_level"], op: op)
+                defaultLevel: try choice(entry["default_level"], op: op),
+                isBinary: try ConfigOp.boolean(entry, "is_binary", op: op).get()
             )
         }
         let levels = try rawLevels.map { entry in

@@ -5,7 +5,6 @@
 //! policies pinned by `Tests/Fixtures/agent-abi/`.
 
 use crate::traits::ResolverOptions;
-use macdns_captive::connectivity::CaptivePortalStatus;
 use macdns_captive::decision::CaptivePortalCompatibilityMode;
 use macdns_config::json_codec::{JsonObject, RawJsonValue};
 use macdns_config::normalization::{self, HistorySettings};
@@ -271,14 +270,38 @@ pub fn resolver_options_from_config(config: &JsonObject) -> ResolverOptions {
         .collect();
 
     ResolverOptions {
-        dnssec: bool_or_default(config, "dnssecEnabled", true),
-        log_queries: bool_or_default(config, "logQueriesEnabled", false),
-        log_replies: bool_or_default(config, "logRepliesEnabled", false),
-        prefetch: bool_or_default(config, "prefetchEnabled", true),
-        serve_expired: bool_or_default(config, "serveExpiredEnabled", true),
+        dnssec: bool_or_default(
+            config,
+            "dnssecEnabled",
+            policy_metadata::DEFAULT_DNSSEC_ENABLED,
+        ),
+        log_queries: bool_or_default(
+            config,
+            "logQueriesEnabled",
+            policy_metadata::DEFAULT_LOG_QUERIES_ENABLED,
+        ),
+        log_replies: bool_or_default(
+            config,
+            "logRepliesEnabled",
+            policy_metadata::DEFAULT_LOG_REPLIES_ENABLED,
+        ),
+        prefetch: bool_or_default(
+            config,
+            "prefetchEnabled",
+            policy_metadata::DEFAULT_PREFETCH_ENABLED,
+        ),
+        serve_expired: bool_or_default(
+            config,
+            "serveExpiredEnabled",
+            policy_metadata::DEFAULT_SERVE_EXPIRED_ENABLED,
+        ),
         doh_providers,
         doh_dispatch_mode,
-        dns_answer_refinement_enabled: bool_or_default(config, "dnsAnswerRefinementEnabled", true),
+        dns_answer_refinement_enabled: bool_or_default(
+            config,
+            "dnsAnswerRefinementEnabled",
+            policy_metadata::DEFAULT_DNS_ANSWER_REFINEMENT_ENABLED,
+        ),
         rebinding_protection_enabled: rebinding.enabled,
         rebinding_blocked_ranges,
         rebinding_allowed_domains,
@@ -288,8 +311,15 @@ pub fn resolver_options_from_config(config: &JsonObject) -> ResolverOptions {
 /// Whether provider-level knobs (`dnssecEnabled` or raw `dohProviders`) changed
 /// between `old` and `new`, requiring a resolver bounce.
 pub fn provider_knob_differs(old: &JsonObject, new: &JsonObject) -> bool {
-    let dnssec_differs =
-        bool_or_default(old, "dnssecEnabled", true) != bool_or_default(new, "dnssecEnabled", true);
+    let dnssec_differs = bool_or_default(
+        old,
+        "dnssecEnabled",
+        policy_metadata::DEFAULT_DNSSEC_ENABLED,
+    ) != bool_or_default(
+        new,
+        "dnssecEnabled",
+        policy_metadata::DEFAULT_DNSSEC_ENABLED,
+    );
     let providers_differs =
         raw_string_array(old, "dohProviders") != raw_string_array(new, "dohProviders");
     dnssec_differs || providers_differs
@@ -324,25 +354,28 @@ pub fn history_settings_outcome(old: &JsonObject, new: &JsonObject) -> HistorySe
     }
 }
 
-/// Formats `"<status>|<mode>"` for `getCaptivePortalStatus`.
-pub fn captive_status_wire_string(
-    detector_status: CaptivePortalStatus,
-    full_bypass_active: bool,
-    forwarding: bool,
-) -> String {
-    let status_str = match detector_status {
-        CaptivePortalStatus::Normal => "normal",
-        CaptivePortalStatus::Captive => "captive",
-        CaptivePortalStatus::DnsIntercepted => "dnsIntercepted",
-        CaptivePortalStatus::Unknown => "unknown",
-    };
-    let mode_str = match CaptivePortalCompatibilityMode::from_flags(full_bypass_active, forwarding)
-    {
-        CaptivePortalCompatibilityMode::ApprovedFullBypass => "bypass",
-        CaptivePortalCompatibilityMode::ScopedForwarding => "forwarding",
-        CaptivePortalCompatibilityMode::None => "normal",
-    };
-    format!("{status_str}|{mode_str}")
+/// Whether the Content Filter stays enabled.
+///
+/// Scoped captive forwarding still routes every query through the DNS Proxy, so
+/// DoH/DoT must stay blocked. Only an explicitly approved full bypass releases
+/// the Content Filter.
+pub const fn content_filter_should_keep_enabled(
+    block_doh_dot_enabled: bool,
+    is_enabled: bool,
+    services_running: bool,
+    dns_proxy_enabled: bool,
+    captive_mode: CaptivePortalCompatibilityMode,
+    license_valid: bool,
+) -> bool {
+    block_doh_dot_enabled
+        && is_enabled
+        && services_running
+        && dns_proxy_enabled
+        && !matches!(
+            captive_mode,
+            CaptivePortalCompatibilityMode::ApprovedFullBypass
+        )
+        && license_valid
 }
 
 fn bool_or_default(obj: &JsonObject, key: &str, default: bool) -> bool {
@@ -365,5 +398,48 @@ fn raw_string_array<'a>(obj: &'a JsonObject, key: &str) -> Vec<&'a str> {
             .collect::<Option<Vec<&str>>>()
             .unwrap_or_default(),
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_filter_stays_enabled_only_when_all_layers_active_and_not_full_bypass() {
+        assert!(content_filter_should_keep_enabled(
+            true,
+            true,
+            true,
+            true,
+            CaptivePortalCompatibilityMode::None,
+            true,
+        ));
+        assert!(content_filter_should_keep_enabled(
+            true,
+            true,
+            true,
+            true,
+            CaptivePortalCompatibilityMode::ScopedForwarding,
+            true,
+        ));
+        assert!(!content_filter_should_keep_enabled(
+            true,
+            true,
+            true,
+            true,
+            CaptivePortalCompatibilityMode::ApprovedFullBypass,
+            true,
+        ));
+        for disable_bit in 0..5 {
+            assert!(!content_filter_should_keep_enabled(
+                disable_bit != 0,
+                disable_bit != 1,
+                disable_bit != 2,
+                disable_bit != 3,
+                CaptivePortalCompatibilityMode::None,
+                disable_bit != 4,
+            ));
+        }
     }
 }

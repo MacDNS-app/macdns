@@ -14,9 +14,8 @@ public protocol MacDNSXPCProtocol {
     /// not just a version change.
     func getAgentBinaryHash(withReply reply: @escaping (String?) -> Void)
 
-    func getFullConfig(withReply reply: @escaping ([String: Any]?) -> Void)
-    /// The `getFullConfig` payload as a `FullConfigReadResponse`, which also
-    /// says why `state.json` could not be served.
+    /// Reads `state.json` as a `FullConfigReadResponse`, which also says why it
+    /// could not be served.
     func readFullConfig(withReply reply: @escaping (Data?) -> Void)
     func saveFullConfig(config: [String: Any], withReply reply: @escaping (Data?) -> Void)
     /// `saveFullConfig(config:)` with the configuration as the JSON bytes the
@@ -25,7 +24,6 @@ public protocol MacDNSXPCProtocol {
     /// with the same encoded `FullConfigSaveResponse`.
     func saveFullConfigData(_ configJSON: Data, withReply reply: @escaping (Data?) -> Void)
 
-    func getCaptivePortalStatus(withReply reply: @escaping (String) -> Void)
     /// Grants a full captive-portal bypass for the currently attached network.
     /// Bound to that network identity and expiring after
     /// `CaptivePortalFullBypassApproval::WINDOW_SECS` (`macdns-captive`). No
@@ -107,12 +105,6 @@ public enum FullConfigPayloadPolicy {
             for: #selector(MacDNSXPCProtocol.saveFullConfig(config:withReply:)),
             argumentIndex: 0,
             ofReply: false
-        )
-        interface.setClasses(
-            allowedClasses,
-            for: #selector(MacDNSXPCProtocol.getFullConfig(withReply:)),
-            argumentIndex: 0,
-            ofReply: true
         )
     }
 }

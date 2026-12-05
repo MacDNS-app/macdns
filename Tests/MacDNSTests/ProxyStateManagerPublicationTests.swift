@@ -54,7 +54,7 @@ final class ProxyStateManagerPublicationTests: XCTestCase {
         _ = manager.publishDNSIPs(["9.9.9.9"])
 
         XCTAssertFalse(manager.isCurrentRoutingRevision(captured.revision))
-        XCTAssertFalse(manager.bypassMode)
+        XCTAssertFalse(manager.read().bypassMode)
     }
 
     func testBypassRoundTripCannotMakeAnOldRoutingRevisionCurrentAgain() {

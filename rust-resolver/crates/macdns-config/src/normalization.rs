@@ -18,10 +18,12 @@
 //! Every function keeps unknown keys and the exact value of every number it
 //! does not interpret (decision 6).
 
+use crate::domain_name::{self, NameRole};
 use crate::json_codec::{JsonObject, RawJsonValue, RawNumber};
 use crate::policy_metadata as policy;
 use crate::policy_structural::{self, Uuid};
 use crate::store_revision::{self, SchemaCompatibility};
+use crate::ui_validation;
 use crate::whitespace::has_surrounding_foundation_whitespace;
 
 pub const BLOCKLIST_KEY: &str = "blocklist";
@@ -51,12 +53,21 @@ pub fn defaults() -> JsonObject {
     };
     [
         ("configRevision", number(0)),
-        ("isEnabled", flag(false)),
-        ("dnssecEnabled", flag(true)),
-        ("logQueriesEnabled", flag(false)),
-        ("logRepliesEnabled", flag(false)),
-        ("prefetchEnabled", flag(true)),
-        ("serveExpiredEnabled", flag(true)),
+        ("isEnabled", flag(policy::DEFAULT_IS_ENABLED)),
+        ("dnssecEnabled", flag(policy::DEFAULT_DNSSEC_ENABLED)),
+        (
+            "logQueriesEnabled",
+            flag(policy::DEFAULT_LOG_QUERIES_ENABLED),
+        ),
+        (
+            "logRepliesEnabled",
+            flag(policy::DEFAULT_LOG_REPLIES_ENABLED),
+        ),
+        ("prefetchEnabled", flag(policy::DEFAULT_PREFETCH_ENABLED)),
+        (
+            "serveExpiredEnabled",
+            flag(policy::DEFAULT_SERVE_EXPIRED_ENABLED),
+        ),
         (
             DOH_PROVIDERS_KEY,
             strings(&policy::DOH_DEFAULT_PROVIDER_IDS),
@@ -65,7 +76,10 @@ pub fn defaults() -> JsonObject {
             DOH_DISPATCH_MODE_KEY,
             RawJsonValue::String(policy::DOH_DEFAULT_DISPATCH_MODE.to_owned()),
         ),
-        ("dnsAnswerRefinementEnabled", flag(true)),
+        (
+            "dnsAnswerRefinementEnabled",
+            flag(policy::DEFAULT_DNS_ANSWER_REFINEMENT_ENABLED),
+        ),
         (HISTORY_ENABLED_KEY, flag(policy::HISTORY_DEFAULT_ENABLED)),
         (
             HISTORY_RETENTION_DAYS_KEY,
@@ -79,7 +93,10 @@ pub fn defaults() -> JsonObject {
             HISTORY_POPULAR_DAYS_KEY,
             number(policy::HISTORY_DEFAULT_POPULAR_DAYS),
         ),
-        ("blockDohDotEnabled", flag(false)),
+        (
+            "blockDohDotEnabled",
+            flag(policy::DEFAULT_BLOCK_DOH_DOT_ENABLED),
+        ),
         (
             REBINDING_PROTECTION_ENABLED_KEY,
             flag(policy::REBINDING_DEFAULT_ENABLED),
@@ -462,6 +479,79 @@ fn history_integer(
     }
 }
 
+/// Lenient reader of the four lookup-history keys for display, matching
+/// `QueryHistorySettings.persisted(in:)`. A missing or mistyped key falls back
+/// to its default; booleans are never accepted as integers and integers are
+/// never accepted as booleans; stored valid integers are returned as-is.
+pub fn parse_history_settings(document: &JsonObject) -> HistorySettings {
+    let enabled = match document.get(HISTORY_ENABLED_KEY) {
+        Some(RawJsonValue::Bool(value)) => *value,
+        _ => policy::HISTORY_DEFAULT_ENABLED,
+    };
+    let read_int = |key: &str, default: u32| -> i64 {
+        match document.get(key) {
+            Some(RawJsonValue::Number(number)) => {
+                number.to_exact_i64().unwrap_or_else(|| i64::from(default))
+            }
+            _ => i64::from(default),
+        }
+    };
+    HistorySettings {
+        enabled,
+        retention_days: read_int(
+            HISTORY_RETENTION_DAYS_KEY,
+            policy::HISTORY_DEFAULT_RETENTION_DAYS,
+        ),
+        popular_count: read_int(
+            HISTORY_POPULAR_COUNT_KEY,
+            policy::HISTORY_DEFAULT_POPULAR_COUNT,
+        ),
+        popular_days: read_int(
+            HISTORY_POPULAR_DAYS_KEY,
+            policy::HISTORY_DEFAULT_POPULAR_DAYS,
+        ),
+    }
+}
+
+/// Result of updating `retention_days` on [`HistorySettings`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryRetentionUpdate {
+    pub settings: HistorySettings,
+    pub popular_day_choices: Vec<i64>,
+}
+
+/// Applies `new_retention_days` to `settings`. `popular_day_choices` is
+/// [`policy::HISTORY_POPULAR_DAY_CHOICES`] filtered to `<= new_retention_days`.
+/// When `popular_days` exceeds `new_retention_days`, it is clamped to the last
+/// element of `popular_day_choices` (if any, otherwise kept unchanged).
+pub fn set_history_retention(
+    settings: HistorySettings,
+    new_retention_days: i64,
+) -> HistoryRetentionUpdate {
+    let popular_day_choices: Vec<i64> = policy::HISTORY_POPULAR_DAY_CHOICES
+        .into_iter()
+        .map(i64::from)
+        .filter(|&days| days <= new_retention_days)
+        .collect();
+    let popular_days = if settings.popular_days > new_retention_days {
+        popular_day_choices
+            .last()
+            .copied()
+            .unwrap_or(settings.popular_days)
+    } else {
+        settings.popular_days
+    };
+    HistoryRetentionUpdate {
+        settings: HistorySettings {
+            enabled: settings.enabled,
+            retention_days: new_retention_days,
+            popular_count: settings.popular_count,
+            popular_days,
+        },
+        popular_day_choices,
+    }
+}
+
 /// One allowlist entry, `id` in canonical uppercase form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllowedDomain {
@@ -526,6 +616,82 @@ fn allowed_domain(entry: &RawJsonValue) -> Option<AllowedDomain> {
         domain: domain.to_owned(),
         enabled: *enabled,
     })
+}
+
+/// Status of a domain against allowlist entries, matching LMDB `AllowlistDb`
+/// canonicalization and parent-domain coverage semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllowlistDomainStatus {
+    pub valid: bool,
+    pub is_covered: bool,
+    pub matching_entry_index: Option<usize>,
+}
+
+/// Validates and canonicalizes an allowlist domain to the lowercase ASCII key
+/// LMDB `AllowlistDb` stores: validates with `ui_validation::validate_domain(..., false)`,
+/// strips a leading `*.` and trailing root dot, and applies UTS-46 strict IDNA
+/// for non-ASCII names (matching `macdns-resolver`'s `DomainName::normalize`).
+pub fn canonicalize_allowlist_domain(raw: &str) -> Option<String> {
+    if ui_validation::validate_domain(raw, false).is_err() {
+        return None;
+    }
+    let canonical = if raw.starts_with("*.") {
+        let full = domain_name::canonicalize(raw, NameRole::OverrideOwner).ok()?;
+        full.strip_prefix("*.")?.to_owned()
+    } else {
+        domain_name::canonicalize(raw, NameRole::ForwardZone).ok()?
+    };
+    (!canonical.is_empty()).then_some(canonical)
+}
+
+/// Evaluates `domain` against allowlist `entries` (`(domain, enabled)`).
+///
+/// - Invalid `domain` returns `{ valid: false, is_covered: false, matching_entry_index: None }`.
+/// - `matching_entry_index` is the first entry (enabled or disabled) with the
+///   same canonical allowlist domain as `domain`.
+/// - `is_covered` is true when any enabled entry has the same canonical domain
+///   or is a multi-label parent domain of `domain` (bare single-label entries
+///   only match exact names, matching `AllowlistDb::check_with_parents`).
+pub fn allowlist_domain_status(domain: &str, entries: &[(String, bool)]) -> AllowlistDomainStatus {
+    let Some(query_canonical) = canonicalize_allowlist_domain(domain) else {
+        return AllowlistDomainStatus {
+            valid: false,
+            is_covered: false,
+            matching_entry_index: None,
+        };
+    };
+
+    let mut is_covered = false;
+    let mut matching_entry_index = None;
+
+    for (index, (entry_domain, enabled)) in entries.iter().enumerate() {
+        let Some(entry_canonical) = canonicalize_allowlist_domain(entry_domain) else {
+            continue;
+        };
+        let exact_match = query_canonical == entry_canonical;
+        if matching_entry_index.is_none() && exact_match {
+            matching_entry_index = Some(index);
+        }
+        if *enabled
+            && (exact_match
+                || (entry_canonical.contains('.')
+                    && has_label_suffix(&query_canonical, &entry_canonical)))
+        {
+            is_covered = true;
+        }
+    }
+
+    AllowlistDomainStatus {
+        valid: true,
+        is_covered,
+        matching_entry_index,
+    }
+}
+
+fn has_label_suffix(domain: &str, base: &str) -> bool {
+    domain.len() > base.len()
+        && domain.ends_with(base)
+        && domain.as_bytes()[domain.len() - base.len() - 1] == b'.'
 }
 
 #[cfg(test)]

@@ -5,27 +5,59 @@ import Foundation
 import Shared
 import SwiftUI
 
-/// How one lookup ended, with the same rules as the history `result` filter.
-enum QueryOutcome: CaseIterable, Equatable {
-    case answered, blocked, notFound, failed
+/// How one lookup ended, classified by `macdns-agent` (`history_classify_outcomes`,
+/// `history_dominant_outcome`) with the same rules as the history `result` filter.
+enum QueryOutcome: String, Equatable {
+    case answered
+    case blocked
+    case notFound
+    case failed
+    case other
 
-    init(route: String, rcode: Int) {
-        switch (route, rcode) {
-        case ("blocked", _), ("rebinding", _): self = .blocked
-        case ("failed", _), ("invalid", _): self = .failed
-        case (_, 0): self = .answered
-        case (_, 3): self = .notFound
-        default: self = .failed
+    /// The four summary buckets rendered in Summary's Answers card.
+    static let summaryCases: [QueryOutcome] = [.answered, .blocked, .notFound, .failed]
+
+    static func classify(
+        entries: [(route: String, rcode: Int)],
+        dylib: CoreDylib = .shared
+    ) -> [QueryOutcome] {
+        let op = "history_classify_outcomes"
+        let wireEntries = entries.map { ["route": $0.route, "rcode": $0.rcode] as [String: Any] }
+        let meta: [String: Any] = ["op": op, "entries": wireEntries]
+        guard case .success(let data) = AgentOp.run(meta, dylib: dylib),
+            case .success(let rawOutcomes) = ConfigOp.strings(data, "outcomes", op: op),
+            rawOutcomes.count == entries.count
+        else {
+            return Array(repeating: .other, count: entries.count)
         }
+        let parsed = rawOutcomes.compactMap(QueryOutcome.init(rawValue:))
+        guard parsed.count == entries.count else {
+            return Array(repeating: .other, count: entries.count)
+        }
+        return parsed
+    }
+
+    static func classify(route: String, rcode: Int, dylib: CoreDylib = .shared) -> QueryOutcome {
+        classify(entries: [(route: route, rcode: rcode)], dylib: dylib).first ?? .other
     }
 
     /// The result most of a host's lookups had. Ties go to the earlier case.
-    static func dominant(in host: QueryHistoryTopHosts.Host) -> QueryOutcome {
-        let answered = max(0, host.count - host.blocked - host.notFound - host.failed)
-        let counts: [(QueryOutcome, Int)] = [
-            (.answered, answered), (.blocked, host.blocked), (.notFound, host.notFound), (.failed, host.failed),
+    static func dominant(
+        in host: QueryHistoryTopHosts.Host,
+        dylib: CoreDylib = .shared
+    ) -> QueryOutcome {
+        let op = "history_dominant_outcome"
+        let meta: [String: Any] = [
+            "op": op,
+            "count": host.count,
+            "blocked": host.blocked,
+            "not_found": host.notFound,
+            "failed": host.failed,
         ]
-        return counts.reduce(counts[0]) { $1.1 > $0.1 ? $1 : $0 }.0
+        return
+            (try? AgentOp.run(meta, dylib: dylib)
+            .flatMap { ConfigOp.choice($0, "outcome", op: op) as Result<QueryOutcome, ConfigOpError> }
+            .get()) ?? .answered
     }
 
     var title: String {
@@ -34,6 +66,7 @@ enum QueryOutcome: CaseIterable, Equatable {
         case .blocked: return "Blocked"
         case .notFound: return "Not Found"
         case .failed: return "Failed"
+        case .other: return "Other"
         }
     }
 
@@ -43,6 +76,7 @@ enum QueryOutcome: CaseIterable, Equatable {
         case .blocked: return .statusCritical
         case .notFound: return .statusCaution
         case .failed: return .historyFailed
+        case .other: return .settingsSecondaryText
         }
     }
 }
@@ -119,18 +153,38 @@ enum QueriesFormat {
     }
 
     /// The three biggest sources of a host's answers, providers by name, with shares.
-    static func answerSources(routes: [String: Int], providers: [QueryHistoryHostDetail.ProviderCount]) -> String {
-        let total = routes.values.reduce(0, +)
-        var parts: [(name: String, count: Int)] = []
-        for (route, count) in routes where count > 0 {
-            if route == "provider", !providers.isEmpty {
-                parts += providers.map { ($0.name, $0.count) }
-            } else {
-                parts.append((answeredBy(route: route, provider: ""), count))
-            }
+    static func answerSources(
+        routes: [String: Int],
+        providers: [QueryHistoryHostDetail.ProviderCount],
+        dylib: CoreDylib = .shared
+    ) -> String {
+        let op = "history_answer_sources"
+        let wireProviders = providers.map { ["name": $0.name, "count": $0.count] as [String: Any] }
+        let meta: [String: Any] = [
+            "op": op,
+            "routes": routes,
+            "providers": wireProviders,
+        ]
+        guard case .success(let data) = AgentOp.run(meta, dylib: dylib),
+            let rawSources = data["sources"] as? [[String: Any]]
+        else {
+            return ""
         }
-        parts.sort { $0.count != $1.count ? $0.count > $1.count : $0.name < $1.name }
-        return parts.prefix(3).map { "\($0.name) \(share($0.count, of: total))" }.joined(separator: " · ")
+        var parts: [String] = []
+        parts.reserveCapacity(rawSources.count)
+        for item in rawSources {
+            guard let kind = item["kind"] as? String,
+                let name = item["name"] as? String,
+                case .success(let percent) = ConfigOp.integer(item, "percent", op: op),
+                case .success(let underOnePercent) = ConfigOp.boolean(item, "under_one_percent", op: op)
+            else {
+                return ""
+            }
+            let displayName = kind == "route" ? answeredBy(route: name, provider: "") : name
+            let shareText = underOnePercent ? "<1%" : "\(percent)%"
+            parts.append("\(displayName) \(shareText)")
+        }
+        return parts.joined(separator: " · ")
     }
 
     static func recordType(_ qtype: Int) -> String {

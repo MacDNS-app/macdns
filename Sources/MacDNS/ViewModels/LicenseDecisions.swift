@@ -5,8 +5,10 @@ import Foundation
 import Shared
 
 /// The App's license decisions, made by the core (`enable_gate`,
-/// `first_run_enable_gate`, `activation_feedback` and `license_attention` of
-/// `dns_license_eval_json`, `Tests/Fixtures/license-abi/README.md`).
+/// `first_run_enable_gate`, `activation_feedback`, `license_attention`,
+/// `load_failure_resolution`, `wake_lifecycle_action` and
+/// `expiration_notification_plan` of `dns_license_eval_json`,
+/// `Tests/Fixtures/license-abi/README.md`).
 ///
 /// The Agent owns every license verdict. When the core cannot answer, Enable
 /// is never refused, because the Agent decides and a fresh install must reach
@@ -49,6 +51,32 @@ enum LicenseDecisions {
         return (try? answer.get()) ?? (succeeded: false, reloadLicense: true)
     }
 
+    enum LoadFailureResolution: String, Equatable {
+        case useRefreshed = "use_refreshed"
+        case readFileFallback = "read_file_fallback"
+        case keepLastAuthoritative = "keep_last_authoritative"
+        case failClosed = "fail_closed"
+    }
+
+    struct ScheduledReminder: Equatable {
+        enum Kind: String, Equatable {
+            case trial
+            case license
+        }
+
+        enum Threshold: String, Equatable {
+            case hours24 = "24h"
+            case hours12 = "12h"
+            case hours2 = "2h"
+            case now
+        }
+
+        let id: String
+        let kind: Kind
+        let threshold: Threshold
+        let timeInterval: TimeInterval
+    }
+
     /// Whether Settings flags the license for the user to act on.
     static func needsAttention(_ status: LicenseStatus?, dylib: CoreDylib = .shared) -> Bool {
         let op = "license_attention"
@@ -56,6 +84,101 @@ enum LicenseDecisions {
         return
             (try? LicenseOp.run(meta, dylib: dylib).flatMap { LicenseOp.boolean($0, "needs_attention", op: op) }
             .get()) ?? false
+    }
+
+    /// How a failed or refreshed license load resolves. Fails closed if the
+    /// core cannot answer.
+    static func loadFailureResolution(
+        hasRefreshed: Bool,
+        hasLastAuthoritative: Bool,
+        canUseFileFallback: Bool,
+        dylib: CoreDylib = .shared
+    ) -> LoadFailureResolution {
+        let op = "load_failure_resolution"
+        let meta: [String: Any] = [
+            "op": op,
+            "has_refreshed": hasRefreshed,
+            "has_last_authoritative": hasLastAuthoritative,
+            "can_use_file_fallback": canUseFileFallback,
+        ]
+        return
+            (try? LicenseOp.run(meta, dylib: dylib)
+            .flatMap { ConfigOp.choice($0, "action", op: op) as Result<LoadFailureResolution, ConfigOpError> }
+            .get()) ?? .failClosed
+    }
+
+    /// Whether a license-change wake-up applies, and which lifecycle action it
+    /// asks the App to take.
+    static func wakeLifecycleAction(
+        isServiceAllowed: Bool,
+        isEnabled: Bool,
+        isStoppingDNS: Bool,
+        generationsCurrent: Bool,
+        allowsLifecycleActions: Bool,
+        dylib: CoreDylib = .shared
+    ) -> (shouldApply: Bool, action: LicenseStatusLifecycleAction) {
+        let op = "wake_lifecycle_action"
+        let meta: [String: Any] = [
+            "op": op,
+            "is_service_allowed": isServiceAllowed,
+            "is_enabled": isEnabled,
+            "is_stopping_dns": isStoppingDNS,
+            "generations_current": generationsCurrent,
+            "allows_lifecycle_actions": allowsLifecycleActions,
+        ]
+        let answer = LicenseOp.run(meta, dylib: dylib).flatMap { data in
+            LicenseOp.boolean(data, "should_apply", op: op).flatMap { shouldApply in
+                (ConfigOp.choice(data, "action", op: op) as Result<LicenseStatusLifecycleAction, ConfigOpError>)
+                    .map { (shouldApply, $0) }
+            }
+        }
+        return (try? answer.get()) ?? (shouldApply: false, action: .none)
+    }
+
+    /// Which pending reminder identifiers to clear and which future reminders
+    /// to schedule for a license at `now`.
+    static func expirationNotificationPlan(
+        status: LicenseStatus?,
+        expiresAt: Date?,
+        now: Date,
+        dylib: CoreDylib = .shared
+    ) -> (removeIds: [String], notifications: [ScheduledReminder]) {
+        let op = "expiration_notification_plan"
+        let meta: [String: Any] = [
+            "op": op,
+            "status": status?.rawValue ?? NSNull(),
+            "expires_at": expiresAt.map { $0.timeIntervalSince1970 as Any } ?? NSNull(),
+            "now": now.timeIntervalSince1970,
+        ]
+        guard case .success(let data) = LicenseOp.run(meta, dylib: dylib),
+            case .success(let removeIds) = ConfigOp.strings(data, "remove_ids", op: op),
+            let rawNotifications = data["notifications"] as? [[String: Any]]
+        else {
+            return (removeIds: [], notifications: [])
+        }
+        var reminders: [ScheduledReminder] = []
+        reminders.reserveCapacity(rawNotifications.count)
+        for item in rawNotifications {
+            guard let id = item["id"] as? String,
+                case .success(let kind) =
+                    ConfigOp.choice(item, "kind", op: op) as Result<ScheduledReminder.Kind, ConfigOpError>,
+                case .success(let threshold) =
+                    ConfigOp.choice(item, "threshold", op: op) as Result<ScheduledReminder.Threshold, ConfigOpError>,
+                let intervalNumber = item["time_interval"] as? NSNumber,
+                CFGetTypeID(intervalNumber) != CFBooleanGetTypeID()
+            else {
+                return (removeIds: [], notifications: [])
+            }
+            reminders.append(
+                ScheduledReminder(
+                    id: id,
+                    kind: kind,
+                    threshold: threshold,
+                    timeInterval: intervalNumber.doubleValue
+                )
+            )
+        }
+        return (removeIds: removeIds, notifications: reminders)
     }
 
     private static func wire(_ info: LicenseInfo) -> [String: Any] {

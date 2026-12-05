@@ -153,4 +153,4 @@ pub(crate) fn value_depth(value: &Value) -> usize {
 
 // ---- Blocklist transaction (3 ops) -------------------------------------------
 
-// ---- Runtime state snapshot (2 ops) ------------------------------------------
+// ---- Runtime state snapshot (1 op) -------------------------------------------

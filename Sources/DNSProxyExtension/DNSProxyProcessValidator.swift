@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import Darwin
 import Foundation
-import Security
 
 #if canImport(SharedExtensionKit)
     // SPM builds this as a module for the tests. The shipped providers compile
@@ -29,11 +27,6 @@ typealias DNSProxyValidationCache = MacDNSValidationCache<DNSProxyProcessCacheKe
 /// decision.
 final class DNSProxyProcessValidator {
 
-    private struct ResolvedProcess {
-        let canonicalPath: String?
-        let role: DNSProxyProcessRole?
-    }
-
     private let cache: DNSProxyValidationCache
     private let expectedTeamIdentifier: String?
 
@@ -42,7 +35,7 @@ final class DNSProxyProcessValidator {
         cacheCapacity: Int = 256
     ) {
         self.expectedTeamIdentifier =
-            expectedTeamIdentifier ?? Self.ownTeamIdentifier()
+            expectedTeamIdentifier ?? MacDNSProcessSigning.ownTeamIdentifier()
         self.cache = Self.makeCache(maxEntries: cacheCapacity)
     }
 
@@ -65,26 +58,23 @@ final class DNSProxyProcessValidator {
         sourceUniqueIdentifier: Data?
     ) -> Bool {
         guard let expectedTeamIdentifier else { return false }
-        guard let auditToken, auditToken.count == MemoryLayout<audit_token_t>.size
+        guard let auditToken,
+            let identity = MacDNSAuditTokenIdentity(auditToken: auditToken)
         else {
             return false
         }
         guard let sourceUniqueIdentifier else { return false }
 
-        var token = audit_token_t()
-        _ = withUnsafeMutableBytes(of: &token) { raw in
-            auditToken.copyBytes(to: raw)
+        let canonicalPath = MacDNSProcessSigning.resolveCanonicalPath(auditToken: auditToken)
+        let resolvedRole = canonicalPath.flatMap {
+            DNSProxyBypassableRoles.role(forCanonicalPath: $0)
         }
 
-        let resolvedProcess = resolveProcess(token: &token)
-
-        // Field layout per <bsm/libbsm.h>: val[5] is the PID and val[7] is the
-        // PID generation. Reading them directly avoids linking libbsm.
         let key = DNSProxyProcessCacheKey(
-            pid: Int32(bitPattern: token.val.5),
-            pidVersion: Int32(bitPattern: token.val.7),
+            pid: identity.pid,
+            pidVersion: identity.pidVersion,
             sourceIdentifier: sourceUniqueIdentifier,
-            resolvedRole: resolvedProcess.role,
+            resolvedRole: resolvedRole,
             claimedSigningIdentifier: claimedSigningIdentifier
         )
         if let cached = cache.value(for: key) {
@@ -93,7 +83,8 @@ final class DNSProxyProcessValidator {
 
         let evidence = gatherEvidence(
             claimedSigningIdentifier: claimedSigningIdentifier,
-            resolvedProcess: resolvedProcess,
+            canonicalPath: canonicalPath,
+            resolvedRole: resolvedRole,
             sourceUniqueIdentifier: sourceUniqueIdentifier,
             expectedTeamIdentifier: expectedTeamIdentifier
         )
@@ -110,46 +101,24 @@ final class DNSProxyProcessValidator {
         for role: DNSProxyProcessRole,
         expectedTeamIdentifier: String
     ) -> String {
-        #"anchor apple generic and identifier "\#(role.signingIdentifier)" and certificate leaf[subject.OU] = "\#(expectedTeamIdentifier)""#
-    }
-
-    private func resolveProcess(token: inout audit_token_t) -> ResolvedProcess {
-        // Resolve the path from the audit token, not the bare PID, so a reused
-        // PID cannot point validation at a different process.
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) * 4)
-        let length = proc_pidpath_audittoken(
-            &token,
-            &buffer,
-            UInt32(buffer.count)
-        )
-
-        guard length > 0, let rawPath = String(validatingUTF8: buffer) else {
-            return ResolvedProcess(canonicalPath: nil, role: nil)
-        }
-
-        let canonicalPath = URL(fileURLWithPath: rawPath)
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
-        return ResolvedProcess(
-            canonicalPath: canonicalPath,
-            role: DNSProxyBypassableRoles.role(forCanonicalPath: canonicalPath)
+        MacDNSProcessSigning.requirementString(
+            for: role,
+            expectedTeamIdentifier: expectedTeamIdentifier
         )
     }
 
     private func gatherEvidence(
         claimedSigningIdentifier: String,
-        resolvedProcess: ResolvedProcess,
+        canonicalPath: String?,
+        resolvedRole: DNSProxyProcessRole?,
         sourceUniqueIdentifier: Data,
         expectedTeamIdentifier: String
     ) -> DNSProxyPassthroughEvidence {
-        guard let canonicalPath = resolvedProcess.canonicalPath,
-            let role = resolvedProcess.role
-        else {
+        guard let canonicalPath, let role = resolvedRole else {
             return DNSProxyPassthroughEvidence(
                 claimedSigningIdentifier: claimedSigningIdentifier,
                 hasAuditToken: true,
-                resolvedRole: resolvedProcess.role,
+                resolvedRole: resolvedRole,
                 staticSigningIdentifier: nil,
                 staticTeamIdentifier: nil,
                 staticCodeValid: false,
@@ -157,8 +126,8 @@ final class DNSProxyProcessValidator {
             )
         }
 
-        let signature = signingInformation(
-            forPath: canonicalPath,
+        let signature = MacDNSProcessSigning.verifyStaticCode(
+            canonicalPath: canonicalPath,
             role: role,
             expectedTeamIdentifier: expectedTeamIdentifier
         )
@@ -168,96 +137,8 @@ final class DNSProxyProcessValidator {
             resolvedRole: role,
             staticSigningIdentifier: signature.signingIdentifier,
             staticTeamIdentifier: signature.teamIdentifier,
-            staticCodeValid: signature.valid,
+            staticCodeValid: signature.signatureValid,
             sourceCDHashMatches: signature.cdHashes.contains(sourceUniqueIdentifier)
         )
-    }
-
-    private func signingInformation(
-        forPath path: String,
-        role: DNSProxyProcessRole,
-        expectedTeamIdentifier: String
-    ) -> (
-        signingIdentifier: String?, teamIdentifier: String?, valid: Bool,
-        cdHashes: [Data]
-    ) {
-        var staticCode: SecStaticCode?
-        guard
-            SecStaticCodeCreateWithPath(
-                URL(fileURLWithPath: path) as CFURL,
-                SecCSFlags(),
-                &staticCode
-            ) == errSecSuccess,
-            let staticCode
-        else {
-            return (nil, nil, false, [])
-        }
-
-        var infoRef: CFDictionary?
-        guard
-            SecCodeCopySigningInformation(
-                staticCode,
-                SecCSFlags(rawValue: kSecCSSigningInformation),
-                &infoRef
-            ) == errSecSuccess,
-            let info = infoRef as? [String: Any]
-        else {
-            return (nil, nil, false, [])
-        }
-
-        let signingIdentifier = info[kSecCodeInfoIdentifier as String] as? String
-        let teamIdentifier = info[kSecCodeInfoTeamIdentifier as String] as? String
-        let cdHashes = (info[kSecCodeInfoCdHashes as String] as? [Data]) ?? []
-        let requirementString = Self.requirementString(
-            for: role,
-            expectedTeamIdentifier: expectedTeamIdentifier
-        )
-        var requirement: SecRequirement?
-        guard
-            SecRequirementCreateWithString(
-                requirementString as CFString,
-                SecCSFlags(),
-                &requirement
-            ) == errSecSuccess,
-            let requirement
-        else {
-            return (signingIdentifier, teamIdentifier, false, cdHashes)
-        }
-
-        let valid =
-            SecStaticCodeCheckValidity(
-                staticCode,
-                SecCSFlags(),
-                requirement
-            ) == errSecSuccess
-
-        return (signingIdentifier, teamIdentifier, valid, cdHashes)
-    }
-
-    private static func ownTeamIdentifier() -> String? {
-        var staticCode: SecStaticCode?
-        guard
-            SecStaticCodeCreateWithPath(
-                Bundle.main.bundleURL as CFURL,
-                SecCSFlags(),
-                &staticCode
-            ) == errSecSuccess,
-            let staticCode
-        else {
-            return nil
-        }
-
-        var infoRef: CFDictionary?
-        guard
-            SecCodeCopySigningInformation(
-                staticCode,
-                SecCSFlags(rawValue: kSecCSSigningInformation),
-                &infoRef
-            ) == errSecSuccess,
-            let info = infoRef as? [String: Any]
-        else {
-            return nil
-        }
-        return info[kSecCodeInfoTeamIdentifier as String] as? String
     }
 }

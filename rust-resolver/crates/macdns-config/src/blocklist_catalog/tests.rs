@@ -235,3 +235,13 @@ fn each_level_blocks_with_the_scheduler_files() {
     assert_eq!(files("misc", "urlshortener"), ["popupads", "urlshortener"]);
     assert_eq!(files("misc", "doh"), ["popupads", "urlshortener", "doh"]);
 }
+
+#[test]
+fn binary_categories_are_adult_and_social() {
+    let binary: Vec<&str> = Category::ALL
+        .iter()
+        .filter(|category| category.is_binary())
+        .map(|category| category.identifier())
+        .collect();
+    assert_eq!(binary, ["adult", "social"]);
+}

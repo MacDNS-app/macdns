@@ -2230,7 +2230,7 @@ fn fail_safe_forwarding_generation_bump_after_dhcp_bump_never_regresses() {
 }
 
 #[test]
-fn blocklist_beyond_f64_is_preserved_on_bootstrap_and_refused_by_restore_legacy_read_and_save() {
+fn blocklist_beyond_f64_is_preserved_on_bootstrap_and_refused_by_restore_and_save() {
     let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
 
@@ -2243,9 +2243,6 @@ fn blocklist_beyond_f64_is_preserved_on_bootstrap_and_refused_by_restore_legacy_
         std::fs::read_to_string(h.engine.state_file()).unwrap(),
         fixture
     );
-
-    // Legacy getFullConfig refuses the unreadable blocklist document.
-    assert!(h.engine.get_full_config_json().is_none());
 
     // Restore refuses to treat an unreadable blocklist document as enabled.
     assert_eq!(h.engine.begin_restore_if_enabled(), None);
@@ -2263,7 +2260,7 @@ fn blocklist_beyond_f64_is_preserved_on_bootstrap_and_refused_by_restore_legacy_
 }
 
 #[test]
-fn unknown_field_beyond_f64_stays_readable_across_restore_legacy_read_and_save() {
+fn unknown_field_beyond_f64_stays_readable_across_restore_read_and_save() {
     let _tx_lock = SAVE_TX_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let h = TestHarness::new(NetworkReadyGate::already_ready(), false);
 
@@ -2271,13 +2268,17 @@ fn unknown_field_beyond_f64_stays_readable_across_restore_legacy_read_and_save()
     h.write_state(fixture);
 
     h.engine.bootstrap_required_files();
-    let legacy_json = h
-        .engine
-        .get_full_config_json()
-        .expect("unknown key beyond f64 must stay readable via legacy getFullConfig");
-    let legacy: Value = serde_json::from_str(&legacy_json).unwrap();
-    assert_eq!(legacy["isEnabled"], json!(true));
-    assert!(legacy.get("future").is_none());
+    let wire: Value = serde_json::from_str(&h.engine.read_full_config_wire_json()).unwrap();
+    assert_eq!(wire["status"], json!("loaded"));
+    let config_bytes = macdns_config::base64::decode(
+        wire["configJSON"]
+            .as_str()
+            .expect("configJSON must be present"),
+    )
+    .expect("configJSON must be valid base64");
+    let config: Value = serde_json::from_slice(&config_bytes).unwrap();
+    assert_eq!(config["isEnabled"], json!(true));
+    assert!(config.get("future").is_none());
 
     let restore = h
         .engine
@@ -2286,7 +2287,7 @@ fn unknown_field_beyond_f64_stays_readable_across_restore_legacy_read_and_save()
     h.engine.abort_restore();
     assert_eq!(restore.captured_lifecycle_generation, 0);
 
-    let current_rev = legacy["configRevision"].as_i64().unwrap();
+    let current_rev = config["configRevision"].as_i64().unwrap();
     let save_payload = json!({
         "configRevision": current_rev,
         "isEnabled": false,

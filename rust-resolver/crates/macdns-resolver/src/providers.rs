@@ -2291,7 +2291,7 @@ fn provider_spec_for_id(id: DoHProviderId) -> ProviderSpec {
                 IpAddr::V6("2606:4700:4700::1111".parse().unwrap()),
                 IpAddr::V6("2606:4700:4700::1001".parse().unwrap()),
             ],
-            tls: "cloudflare-dns.com",
+            tls: macdns_config::policy_metadata::DOH_HOST_CLOUDFLARE,
             path: "/dns-query",
         },
         DoHProviderId::Google => ProviderSpec {
@@ -2303,7 +2303,7 @@ fn provider_spec_for_id(id: DoHProviderId) -> ProviderSpec {
                 IpAddr::V6("2001:4860:4860::8888".parse().unwrap()),
                 IpAddr::V6("2001:4860:4860::8844".parse().unwrap()),
             ],
-            tls: "dns.google",
+            tls: macdns_config::policy_metadata::DOH_HOST_GOOGLE,
             path: "/dns-query",
         },
         DoHProviderId::Quad9 => ProviderSpec {
@@ -2315,7 +2315,7 @@ fn provider_spec_for_id(id: DoHProviderId) -> ProviderSpec {
                 IpAddr::V6("2620:fe::fe".parse().unwrap()),
                 IpAddr::V6("2620:fe::9".parse().unwrap()),
             ],
-            tls: "dns.quad9.net",
+            tls: macdns_config::policy_metadata::DOH_HOST_QUAD9,
             path: "/dns-query",
         },
     }

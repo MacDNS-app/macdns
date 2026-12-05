@@ -6,86 +6,11 @@ import XCTest
 
 @testable import MacDNS
 
+/// Swift approval-recovery policies for Content Filter and DNS Proxy. The
+/// `ContentFilterActivationPolicy.shouldKeepEnabled` rule lives in
+/// `macdns-agent` (`content_filter_should_keep_enabled`) and is pinned by
+/// `AgentOpContractTests`.
 final class ContentFilterActivationPolicyTests: XCTestCase {
-    func testKeepsFilterEnabledOnlyWhenDNSProtectionIsFullyActive() {
-        XCTAssertTrue(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: true
-            ).shouldKeepEnabled
-        )
-    }
-
-    func testDoesNotKeepFilterEnabledWhenDNSProxyIsInactive() {
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: false,
-                captiveMode: .none,
-                licenseValid: true
-            ).shouldKeepEnabled
-        )
-    }
-
-    func testDoesNotKeepFilterEnabledWhenResolverIsStopped() {
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: false,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: true
-            ).shouldKeepEnabled
-        )
-    }
-
-    func testDoesNotKeepFilterEnabledDuringApprovedBypassOrInvalidLicense() {
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .approvedFullBypass,
-                licenseValid: true
-            ).shouldKeepEnabled
-        )
-
-        XCTAssertFalse(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .none,
-                licenseValid: false
-            ).shouldKeepEnabled
-        )
-    }
-
-    /// The constrained captive-compatibility mode still routes every query
-    /// through the DNS Proxy, so DoH/DoT must stay blocked. Only an explicitly
-    /// approved full bypass may switch the Content Filter off.
-    func testCaptiveCompatibilityRetainsDoHDoTBlocking() {
-        XCTAssertTrue(
-            ContentFilterActivationPolicy(
-                blockDohDotEnabled: true,
-                isEnabled: true,
-                servicesRunning: true,
-                dnsProxyEnabled: true,
-                captiveMode: .scopedForwarding,
-                licenseValid: true
-            ).shouldKeepEnabled
-        )
-    }
-
     func testRetriesFilterEnableWhenApprovalClearsAndFilterShouldBeEnabled() {
         let policy = ContentFilterApprovalRecoveryPolicy(
             proxyNeedsApproval: false,

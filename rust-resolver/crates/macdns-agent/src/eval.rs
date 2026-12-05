@@ -10,10 +10,15 @@
 //! so they stay out of this export.
 
 use crate::abi::{error_envelope, parse_part, value_depth, ProtocolError, ProtocolErrorCode};
-use crate::history_view::{self, HistoryRange, LogFilter, ResultFilter, Zoom, ZoomSpan};
+use crate::history_view::{
+    self, ActivityEntryInput, HistoryRange, LogFilter, ProviderCountInput, ResultFilter, Zoom,
+    ZoomSpan,
+};
+use crate::policies;
 use crate::protection_status::{
     self, ConfigurationAvailability, ProtectionStatusInput, ProviderState,
 };
+use macdns_captive::decision::CaptivePortalCompatibilityMode;
 use macdns_config::json_codec::{JsonObject, RawJsonValue};
 use serde_json::{json, Value};
 
@@ -23,7 +28,7 @@ type OpResult = Result<Value, ProtocolError>;
 
 /// Every op this export answers.
 #[cfg(feature = "test-hooks")]
-pub const OPS: [&str; 8] = [
+pub const OPS: [&str; 14] = [
     "protection_status",
     "history_zoom_into",
     "history_single_lookups_expired",
@@ -32,6 +37,12 @@ pub const OPS: [&str; 8] = [
     "history_merge_newest_log",
     "history_adds_newer_log",
     "history_older_log_request",
+    "history_classify_outcomes",
+    "history_dominant_outcome",
+    "history_answer_sources",
+    "history_activity_summary",
+    "content_filter_should_keep_enabled",
+    "runtime_state_needs_refresh",
 ];
 
 /// Answers one `{"op": ...}` call with `{"ok": true, "data": ...}`, or
@@ -97,6 +108,35 @@ fn eval(meta: Option<&[u8]>) -> OpResult {
             &["before_id", "page_size", "loaded_with", "current"],
             op_older_log_request,
         ),
+        "history_classify_outcomes" => (&["entries"], op_classify_outcomes),
+        "history_dominant_outcome" => (
+            &["count", "blocked", "not_found", "failed"],
+            op_dominant_outcome,
+        ),
+        "history_answer_sources" => (&["routes", "providers"], op_answer_sources),
+        "history_activity_summary" => (&["category_filter", "entries"], op_activity_summary),
+        "content_filter_should_keep_enabled" => (
+            &[
+                "block_doh_dot_enabled",
+                "is_enabled",
+                "services_running",
+                "dns_proxy_enabled",
+                "captive_mode",
+                "license_valid",
+            ],
+            op_content_filter_should_keep_enabled,
+        ),
+        "runtime_state_needs_refresh" => (
+            &[
+                "has_state",
+                "transition_in_progress",
+                "services_running",
+                "captive_portal_detected",
+                "proxy_interception_state",
+                "proxy_interception_reason",
+            ],
+            op_runtime_state_needs_refresh,
+        ),
         _ => {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::UnknownOp,
@@ -158,6 +198,52 @@ fn nullable_integer(obj: &JsonObject, key: &str) -> Result<Option<i64>, Protocol
     match field(obj, key)? {
         RawJsonValue::Null => Ok(None),
         value => integer_value(value, key).map(Some),
+    }
+}
+
+/// Exactly `fields`: used for nested objects where `"op"` is not special.
+fn expect_exact_fields(
+    obj: &JsonObject,
+    fields: &[&str],
+    context: &str,
+) -> Result<(), ProtocolError> {
+    if let Some((key, _)) = obj.iter().find(|(key, _)| !fields.contains(key)) {
+        return Err(ProtocolError::invalid_argument(format!(
+            "unexpected key in {context}: {key}"
+        )));
+    }
+    if let Some(missing) = fields.iter().find(|field| obj.get(field).is_none()) {
+        return Err(ProtocolError::invalid_argument(format!(
+            "{context}.{missing} is required"
+        )));
+    }
+    Ok(())
+}
+
+fn string<'a>(obj: &'a JsonObject, key: &str) -> Result<&'a str, ProtocolError> {
+    match field(obj, key)? {
+        RawJsonValue::String(value) => Ok(value.as_str()),
+        _ => Err(ProtocolError::invalid_argument(format!(
+            "{key} must be a string"
+        ))),
+    }
+}
+
+fn array<'a>(obj: &'a JsonObject, key: &str) -> Result<&'a [RawJsonValue], ProtocolError> {
+    match field(obj, key)? {
+        RawJsonValue::Array(items) => Ok(items.as_slice()),
+        _ => Err(ProtocolError::invalid_argument(format!(
+            "{key} must be an array"
+        ))),
+    }
+}
+
+fn parse_captive_mode(raw: &str) -> Option<CaptivePortalCompatibilityMode> {
+    match raw {
+        "none" => Some(CaptivePortalCompatibilityMode::None),
+        "scoped_forwarding" => Some(CaptivePortalCompatibilityMode::ScopedForwarding),
+        "approved_full_bypass" => Some(CaptivePortalCompatibilityMode::ApprovedFullBypass),
+        _ => None,
     }
 }
 
@@ -338,4 +424,112 @@ fn op_older_log_request(meta: &JsonObject) -> OpResult {
         })
     });
     Ok(json!({ "request": request }))
+}
+
+fn op_classify_outcomes(meta: &JsonObject) -> OpResult {
+    let items = array(meta, "entries")?;
+    let mut outcomes = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = object(item, "entries[]")?;
+        expect_exact_fields(entry, &["route", "rcode"], "entries[]")?;
+        let route = string(entry, "route")?;
+        let rcode = integer(entry, "rcode")?;
+        outcomes.push(history_view::classify_outcome(route, rcode));
+    }
+    Ok(json!({ "outcomes": outcomes }))
+}
+
+fn op_dominant_outcome(meta: &JsonObject) -> OpResult {
+    let outcome = history_view::dominant_outcome(
+        integer(meta, "count")?,
+        integer(meta, "blocked")?,
+        integer(meta, "not_found")?,
+        integer(meta, "failed")?,
+    );
+    Ok(json!({ "outcome": outcome }))
+}
+
+fn op_answer_sources(meta: &JsonObject) -> OpResult {
+    let routes_obj = object(field(meta, "routes")?, "routes")?;
+    let mut routes = Vec::with_capacity(routes_obj.len());
+    for (route, value) in routes_obj.iter() {
+        routes.push(((*route).to_owned(), integer_value(value, "routes")?));
+    }
+    let provider_items = array(meta, "providers")?;
+    let mut providers = Vec::with_capacity(provider_items.len());
+    for item in provider_items {
+        let provider = object(item, "providers[]")?;
+        expect_exact_fields(provider, &["name", "count"], "providers[]")?;
+        providers.push(ProviderCountInput {
+            name: string(provider, "name")?.to_owned(),
+            count: integer(provider, "count")?,
+        });
+    }
+    let summary = history_view::answer_sources(&routes, &providers);
+    let sources: Vec<Value> = summary
+        .sources
+        .into_iter()
+        .map(|source| {
+            json!({
+                "kind": source.kind.as_str(),
+                "name": source.name,
+                "count": source.count,
+                "percent": source.percent,
+                "under_one_percent": source.under_one_percent,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "total": summary.total,
+        "sources": sources,
+    }))
+}
+
+fn op_activity_summary(meta: &JsonObject) -> OpResult {
+    let category_filter = nullable_string(meta, "category_filter")?;
+    let entry_items = array(meta, "entries")?;
+    let mut entries = Vec::with_capacity(entry_items.len());
+    for item in entry_items {
+        let entry = object(item, "entries[]")?;
+        expect_exact_fields(entry, &["domain", "category", "block_count"], "entries[]")?;
+        entries.push(ActivityEntryInput {
+            domain: string(entry, "domain")?.to_owned(),
+            category: string(entry, "category")?.to_owned(),
+            block_count: integer(entry, "block_count")?,
+        });
+    }
+    let summary = history_view::activity_summary(category_filter, &entries);
+    Ok(json!({
+        "filtered_indices": summary.filtered_indices,
+        "domain_count": summary.domain_count,
+        "total_blocks": summary.total_blocks,
+        "top_category": summary.top_category,
+    }))
+}
+
+fn op_content_filter_should_keep_enabled(meta: &JsonObject) -> OpResult {
+    let keep_enabled = policies::content_filter_should_keep_enabled(
+        boolean(meta, "block_doh_dot_enabled")?,
+        boolean(meta, "is_enabled")?,
+        boolean(meta, "services_running")?,
+        boolean(meta, "dns_proxy_enabled")?,
+        choice(meta, "captive_mode", parse_captive_mode)?,
+        boolean(meta, "license_valid")?,
+    );
+    Ok(json!({ "keep_enabled": keep_enabled }))
+}
+
+fn op_runtime_state_needs_refresh(meta: &JsonObject) -> OpResult {
+    let provider = ProviderState::from_snapshot(
+        nullable_string(meta, "proxy_interception_state")?,
+        nullable_string(meta, "proxy_interception_reason")?,
+    );
+    let needs_refresh = protection_status::runtime_state_needs_refresh(
+        boolean(meta, "has_state")?,
+        boolean(meta, "transition_in_progress")?,
+        boolean(meta, "services_running")?,
+        boolean(meta, "captive_portal_detected")?,
+        provider,
+    );
+    Ok(json!({ "needs_refresh": needs_refresh }))
 }

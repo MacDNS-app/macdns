@@ -11,10 +11,9 @@ use crate::blocklist_ops::{
     BlocklistSettings, CategoryConfig,
 };
 use crate::policies::{
-    can_restore_after_license_check, captive_status_wire_string, generations_match,
-    history_settings_outcome, incomplete_rollback_recovery, license_status_change_action,
-    network_config_change_orchestrator, provider_knob_differs,
-    proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
+    can_restore_after_license_check, generations_match, history_settings_outcome,
+    incomplete_rollback_recovery, license_status_change_action, network_config_change_orchestrator,
+    provider_knob_differs, proxy_readiness_captive_bypass_actions, proxy_readiness_start_actions,
     proxy_readiness_stop_actions, resolver_options_from_config, should_reconcile_running_resolver,
     HistorySettingsOutcome, ProxyReadinessAction,
 };
@@ -22,7 +21,6 @@ use crate::traits::{AgentRuntimeStateSnapshot, ResolverLifecycleState};
 use crate::update_checker::{
     parse_appcast_version, UpdateInfo, CHECK_INTERVAL_SECS, INITIAL_RETRY_DELAYS,
 };
-use macdns_captive::connectivity::CaptivePortalStatus;
 use macdns_config::base64;
 use macdns_config::json_codec::{JsonObject, RawJsonValue};
 use serde_json::{json, Value};
@@ -90,7 +88,6 @@ pub(super) fn eval_inner(
             op_blocklist_same_configuration_ignoring_last_updated
         }
         "runtime_state_snapshot_wire_roundtrip" => op_runtime_state_snapshot_wire_roundtrip,
-        "captive_status_wire_string" => op_captive_status_wire_string,
         _ => {
             return Err(ProtocolError::new(
                 ProtocolErrorCode::UnknownOp,
@@ -99,7 +96,7 @@ pub(super) fn eval_inner(
         }
     };
 
-    // None of the 19 policy ops consume external doc1/doc2 slots; still validate
+    // None of the policy ops consume external doc1/doc2 slots; still validate
     // any supplied bytes so malformed payloads surface their exact protocol error.
     if let Some(d1) = doc1 {
         let _ = parse_part("doc1", d1, MAX_DOC_BYTES, MAX_DOC_DEPTH)?;
@@ -672,17 +669,4 @@ pub(super) fn op_runtime_state_snapshot_wire_roundtrip(
     }
 
     Ok(json!({ "wire_json": wire_json }))
-}
-
-pub(super) fn op_captive_status_wire_string(meta: &JsonObject) -> Result<Value, ProtocolError> {
-    check_allowed_keys(
-        meta,
-        &["op", "detector_status", "full_bypass_active", "forwarding"],
-    )?;
-    let detector_status = CaptivePortalStatus::from_wire(req_str(meta, "detector_status")?)
-        .ok_or_else(|| ProtocolError::invalid_argument("invalid meta.detector_status"))?;
-    let full_bypass_active = req_bool(meta, "full_bypass_active")?;
-    let forwarding = req_bool(meta, "forwarding")?;
-    let wire_string = captive_status_wire_string(detector_status, full_bypass_active, forwarding);
-    Ok(json!({ "wire_string": wire_string }))
 }

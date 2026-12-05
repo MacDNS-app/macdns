@@ -71,6 +71,17 @@ pub(crate) fn choice(
         })
 }
 
+/// A number whose exact value is an integer in `i64::MIN..=i64::MAX`.
+pub(crate) fn integer(meta: &JsonObject, field: &str) -> Result<i64, OpError> {
+    match meta.get(field) {
+        Some(RawJsonValue::Number(number)) => number
+            .to_exact_i64()
+            .ok_or_else(|| invalid(format!("meta.{field} must be an integer"))),
+        Some(_) => Err(invalid(format!("meta.{field} must be an integer"))),
+        None => Err(invalid(format!("meta.{field} is required"))),
+    }
+}
+
 /// A number whose exact value is an integer in `0..=i64::MAX`.
 pub(crate) fn non_negative_integer(meta: &JsonObject, field: &str) -> Result<i64, OpError> {
     match meta.get(field) {

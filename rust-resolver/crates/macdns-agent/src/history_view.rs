@@ -8,7 +8,9 @@
 //! buckets a period has, how far Show More goes, and when an automatic refresh
 //! or an older page keeps what is already loaded.
 
+use macdns_config::blocklist_catalog::Category;
 use macdns_config::policy_metadata::HISTORY_SINGLE_LOOKUP_DAYS;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most lookups or hosts one history request may ask for. The resolver's
 /// history query (`macdns-resolver/src/history/query.rs`) rejects a larger one.
@@ -218,6 +220,213 @@ pub fn older_log_filter<'a>(
     loaded_with.filter(|loaded| *loaded == current)
 }
 
+/// Classifies one lookup row's outcome, matching `OUTCOME_SQL` in
+/// `macdns-resolver/src/history/query.rs`.
+pub fn classify_outcome(route: &str, rcode: i64) -> &'static str {
+    if matches!(route, "blocked" | "rebinding") {
+        "blocked"
+    } else if matches!(route, "failed" | "invalid") || matches!(rcode, 2 | 5) {
+        "failed"
+    } else if rcode == 3 {
+        "notFound"
+    } else if rcode == 0 {
+        "answered"
+    } else {
+        "other"
+    }
+}
+
+/// Returns the outcome most of a host's lookups had. Ties go to the earlier
+/// case in `["answered", "blocked", "notFound", "failed"]`.
+pub fn dominant_outcome(count: i64, blocked: i64, not_found: i64, failed: i64) -> &'static str {
+    let answered = count
+        .saturating_sub(blocked)
+        .saturating_sub(not_found)
+        .saturating_sub(failed)
+        .max(0);
+    let counts = [
+        ("answered", answered),
+        ("blocked", blocked),
+        ("notFound", not_found),
+        ("failed", failed),
+    ];
+    let mut best = counts[0];
+    for candidate in &counts[1..] {
+        if candidate.1 > best.1 {
+            best = *candidate;
+        }
+    }
+    best.0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCountInput {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerSourceKind {
+    Provider,
+    Route,
+}
+
+impl AnswerSourceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Route => "route",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerSource {
+    pub kind: AnswerSourceKind,
+    pub name: String,
+    pub count: i64,
+    pub percent: i64,
+    pub under_one_percent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerSourcesSummary {
+    pub total: i64,
+    pub sources: Vec<AnswerSource>,
+}
+
+/// Top three answer sources for a host, expanding the `"provider"` route into
+/// individual providers when `providers` is non-empty.
+pub fn answer_sources(
+    routes: &[(String, i64)],
+    providers: &[ProviderCountInput],
+) -> AnswerSourcesSummary {
+    let total = routes
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .fold(0i64, |acc, (_, count)| acc.saturating_add(*count));
+
+    let mut parts: Vec<(AnswerSourceKind, &str, i64)> = Vec::new();
+    for (route, count) in routes {
+        if *count <= 0 {
+            continue;
+        }
+        if route == "provider" && !providers.is_empty() {
+            for provider in providers {
+                parts.push((
+                    AnswerSourceKind::Provider,
+                    provider.name.as_str(),
+                    provider.count,
+                ));
+            }
+        } else {
+            parts.push((AnswerSourceKind::Route, route.as_str(), *count));
+        }
+    }
+
+    parts.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+    });
+
+    let sources = parts
+        .into_iter()
+        .take(3)
+        .map(|(kind, name, count)| {
+            let percent = if count > 0 && total > 0 {
+                ((count as f64) / (total as f64) * 100.0).round() as i64
+            } else {
+                0
+            };
+            let under_one_percent =
+                count > 0 && total > 0 && i128::from(count) * 100 < i128::from(total);
+            AnswerSource {
+                kind,
+                name: name.to_owned(),
+                count,
+                percent,
+                under_one_percent,
+            }
+        })
+        .collect();
+
+    AnswerSourcesSummary { total, sources }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityEntryInput {
+    pub domain: String,
+    pub category: String,
+    pub block_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivitySummary {
+    pub filtered_indices: Vec<i64>,
+    pub domain_count: i64,
+    pub total_blocks: i64,
+    pub top_category: Option<String>,
+}
+
+fn activity_category_rank(category: &str) -> (usize, &str) {
+    if let Some(pos) = Category::ALL
+        .iter()
+        .position(|item| item.identifier() == category)
+    {
+        (pos, category)
+    } else if category == "rebinding" {
+        (Category::ALL.len(), category)
+    } else {
+        (Category::ALL.len() + 1, category)
+    }
+}
+
+/// Filters, sorts, and summarizes blocked-domain activity rows.
+pub fn activity_summary(
+    category_filter: Option<&str>,
+    entries: &[ActivityEntryInput],
+) -> ActivitySummary {
+    let mut matching: Vec<(usize, &ActivityEntryInput)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| category_filter.is_none_or(|filter| entry.category == filter))
+        .collect();
+
+    matching.sort_by(|(idx_a, a), (idx_b, b)| {
+        b.block_count
+            .cmp(&a.block_count)
+            .then_with(|| a.domain.cmp(&b.domain))
+            .then_with(|| idx_a.cmp(idx_b))
+    });
+
+    let mut distinct_domains = BTreeSet::new();
+    let mut total_blocks: i64 = 0;
+    let mut per_category: BTreeMap<&str, i64> = BTreeMap::new();
+    for (_, entry) in &matching {
+        distinct_domains.insert(entry.domain.as_str());
+        total_blocks = total_blocks.saturating_add(entry.block_count);
+        let sum = per_category.entry(entry.category.as_str()).or_insert(0);
+        *sum = sum.saturating_add(entry.block_count);
+    }
+
+    let top_category = per_category
+        .into_iter()
+        .min_by(|(cat_a, sum_a), (cat_b, sum_b)| {
+            sum_b
+                .cmp(sum_a)
+                .then_with(|| activity_category_rank(cat_a).cmp(&activity_category_rank(cat_b)))
+        })
+        .map(|(cat, _)| cat.to_owned());
+
+    ActivitySummary {
+        filtered_indices: matching.into_iter().map(|(idx, _)| idx as i64).collect(),
+        domain_count: distinct_domains.len() as i64,
+        total_blocks,
+        top_category,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +482,107 @@ mod tests {
             );
         }
         assert!(!single_lookups_expired(None, now));
+    }
+
+    #[test]
+    fn classify_outcome_matches_sql_precedence() {
+        assert_eq!(classify_outcome("blocked", 0), "blocked");
+        assert_eq!(classify_outcome("blocked", 3), "blocked");
+        assert_eq!(classify_outcome("rebinding", 2), "blocked");
+        assert_eq!(classify_outcome("failed", 0), "failed");
+        assert_eq!(classify_outcome("invalid", 3), "failed");
+        assert_eq!(classify_outcome("provider", 2), "failed");
+        assert_eq!(classify_outcome("forward", 5), "failed");
+        assert_eq!(classify_outcome("provider", 3), "notFound");
+        assert_eq!(classify_outcome("cache", 0), "answered");
+        assert_eq!(classify_outcome("provider", 1), "other");
+        assert_eq!(classify_outcome("provider", 4), "other");
+    }
+
+    #[test]
+    fn dominant_outcome_clamps_answered_and_breaks_ties_in_order() {
+        assert_eq!(dominant_outcome(0, 0, 0, 0), "answered");
+        assert_eq!(dominant_outcome(10, 5, 0, 0), "answered");
+        assert_eq!(dominant_outcome(10, 6, 0, 0), "blocked");
+        assert_eq!(dominant_outcome(10, 4, 4, 2), "blocked");
+        assert_eq!(dominant_outcome(10, 1, 5, 4), "notFound");
+        assert_eq!(dominant_outcome(10, 0, 0, 10), "failed");
+        assert_eq!(dominant_outcome(3, 5, 0, 0), "blocked");
+    }
+
+    #[test]
+    fn answer_sources_expands_providers_slices_top_three_and_flags_under_one_percent() {
+        let routes = vec![
+            ("cache".to_owned(), 100),
+            ("provider".to_owned(), 99),
+            ("stale".to_owned(), 1),
+            ("blocked".to_owned(), 0),
+        ];
+        let providers = vec![
+            ProviderCountInput {
+                name: "Cloudflare".to_owned(),
+                count: 60,
+            },
+            ProviderCountInput {
+                name: "Quad9".to_owned(),
+                count: 39,
+            },
+        ];
+        let summary = answer_sources(&routes, &providers);
+        assert_eq!(summary.total, 200);
+        assert_eq!(summary.sources.len(), 3);
+        assert_eq!(summary.sources[0].kind, AnswerSourceKind::Route);
+        assert_eq!(summary.sources[0].name, "cache");
+        assert_eq!(summary.sources[0].percent, 50);
+        assert!(!summary.sources[0].under_one_percent);
+        assert_eq!(summary.sources[1].kind, AnswerSourceKind::Provider);
+        assert_eq!(summary.sources[1].name, "Cloudflare");
+        assert_eq!(summary.sources[1].percent, 30);
+        assert_eq!(summary.sources[2].kind, AnswerSourceKind::Provider);
+        assert_eq!(summary.sources[2].name, "Quad9");
+        assert_eq!(summary.sources[2].percent, 20);
+
+        let tiny = answer_sources(&[("cache".to_owned(), 200), ("stale".to_owned(), 1)], &[]);
+        assert_eq!(tiny.total, 201);
+        assert_eq!(tiny.sources[1].percent, 0);
+        assert!(tiny.sources[1].under_one_percent);
+    }
+
+    #[test]
+    fn activity_summary_filters_sorts_and_breaks_category_ties_canonically() {
+        let entries = vec![
+            ActivityEntryInput {
+                domain: "b.example".to_owned(),
+                category: "rebinding".to_owned(),
+                block_count: 5,
+            },
+            ActivityEntryInput {
+                domain: "a.example".to_owned(),
+                category: "ads_tracking".to_owned(),
+                block_count: 5,
+            },
+            ActivityEntryInput {
+                domain: "a.example".to_owned(),
+                category: "misc".to_owned(),
+                block_count: 2,
+            },
+        ];
+        let all = activity_summary(None, &entries);
+        assert_eq!(all.filtered_indices, vec![1, 0, 2]);
+        assert_eq!(all.domain_count, 2);
+        assert_eq!(all.total_blocks, 12);
+        assert_eq!(all.top_category.as_deref(), Some("ads_tracking"));
+
+        let rebinding = activity_summary(Some("rebinding"), &entries);
+        assert_eq!(rebinding.filtered_indices, vec![0]);
+        assert_eq!(rebinding.domain_count, 1);
+        assert_eq!(rebinding.total_blocks, 5);
+        assert_eq!(rebinding.top_category.as_deref(), Some("rebinding"));
+
+        let empty = activity_summary(Some("gambling"), &entries);
+        assert!(empty.filtered_indices.is_empty());
+        assert_eq!(empty.domain_count, 0);
+        assert_eq!(empty.total_blocks, 0);
+        assert_eq!(empty.top_category, None);
     }
 }

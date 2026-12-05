@@ -6,75 +6,26 @@ import XCTest
 @testable import MacDNS
 @testable import Shared
 
+/// Swift wakeup-gate coalescing and `agentRespondingUpdate` guard. The
+/// `wake_lifecycle_action` decision table lives in `macdns-license` and is
+/// pinned by `LicenseDecisionsContractTests`.
 final class LicenseStatusWakePolicyTests: XCTestCase {
-    func testAuthoritativeAllowedResponseReconcilesEnabledServices() {
-        let policy = responsePolicy(
+    func testAgentRespondingUpdateTracksCurrentAndStaleGenerations() {
+        let current = responsePolicy(
             info: licenseInfo(status: .valid, isServiceAllowed: true)
         )
+        XCTAssertEqual(current.agentRespondingUpdate(forXPCSucceeded: true), true)
+        XCTAssertEqual(current.agentRespondingUpdate(forXPCSucceeded: false), false)
 
-        XCTAssertTrue(policy.shouldApply)
-        XCTAssertEqual(policy.lifecycleAction, .reconcile)
-    }
-
-    func testAuthoritativeBlockedResponseDisablesServices() {
-        let policy = responsePolicy(
-            info: licenseInfo(status: .expired, isServiceAllowed: false)
-        )
-
-        XCTAssertTrue(policy.shouldApply)
-        XCTAssertEqual(policy.lifecycleAction, .disable)
-    }
-
-    func testValidLicenseDoesNotReconcileBeforePersistedStateLoads() {
-        let policy = responsePolicy(
-            info: licenseInfo(status: .valid, isServiceAllowed: true),
-            persistedStateAvailability: .unavailable
-        )
-
-        XCTAssertEqual(policy.lifecycleAction, .none)
-    }
-
-    func testInvalidLicenseDisablesBeforePersistedStateLoads() {
-        let policy = responsePolicy(
-            info: licenseInfo(status: .expired, isServiceAllowed: false),
-            persistedStateAvailability: .loading
-        )
-
-        XCTAssertEqual(policy.lifecycleAction, .disable)
-    }
-
-    func testNewWakeGenerationInvalidatesEarlierResponseAndError() {
         let stale = responsePolicy(
             info: licenseInfo(status: .expired, isServiceAllowed: false),
             capturedWakeGeneration: 4,
             currentWakeGeneration: 5
         )
-
         XCTAssertFalse(stale.shouldApply)
         XCTAssertEqual(stale.lifecycleAction, .none)
         XCTAssertNil(stale.agentRespondingUpdate(forXPCSucceeded: true))
         XCTAssertNil(stale.agentRespondingUpdate(forXPCSucceeded: false))
-    }
-
-    func testLifecycleGenerationChangeInvalidatesResponseBeforeSideEffects() {
-        let stale = responsePolicy(
-            info: licenseInfo(status: .valid, isServiceAllowed: true),
-            capturedLifecycleGeneration: 8,
-            currentLifecycleGeneration: 9
-        )
-
-        XCTAssertFalse(stale.shouldApply)
-        XCTAssertEqual(stale.lifecycleAction, .none)
-    }
-
-    func testStoppingLifecycleCannotApplyResponse() {
-        let policy = responsePolicy(
-            info: licenseInfo(status: .expired, isServiceAllowed: false),
-            isStoppingDNS: true
-        )
-
-        XCTAssertFalse(policy.shouldApply)
-        XCTAssertEqual(policy.lifecycleAction, .none)
     }
 
     func testLicenseWakeupGateCoalescesConcurrentSignalsWhileAdvancingGeneration() {

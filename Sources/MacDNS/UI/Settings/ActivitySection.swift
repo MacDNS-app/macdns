@@ -32,18 +32,12 @@ struct ActivitySection: View {
         )
     }
 
-    private var filteredStats: [BlockedDomain] {
-        let filtered = viewModel.blocklistStats.filter { stat in
-            viewModel.activityCategory.map { stat.category == $0 } ?? true
-        }
-        return filtered.sorted {
-            $0.blockCount != $1.blockCount ? $0.blockCount > $1.blockCount : $0.domain < $1.domain
-        }
-    }
-
     var body: some View {
-        let stats = filteredStats
-        let summary = ActivitySummary(domains: stats)
+        let summary = ActivitySummary(
+            domains: viewModel.blocklistStats,
+            categoryFilter: viewModel.activityCategory
+        )
+        let stats = summary.filteredDomains
         ZStack(alignment: .top) {
             SettingsPage(.activity) {
                 HStack {
@@ -54,7 +48,8 @@ struct ActivitySection: View {
 
                 HStack(alignment: .top, spacing: 10) {
                     SettingsFigureTile(
-                        title: "Blocked Domains", value: summary.domainCount.formatted(), caption: "in the top 100")
+                        title: "Blocked Domains", value: summary.domainCount.formatted(),
+                        caption: "in the top \(PolicyMetadata.current.historyTopBlockedLimit)")
                     SettingsFigureTile(
                         title: "Total Blocks", value: summary.totalBlocks.formatted(), caption: "across these domains")
                     SettingsFigureTile(

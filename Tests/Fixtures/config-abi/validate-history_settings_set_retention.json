@@ -1,0 +1,83 @@
+{
+  "comment": [
+    "Retention update for lookup-history settings (QueryHistorySettings.withRetentionDays(_:)).",
+    "Computes popular_day_choices <= new_retention_days and clamps popular_days when needed.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "history_settings_set_retention",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "shortening retention clamps popular_days to longest fitting choice",
+      "meta": {
+        "op": "history_settings_set_retention",
+        "enabled": true,
+        "retention_days": 30,
+        "popular_count": 500,
+        "popular_days": 30,
+        "new_retention_days": 14
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 14,
+        "popular_count": 500,
+        "popular_days": 14,
+        "popular_day_choices": [1, 7, 14]
+      }
+    },
+    {
+      "name": "shortening retention keeps popular_days that already fits",
+      "meta": {
+        "op": "history_settings_set_retention",
+        "enabled": false,
+        "retention_days": 90,
+        "popular_count": 250,
+        "popular_days": 7,
+        "new_retention_days": 7
+      },
+      "baseline": {
+        "enabled": false,
+        "retention_days": 7,
+        "popular_count": 250,
+        "popular_days": 7,
+        "popular_day_choices": [1, 7]
+      }
+    },
+    {
+      "name": "lengthening retention exposes all choices up to 30",
+      "meta": {
+        "op": "history_settings_set_retention",
+        "enabled": true,
+        "retention_days": 7,
+        "popular_count": 0,
+        "popular_days": 1,
+        "new_retention_days": 90
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 90,
+        "popular_count": 0,
+        "popular_days": 1,
+        "popular_day_choices": [1, 7, 14, 30]
+      }
+    },
+    {
+      "name": "retention below every choice leaves popular_day_choices empty and keeps popular_days",
+      "meta": {
+        "op": "history_settings_set_retention",
+        "enabled": true,
+        "retention_days": 7,
+        "popular_count": 100,
+        "popular_days": 7,
+        "new_retention_days": 0
+      },
+      "baseline": {
+        "enabled": true,
+        "retention_days": 0,
+        "popular_count": 100,
+        "popular_days": 7,
+        "popular_day_choices": []
+      }
+    }
+  ]
+}

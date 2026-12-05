@@ -2,87 +2,15 @@
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
 import Foundation
-@testable import Shared
 import XCTest
 
 @testable import MacDNS
+@testable import Shared
 
-/// The App side of lookup history: how the settings change together, how a
-/// history answer becomes what a page shows, and how Clear History reports.
+/// The App side of lookup history: how a history answer becomes what a page
+/// shows, automatic refresh intervals, and how Clear History reports. History
+/// setting parse/clamp rules live in `macdns-config` (`ConfigBindingsTests`).
 final class QueryHistoryViewModelTests: XCTestCase {
-
-    // MARK: - Retention and look-back
-
-    func testLoweringRetentionBelowTheLookBackShortensTheLookBackInTheSameValue() throws {
-        let settings = QueryHistorySettings(enabled: true, retentionDays: 30, popularCount: 500, popularDays: 14)
-
-        let changed = settings.withRetentionDays(7)
-
-        XCTAssertEqual(
-            changed,
-            QueryHistorySettings(enabled: true, retentionDays: 7, popularCount: 500, popularDays: 7)
-        )
-        XCTAssertNil(rejection(of: changed))
-    }
-
-    func testLoweringRetentionKeepsALookBackThatStillFits() {
-        let settings = QueryHistorySettings(enabled: true, retentionDays: 90, popularCount: 100, popularDays: 7)
-
-        XCTAssertEqual(settings.withRetentionDays(14).popularDays, 7)
-        XCTAssertEqual(settings.withRetentionDays(14).retentionDays, 14)
-    }
-
-    func testRaisingRetentionKeepsTheLookBack() {
-        let settings = QueryHistorySettings(enabled: true, retentionDays: 7, popularCount: 0, popularDays: 7)
-
-        XCTAssertEqual(settings.withRetentionDays(90).popularDays, 7)
-    }
-
-    func testEveryRetentionChangeFromAValidValueStaysValid() throws {
-        for retention in QueryHistorySettings.retentionDayChoices {
-            for days in QueryHistorySettings.popularDayChoices where days <= retention {
-                let settings = QueryHistorySettings(
-                    enabled: true, retentionDays: retention, popularCount: 250, popularDays: days)
-                for newRetention in QueryHistorySettings.retentionDayChoices {
-                    let changed = settings.withRetentionDays(newRetention)
-                    XCTAssertNil(rejection(of: changed), "\(retention)/\(days) -> \(newRetention)")
-                    XCTAssertEqual(changed.retentionDays, newRetention)
-                    XCTAssertEqual(changed.popularCount, 250)
-                }
-            }
-        }
-    }
-
-    func testLookBackMenuOffersOnlyChoicesWithinTheRetention() {
-        func choices(_ retention: Int) -> [Int] {
-            QueryHistorySettings(enabled: true, retentionDays: retention, popularCount: 0, popularDays: 1)
-                .popularDayChoicesWithinRetention
-        }
-
-        XCTAssertEqual(choices(7), [1, 7])
-        XCTAssertEqual(choices(14), [1, 7, 14])
-        XCTAssertEqual(choices(30), [1, 7, 14, 30])
-        XCTAssertEqual(choices(90), [1, 7, 14, 30])
-    }
-
-    func testPersistedReadTakesDefaultsForMissingKeys() {
-        XCTAssertEqual(QueryHistorySettings.persisted(in: ["prefetchEnabled": true]), .default)
-    }
-
-    func testPersistedReadKeepsStoredValuesVerbatim() {
-        let config: [String: Any] = [
-            "queryHistoryEnabled": false,
-            "queryHistoryRetentionDays": 14,
-            "popularPrefetchCount": 1000,
-            "popularPrefetchDays": 14,
-        ]
-
-        XCTAssertEqual(
-            QueryHistorySettings.persisted(in: config),
-            QueryHistorySettings(enabled: false, retentionDays: 14, popularCount: 1000, popularDays: 14)
-        )
-    }
-
     // MARK: - Loading
 
     func testOkAnswerIsLoaded() {
@@ -149,7 +77,8 @@ final class QueryHistoryViewModelTests: XCTestCase {
             QueryHistoryRequest(.log(result: .blocked, query: "ads", limit: 200, beforeId: 42)))
         XCTAssertEqual(
             filter.request(limit: QueryHistoryRequest.maxLimit),
-            QueryHistoryRequest(.log(result: .blocked, query: "ads", limit: QueryHistoryRequest.maxLimit, beforeId: nil)))
+            QueryHistoryRequest(
+                .log(result: .blocked, query: "ads", limit: QueryHistoryRequest.maxLimit, beforeId: nil)))
     }
 
     // MARK: - Clear History
@@ -213,16 +142,6 @@ final class QueryHistoryViewModelTests: XCTestCase {
 
         XCTAssertNil(state.failureMessage)
         XCTAssertEqual(state.finishedCount, 1)
-    }
-
-    /// Why a save of `settings` would be refused: a value outside the choices
-    /// the core publishes, or a look-back longer than the retention. Nil when
-    /// it would be accepted.
-    private func rejection(of settings: QueryHistorySettings) -> String? {
-        guard QueryHistorySettings.retentionDayChoices.contains(settings.retentionDays),
-            QueryHistorySettings.popularDayChoices.contains(settings.popularDays)
-        else { return "not a choice" }
-        return settings.popularDays <= settings.retentionDays ? nil : "look-back longer than retention"
     }
 
     private func entries(ids: [Int]) -> [QueryHistoryLog.Entry] {

@@ -11,6 +11,7 @@ struct QueriesSummaryView: View {
     @ObservedObject var model: QueriesModel
     @ObservedObject var viewModel: AppViewModel
     let onNavigate: (SettingsSection) -> Void
+    var now: () -> Int = { Int(Date().timeIntervalSince1970) }
 
     var body: some View {
         // A Group, so each card keeps the page's spacing.
@@ -19,8 +20,10 @@ struct QueriesSummaryView: View {
             SettingsGroup("Lookups Over Time") {
                 QueriesChartLegend()
             } content: {
-                QueriesLookupsChart(series: summary.series, period: model.period, onZoom: model.zoomIn(at:))
-                    .padding(12)
+                QueriesLookupsChart(
+                    series: summary.series, period: model.period, onZoom: model.zoomIn(at:), now: now
+                )
+                .padding(12)
             }
             QueriesTopHostsGroup(model: model, viewModel: viewModel)
             HStack(alignment: .top, spacing: 10) {
@@ -116,6 +119,7 @@ private struct QueriesLookupsChart: View {
     let series: [QueryHistorySummary.Bucket]
     let period: QueriesPeriod
     let onZoom: (Int) -> Void
+    let now: () -> Int
     @State private var selectedLabel: String?
 
     private struct Bar: Identifiable {
@@ -182,7 +186,7 @@ private struct QueriesLookupsChart: View {
     }
 
     private func zoomHint(_ start: Int) -> String? {
-        switch period.zoom(into: start, now: Int(Date().timeIntervalSince1970))?.span {
+        switch period.zoom(into: start, now: now())?.span {
         case nil: return nil
         case .day: return "Click to see this day"
         case .hour: return "Click to see this hour"
@@ -281,16 +285,17 @@ private struct QueriesAnswersGroup: View {
         case .blocked: return answers.blocked
         case .notFound: return answers.notFound
         case .failed: return answers.failed
+        case .other: return 0
         }
     }
 
-    private var total: Int { QueryOutcome.allCases.reduce(0) { $0 + count($1) } }
+    private var total: Int { QueryOutcome.summaryCases.reduce(0) { $0 + count($1) } }
 
     var body: some View {
         SettingsGroup("Answers") {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
-                    ForEach(QueryOutcome.allCases, id: \.self) { outcome in
+                    ForEach(QueryOutcome.summaryCases, id: \.self) { outcome in
                         Rectangle()
                             .fill(outcome.color)
                             .frame(
@@ -304,7 +309,7 @@ private struct QueriesAnswersGroup: View {
             .padding(.top, 12)
 
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
-                ForEach(QueryOutcome.allCases, id: \.self) { outcome in
+                ForEach(QueryOutcome.summaryCases, id: \.self) { outcome in
                     GridRow {
                         RoundedRectangle(cornerRadius: 2).fill(outcome.color).frame(width: 8, height: 8)
                         Text(outcome.title)

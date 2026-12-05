@@ -129,7 +129,8 @@ final class ConfigBindingsTests: XCTestCase {
 
     func testStoreSharesTheProtocolChecks() throws {
         XCTAssertEqual(try storeProtocolError(meta: Data()).code, .invalidJSON)
-        XCTAssertEqual(try storeProtocolError(meta: Data(#"{"op":"load_and_validate_state_file",}"#.utf8)).code, .invalidJSON)
+        XCTAssertEqual(
+            try storeProtocolError(meta: Data(#"{"op":"load_and_validate_state_file",}"#.utf8)).code, .invalidJSON)
         XCTAssertEqual(try storeProtocolError(meta: Data("[]".utf8)).code, .invalidArgument)
         let nest = String(repeating: "[", count: 16) + String(repeating: "]", count: 16)
         XCTAssertEqual(try storeProtocolError(meta: Data(#"{"op":"x","n":\#(nest)}"#.utf8)).code, .depthExceeded)
@@ -143,10 +144,118 @@ final class ConfigBindingsTests: XCTestCase {
 
     func testStoreHasNoTestSeam() {
         let core = CoreDylib(configAnswer: { _, _, _ in .success(.ok(data: NSNull())) })
-        guard case .failure(.dylibUnavailable) = ConfigBindings.store(meta: Data(#"{"op":"load_and_validate_state_file"}"#.utf8), dylib: core)
+        guard
+            case .failure(.dylibUnavailable) = ConfigBindings.store(
+                meta: Data(#"{"op":"load_and_validate_state_file"}"#.utf8), dylib: core)
         else {
             return XCTFail("a validate seam must never answer a store op")
         }
+    }
+
+    // MARK: - PolicyMetadata and new ConfigOp contracts
+
+    func testPolicyMetadataDecodesExtendedFields() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let metadata = try PolicyMetadata.load().get()
+
+        XCTAssertEqual(
+            metadata.configDefaults,
+            PolicyMetadata.ConfigDefaults(
+                isEnabled: false,
+                dnssecEnabled: true,
+                logQueriesEnabled: false,
+                logRepliesEnabled: false,
+                prefetchEnabled: true,
+                serveExpiredEnabled: true,
+                dnsAnswerRefinementEnabled: true,
+                blockDohDotEnabled: false
+            )
+        )
+        XCTAssertEqual(
+            metadata.dohProviderHosts,
+            [
+                .cloudflare: "cloudflare-dns.com",
+                .google: "dns.google",
+                .quad9: "dns.quad9.net",
+            ]
+        )
+        XCTAssertEqual(DoHProviderID.cloudflare.endpointHost, "cloudflare-dns.com")
+        XCTAssertEqual(DoHProviderID.google.endpointHost, "dns.google")
+        XCTAssertEqual(DoHProviderID.quad9.endpointHost, "dns.quad9.net")
+        XCTAssertEqual(metadata.historyHostPageSize, 10)
+        XCTAssertEqual(metadata.historyLogPageSize, 200)
+        XCTAssertEqual(metadata.historyTopBlockedLimit, 100)
+        XCTAssertTrue(metadata.blocklistCatalog.entry(for: .adultContent).isBinary)
+        XCTAssertTrue(metadata.blocklistCatalog.entry(for: .socialMedia).isBinary)
+        XCTAssertFalse(metadata.blocklistCatalog.entry(for: .adsTracking).isBinary)
+    }
+
+    func testHistorySettingsConfigOpsMatchContract() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let parsed = try ConfigOp.run(
+            ["op": "history_settings_parse"],
+            doc1: Data(#"{"queryHistoryEnabled":false,"queryHistoryRetentionDays":14}"#.utf8)
+        ).get()
+        XCTAssertEqual(try ConfigOp.boolean(parsed, "enabled", op: "history_settings_parse").get(), false)
+        XCTAssertEqual(try ConfigOp.integer(parsed, "retention_days", op: "history_settings_parse").get(), 14)
+        XCTAssertEqual(
+            try ConfigOp.integer(parsed, "popular_count", op: "history_settings_parse").get(),
+            PolicyMetadata.current.historyDefault.popularCount
+        )
+        XCTAssertEqual(
+            try ConfigOp.integer(parsed, "popular_days", op: "history_settings_parse").get(),
+            PolicyMetadata.current.historyDefault.popularDays
+        )
+
+        let shortened = try ConfigOp.run([
+            "op": "history_settings_set_retention",
+            "enabled": true,
+            "retention_days": 30,
+            "popular_count": 500,
+            "popular_days": 14,
+            "new_retention_days": 7,
+        ]).get()
+        XCTAssertEqual(try ConfigOp.integer(shortened, "retention_days", op: "history_settings_set_retention").get(), 7)
+        XCTAssertEqual(try ConfigOp.integer(shortened, "popular_days", op: "history_settings_set_retention").get(), 7)
+        XCTAssertEqual(
+            try ConfigOp.integers(shortened, "popular_day_choices", op: "history_settings_set_retention").get(),
+            [1, 7]
+        )
+    }
+
+    func testDoHToggleProviderAndAllowlistDomainStatusMatchContract() throws {
+        guard case .success = CoreDylib.shared.ensureLoaded() else {
+            throw XCTSkip("debug libmacdns_resolver.dylib not loadable; run 'make test-swift'")
+        }
+        let locked = DoHProviderPolicyBridge.toggle(selected: [.cloudflare], provider: .cloudflare)
+        XCTAssertEqual(locked, .init(providers: [.cloudflare], changed: false, canDeselect: false))
+
+        let added = DoHProviderPolicyBridge.toggle(selected: [.cloudflare], provider: .quad9)
+        XCTAssertEqual(added, .init(providers: [.cloudflare, .quad9], changed: true, canDeselect: true))
+
+        let removed = DoHProviderPolicyBridge.toggle(selected: [.cloudflare, .quad9], provider: .cloudflare)
+        XCTAssertEqual(removed, .init(providers: [.quad9], changed: true, canDeselect: false))
+
+        let entries = [
+            AllowedDomain(domain: "example.com", enabled: false),
+            AllowedDomain(domain: "allowed.example", enabled: true),
+        ]
+        XCTAssertEqual(
+            AllowlistPolicyBridge.domainStatus(domain: "EXAMPLE.COM.", entries: entries),
+            .init(valid: true, isCovered: false, matchingEntryIndex: 0)
+        )
+        XCTAssertEqual(
+            AllowlistPolicyBridge.domainStatus(domain: "allowed.example", entries: entries),
+            .init(valid: true, isCovered: true, matchingEntryIndex: 1)
+        )
+        XCTAssertEqual(
+            AllowlistPolicyBridge.domainStatus(domain: "not a domain", entries: entries),
+            .invalid
+        )
     }
 
     // MARK: - Unavailable core
@@ -228,7 +337,8 @@ final class ConfigBindingsTests: XCTestCase {
         case .success(.protocolError(let error)):
             return error
         case .success(.ok(let data)):
-            throw NSError(domain: "ConfigBindingsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unexpected ok: \(data)"])
+            throw NSError(
+                domain: "ConfigBindingsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unexpected ok: \(data)"])
         case .failure(let error):
             throw error
         }
@@ -239,7 +349,8 @@ final class ConfigBindingsTests: XCTestCase {
         case .success(.protocolError(let error)):
             return error
         case .success(.ok(let data)):
-            throw NSError(domain: "ConfigBindingsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unexpected ok: \(data)"])
+            throw NSError(
+                domain: "ConfigBindingsTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "unexpected ok: \(data)"])
         case .failure(let error):
             throw error
         }
@@ -292,7 +403,8 @@ private enum FixturePart {
             data.append(suffix)
             self = .bytes(data)
         } else {
-            throw NSError(domain: "FixturePart", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown part \(object)"])
+            throw NSError(
+                domain: "FixturePart", code: 1, userInfo: [NSLocalizedDescriptionKey: "unknown part \(object)"])
         }
     }
 

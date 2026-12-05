@@ -9,29 +9,78 @@ extension QueryHistorySettings {
     /// or one of the wrong type, shows its default. A stored value is shown as
     /// it is: `macdns-config` validates the keys and the Agent rejects an
     /// invalid save, so nothing here adjusts it.
-    static func persisted(in config: [String: Any]) -> QueryHistorySettings {
-        QueryHistorySettings(
-            enabled: config[enabledKey] as? Bool ?? Self.default.enabled,
-            retentionDays: config[retentionDaysKey] as? Int ?? Self.default.retentionDays,
-            popularCount: config[popularCountKey] as? Int ?? Self.default.popularCount,
-            popularDays: config[popularDaysKey] as? Int ?? Self.default.popularDays
+    static func persisted(in config: [String: Any], dylib: CoreDylib = .shared) -> QueryHistorySettings {
+        let op = "history_settings_parse"
+        var subset: [String: Any] = [:]
+        for key in [enabledKey, retentionDaysKey, popularCountKey, popularDaysKey] {
+            if let value = config[key] {
+                subset[key] = value
+            }
+        }
+        guard JSONSerialization.isValidJSONObject(subset),
+            let doc1 = try? JSONSerialization.data(withJSONObject: subset),
+            case .success(let data) = ConfigOp.run(["op": op], doc1: doc1, dylib: dylib),
+            case .success(let enabled) = ConfigOp.boolean(data, "enabled", op: op),
+            case .success(let retentionDays) = ConfigOp.integer(data, "retention_days", op: op),
+            case .success(let popularCount) = ConfigOp.integer(data, "popular_count", op: op),
+            case .success(let popularDays) = ConfigOp.integer(data, "popular_days", op: op)
+        else {
+            return .default
+        }
+        return QueryHistorySettings(
+            enabled: enabled,
+            retentionDays: retentionDays,
+            popularCount: popularCount,
+            popularDays: popularDays
         )
     }
 
     /// The look-back can never be longer than the retention.
     var popularDayChoicesWithinRetention: [Int] {
-        Self.popularDayChoices.filter { $0 <= retentionDays }
+        popularDayChoicesWithinRetention(dylib: .shared)
+    }
+
+    func popularDayChoicesWithinRetention(dylib: CoreDylib) -> [Int] {
+        setRetentionResult(newRetentionDays: retentionDays, dylib: dylib)?.popularDayChoices ?? []
     }
 
     /// A shorter retention also shortens a look-back that no longer fits, to the
     /// longest one that does, so both change in one save and the pair stays valid.
-    func withRetentionDays(_ days: Int) -> QueryHistorySettings {
-        var changed = self
-        changed.retentionDays = days
-        if changed.popularDays > days {
-            changed.popularDays = changed.popularDayChoicesWithinRetention.last ?? popularDays
+    func withRetentionDays(_ days: Int, dylib: CoreDylib = .shared) -> QueryHistorySettings {
+        setRetentionResult(newRetentionDays: days, dylib: dylib)?.settings ?? self
+    }
+
+    private func setRetentionResult(
+        newRetentionDays: Int,
+        dylib: CoreDylib
+    ) -> (settings: QueryHistorySettings, popularDayChoices: [Int])? {
+        let op = "history_settings_set_retention"
+        let meta: [String: Any] = [
+            "op": op,
+            "enabled": enabled,
+            "retention_days": retentionDays,
+            "popular_count": popularCount,
+            "popular_days": popularDays,
+            "new_retention_days": newRetentionDays,
+        ]
+        guard case .success(let data) = ConfigOp.run(meta, dylib: dylib),
+            case .success(let enabled) = ConfigOp.boolean(data, "enabled", op: op),
+            case .success(let retentionDays) = ConfigOp.integer(data, "retention_days", op: op),
+            case .success(let popularCount) = ConfigOp.integer(data, "popular_count", op: op),
+            case .success(let popularDays) = ConfigOp.integer(data, "popular_days", op: op),
+            case .success(let choices) = ConfigOp.integers(data, "popular_day_choices", op: op)
+        else {
+            return nil
         }
-        return changed
+        return (
+            QueryHistorySettings(
+                enabled: enabled,
+                retentionDays: retentionDays,
+                popularCount: popularCount,
+                popularDays: popularDays
+            ),
+            choices
+        )
     }
 }
 

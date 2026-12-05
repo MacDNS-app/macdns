@@ -269,42 +269,42 @@ class AppViewModel: ObservableObject {
     }
 
     // MARK: - Persisted State (Daemon is the Single Source of Truth)
-    @Published var isEnabled: Bool = false {
+    @Published var isEnabled: Bool = PolicyMetadata.current.configDefaults.isEnabled {
         didSet {
             guard oldValue != isEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var dnssecEnabled: Bool = true {
+    @Published var dnssecEnabled: Bool = PolicyMetadata.current.configDefaults.dnssecEnabled {
         didSet {
             guard oldValue != dnssecEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var logQueriesEnabled: Bool = false {
+    @Published var logQueriesEnabled: Bool = PolicyMetadata.current.configDefaults.logQueriesEnabled {
         didSet {
             guard oldValue != logQueriesEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var logRepliesEnabled: Bool = false {
+    @Published var logRepliesEnabled: Bool = PolicyMetadata.current.configDefaults.logRepliesEnabled {
         didSet {
             guard oldValue != logRepliesEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var prefetchEnabled: Bool = true {
+    @Published var prefetchEnabled: Bool = PolicyMetadata.current.configDefaults.prefetchEnabled {
         didSet {
             guard oldValue != prefetchEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var serveExpiredEnabled: Bool = true {
+    @Published var serveExpiredEnabled: Bool = PolicyMetadata.current.configDefaults.serveExpiredEnabled {
         didSet {
             guard oldValue != serveExpiredEnabled else { return }
             saveFullConfigToDaemon()
@@ -338,14 +338,14 @@ class AppViewModel: ObservableObject {
         }
     }
 
-    @Published var dnsAnswerRefinementEnabled: Bool = true {
+    @Published var dnsAnswerRefinementEnabled: Bool = PolicyMetadata.current.configDefaults.dnsAnswerRefinementEnabled {
         didSet {
             guard oldValue != dnsAnswerRefinementEnabled else { return }
             saveFullConfigToDaemon()
         }
     }
 
-    @Published var blockDohDotEnabled: Bool = false {
+    @Published var blockDohDotEnabled: Bool = PolicyMetadata.current.configDefaults.blockDohDotEnabled {
         didSet {
             let sideEffect = PersistedStateSideEffectPolicy.blockDohDotSideEffect(
                 oldValue: oldValue,

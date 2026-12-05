@@ -2,7 +2,7 @@
 
 These golden fixtures pin the licensing policies of `macdns-license`: hardware fingerprint derivation, Keygen HTTP response signature verification, trusted monotonic clock and rollback detection, fail-closed admission policies, block reason messaging, Keygen error parsing, retry backoff, request budgets, on-disk JSON round-trip / App fallback classification, and the App's license decisions (Enable gate, first-run Trial ended gate, activation outcome).
 
-In production, `macdns-agent` runs `macdns-license::LicenseManager` directly in-process, while the App's file fallback (`LicenseInfoFileFallback.load()`) calls `app_fallback_load_path` and the App's license decisions call `enable_gate`, `first_run_enable_gate`, `activation_feedback` and `license_attention` through `dns_license_eval_json`. Two more ops stay in the export for Swift contract tests: `request_budget_constants` (`XPCClientConnectionTests`, Swift's `LicenseRequestBudget` against Rust's) and `verify_response` (`MacOSURLSessionTransportTests`, a reply carried by the Swift transport still verifies). Every other op below is fixture-only: it is compiled only into the crate's tests (`src/abi/test_ops.rs`) and the export answers `unknown_op`. The model types live in `macdns-license/src/models.rs`. The table below names the Rust code each fixture covers.
+In production, `macdns-agent` runs `macdns-license::LicenseManager` directly in-process, while the App's file fallback (`LicenseInfoFileFallback.load()`) calls `app_fallback_load_path` and the App's license decisions call `enable_gate`, `first_run_enable_gate`, `activation_feedback`, `license_attention`, `load_failure_resolution`, `wake_lifecycle_action` and `expiration_notification_plan` through `dns_license_eval_json`. Two more ops stay in the export for Swift contract tests: `request_budget_constants` (`XPCClientConnectionTests`, Swift's `LicenseRequestBudget` against Rust's) and `verify_response` (`MacOSURLSessionTransportTests`, a reply carried by the Swift transport still verifies). Every other op below is fixture-only: it is compiled only into the crate's tests (`src/abi/test_ops.rs`) and the export answers `unknown_op`. The model types live in `macdns-license/src/models.rs`. The table below names the Rust code each fixture covers.
 
 | File | Ops | Rust owner (`rust-resolver/crates/macdns-license/src`) |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ In production, `macdns-agent` runs `macdns-license::LicenseManager` directly in-
 | `license-trusted-clock.json` | `trusted_clock_sequence` | `clock.rs` (`LicenseTrustedClock`) |
 | `license-fail-closed.json` | `fail_closed_is_runnable_status`, `fail_closed_effective_deadline`, `fail_closed_grace_hours_remaining`, `fail_closed_allows_service`, `validation_schedule_next_interval`, `block_reason_message`, `keygen_api_error_parse`, `retry_policy_delay`, `request_budget_constants` | `fail_closed.rs`, `models.rs` (`KeygenApiError`), `retry.rs` (`LicenseRetryPolicy`), `budget.rs` |
 | `license-store-roundtrip.json` | `store_json_roundtrip`, `info_file_fallback` | `models.rs` (`LicenseState`, `LicenseFailClosedState`, `LicenseAdmissionJournalEntry`, `LicenseTrustedTimeMark`), `store.rs` (`LicenseStateFileStore`, `resolve_app_fallback`) |
-| `license-app-decisions.json` | `enable_gate`, `first_run_enable_gate`, `activation_feedback`, `license_attention` | `app_decisions.rs` |
+| `license-app-decisions.json` | `enable_gate`, `first_run_enable_gate`, `activation_feedback`, `license_attention`, `load_failure_resolution`, `wake_lifecycle_action`, `expiration_notification_plan` | `app_decisions.rs` |
 
 The Rust crate `macdns-license` runs every fixture file in `cargo test` (`src/abi/fixture_tests.rs`).
 
@@ -268,3 +268,33 @@ Whether first-run Turn On stops at Trial ended. It is `enable_gate` with the Age
 | Rust | `app_decisions::needs_attention` |
 
 Whether Settings flags the license (the sidebar badge). True for `trialExpired`, `expired` and `invalid`, the verdicts that stop protection until the user acts. A missing license, `unknown`, `trial` and `valid` are false. `is_service_allowed` and the expiry are not read.
+
+#### `load_failure_resolution`
+
+| | |
+| --- | --- |
+| `meta` | `has_refreshed: bool`, `has_last_authoritative: bool`, `can_use_file_fallback: bool` |
+| `data` | `action: "use_refreshed" \| "read_file_fallback" \| "keep_last_authoritative" \| "fail_closed"` |
+| Rust | `app_decisions::load_failure_resolution` |
+
+Resolves how the App handles a license refresh or load failure in priority order: `use_refreshed`, `read_file_fallback`, `keep_last_authoritative`, `fail_closed`.
+
+#### `wake_lifecycle_action`
+
+| | |
+| --- | --- |
+| `meta` | `is_service_allowed: bool`, `is_enabled: bool`, `is_stopping_dns: bool`, `generations_current: bool`, `allows_lifecycle_actions: bool` |
+| `data` | `should_apply: bool`, `action: "none" \| "reconcile" \| "disable"` |
+| Rust | `app_decisions::wake_lifecycle_action` |
+
+`should_apply` is `generations_current && !is_stopping_dns`. When applied, a disallowed license always yields `"disable"`, otherwise an enabled state with `allows_lifecycle_actions` yields `"reconcile"` and everything else yields `"none"`.
+
+#### `expiration_notification_plan`
+
+| | |
+| --- | --- |
+| `meta` | `status: string \| null`, `expires_at: number \| null`, `now: number` |
+| `data` | `remove_ids: [string]`, `notifications: [{"id": string, "kind": "trial" \| "license", "threshold": "24h" \| "12h" \| "2h" \| "now", "time_interval": number}]` |
+| Rust | `app_decisions::expiration_notification_plan` |
+
+Always returns all 8 `remove_ids` (`trial-expiring-*` and `license-expiring-*`). Schedules thresholds `("24h", 24)`, `("12h", 12)`, `("2h", 2)`, `("now", 0)` whose `time_interval = (expires_at - hours_before * 3600) - now` is strictly greater than `1.0`.

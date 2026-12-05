@@ -162,19 +162,6 @@ impl AgentEngine {
         wire_json
     }
 
-    /// Returns the normalized, Foundation-compatible configuration without
-    /// `blocklist` for legacy `getFullConfig` (decoded with `StateDocumentDecoder`).
-    pub fn get_full_config_json(&self) -> Option<String> {
-        let config = self.load_full_config_for_mutation()?;
-        let stripped = normalization::strip_blocklist(&config);
-        let projected = macdns_config::foundation_project(&stripped);
-        json_codec::to_lexeme_json_text(
-            &RawJsonValue::Object(projected),
-            config_abi::MAX_DOC_BYTES,
-            true,
-        )
-    }
-
     /// Executes a transactional `saveFullConfig` under `state.json.lock` (`J07`).
     pub fn save_full_config(&self, payload_bytes: &[u8]) -> FullConfigSaveResponse {
         let _state_lock = match file_lock::acquire(&self.config.state_file) {

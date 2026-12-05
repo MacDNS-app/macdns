@@ -352,12 +352,13 @@ extension AppViewModel {
         _ config: [String: Any],
         dnsPolicy: ValidatedDNSPolicyConfig
     ) {
-        isEnabled = config["isEnabled"] as? Bool ?? false
-        dnssecEnabled = config["dnssecEnabled"] as? Bool ?? true
-        logQueriesEnabled = config["logQueriesEnabled"] as? Bool ?? false
-        logRepliesEnabled = config["logRepliesEnabled"] as? Bool ?? false
-        prefetchEnabled = config["prefetchEnabled"] as? Bool ?? true
-        serveExpiredEnabled = config["serveExpiredEnabled"] as? Bool ?? true
+        let defaults = PolicyMetadata.current.configDefaults
+        isEnabled = config["isEnabled"] as? Bool ?? defaults.isEnabled
+        dnssecEnabled = config["dnssecEnabled"] as? Bool ?? defaults.dnssecEnabled
+        logQueriesEnabled = config["logQueriesEnabled"] as? Bool ?? defaults.logQueriesEnabled
+        logRepliesEnabled = config["logRepliesEnabled"] as? Bool ?? defaults.logRepliesEnabled
+        prefetchEnabled = config["prefetchEnabled"] as? Bool ?? defaults.prefetchEnabled
+        serveExpiredEnabled = config["serveExpiredEnabled"] as? Bool ?? defaults.serveExpiredEnabled
         queryHistorySettings = QueryHistorySettings.persisted(in: config)
         let rawProviders =
             config["dohProviders"] as? [String] ?? DoHProviderID.defaultProviders.map(\.rawValue)
@@ -365,8 +366,9 @@ extension AppViewModel {
 
         let rawMode = config["dohDispatchMode"] as? String
         dohDispatchMode = rawMode.flatMap(DoHDispatchMode.init(rawValue:)) ?? .defaultMode
-        dnsAnswerRefinementEnabled = config["dnsAnswerRefinementEnabled"] as? Bool ?? true
-        blockDohDotEnabled = config["blockDohDotEnabled"] as? Bool ?? false
+        dnsAnswerRefinementEnabled =
+            config["dnsAnswerRefinementEnabled"] as? Bool ?? defaults.dnsAnswerRefinementEnabled
+        blockDohDotEnabled = config["blockDohDotEnabled"] as? Bool ?? defaults.blockDohDotEnabled
         let rebinding = RebindingPolicyBridge.parseSettings(from: config, dylib: policyCore)
         rebindingProtectionEnabled = rebinding.enabled
         rebindingBlockedRanges = rebinding.blockedRanges
@@ -375,9 +377,7 @@ extension AppViewModel {
         customZones = dnsPolicy.customZones
         dnsOverrides = dnsPolicy.dnsOverrides
 
-        if let allowlistData = config["allowlist"] as? [[String: Any]] {
-            allowedDomains = AllowedDomain.parseArray(allowlistData)
-        }
+        allowedDomains = (config["allowlist"] as? [[String: Any]]).map(AllowedDomain.parseArray) ?? []
 
         if !isEnablingDNS && !isStoppingDNS && !softwareUpdateSuspended {
             runtimeDNSDesired = isEnabled
@@ -462,15 +462,6 @@ extension AppViewModel {
             stateFile: PathResolver.stateFile,
             dbBasePath: PathResolver.blocklistsDir.path
         )
-    }
-
-    /// The configuration in `state.json`, without the Agent-owned blocklist
-    /// settings, which reach the App over their own XPC calls.
-    func loadStateFromFile() -> [String: Any]? {
-        guard case .valid(let config) = readStateFileFallback().outcome else {
-            return nil
-        }
-        return config
     }
 
     /// Reads blocklist settings from `state.json` (fallback when the agent is

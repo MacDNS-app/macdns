@@ -271,9 +271,7 @@ class XPCClient {
     ) async -> Result<AuthoritativeConfig, XPCError> {
         await withResultTimeout(seconds: timeout) { [self] in
             guard let response = await self.readFullConfigResponse() else {
-                return await self.getFullConfigWithoutReason().map {
-                    AuthoritativeConfig(displayConfig: $0, provenance: .legacyAgentWithoutExactMetadata)
-                }
+                return .failure(.agentNotResponding)
             }
             if response.status != .loaded {
                 self.logger.error(
@@ -284,9 +282,7 @@ class XPCClient {
         }
     }
 
-    /// `nil` when the call produced no usable answer. An Agent built before
-    /// `readFullConfig` drops the connection on the unknown selector, and the
-    /// next call reconnects.
+    /// `nil` when the call produced no usable answer.
     private func readFullConfigResponse() async -> FullConfigReadResponse? {
         await withCheckedContinuation { continuation in
             let safe = SafeContinuation(continuation)
@@ -302,40 +298,6 @@ class XPCClient {
 
             proxy.readFullConfig { data in
                 safe.resume(returning: FullConfigReadResponse.decoded(from: data))
-            }
-        }
-    }
-
-    /// The read every Agent build answers. It cannot say why no configuration
-    /// came back.
-    private func getFullConfigWithoutReason() async -> Result<[String: Any], XPCError> {
-        await withCheckedContinuation { continuation in
-            let safe = SafeContinuation(continuation)
-
-            guard
-                let proxy = self.getProxy(handler: { _ in
-                    safe.resume(returning: .failure(.agentNotResponding))
-                })
-            else {
-                safe.resume(returning: .failure(.agentNotResponding))
-                return
-            }
-
-            proxy.getFullConfig { config in
-                guard let config = config else {
-                    safe.resume(returning: .failure(.agentError("No configuration returned")))
-                    return
-                }
-                guard FullConfigPayloadPolicy.isValidPayload(config) else {
-                    self.logger.error("Agent returned a non-JSON configuration payload")
-                    safe.resume(
-                        returning: .failure(
-                            .decodingFailed("Non-JSON configuration payload")
-                        )
-                    )
-                    return
-                }
-                safe.resume(returning: .success(config))
             }
         }
     }
@@ -701,30 +663,7 @@ class XPCClient {
         }
     }
 
-    // MARK: - Full Configuration Management
-
-    /// Bounded by `getFullConfigAsync` so a hung Agent cannot strand the caller.
-    func getFullConfig(completion: @escaping ([String: Any]?) -> Void) {
-        Task { [self] in
-            let config = try? await getFullConfigAsync().get()
-            DispatchQueue.main.async { completion(config) }
-        }
-    }
-
     // MARK: - Captive Portal Support
-
-    func getCaptivePortalStatus(completion: @escaping (String?, String?) -> Void) {
-        getProxy { _ in completion(nil, nil) }?.getCaptivePortalStatus { combined in
-            DispatchQueue.main.async {
-                let parts = combined.components(separatedBy: "|")
-                if parts.count == 2 {
-                    completion(parts[0], parts[1])
-                } else {
-                    completion(nil, nil)
-                }
-            }
-        }
-    }
 
     /// Grants a full captive-portal bypass on the agent for the currently
     /// attached network. An agent that does not implement the method makes NSXPC

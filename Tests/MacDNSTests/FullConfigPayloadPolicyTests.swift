@@ -97,20 +97,12 @@ final class FullConfigPayloadPolicyTests: XCTestCase {
         XCTAssertTrue(allowed.contains(NSNumber.self))
     }
 
-    func testRestrictedInterfaceCoversBothDirections() {
+    func testRestrictedInterfaceCoversSaveFullConfigArgument() {
         let interface = NSXPCInterface(with: MacDNSXPCProtocol.self)
         FullConfigPayloadPolicy.restrictPayloadClasses(on: interface)
 
         XCTAssertEqual(
             savedConfigClasses(of: interface),
-            FullConfigPayloadPolicy.allowedClasses
-        )
-        XCTAssertEqual(
-            interface.classes(
-                for: #selector(MacDNSXPCProtocol.getFullConfig(withReply:)),
-                argumentIndex: 0,
-                ofReply: true
-            ),
             FullConfigPayloadPolicy.allowedClasses
         )
     }

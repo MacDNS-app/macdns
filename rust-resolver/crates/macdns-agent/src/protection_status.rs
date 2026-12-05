@@ -247,6 +247,27 @@ pub fn health_resolver_mode(input: &ProtectionStatusInput) -> &'static str {
     }
 }
 
+/// Whether the App should retry fetching runtime state until interception settles.
+pub fn runtime_state_needs_refresh(
+    has_state: bool,
+    transition_in_progress: bool,
+    services_running: bool,
+    captive_portal_detected: bool,
+    provider: ProviderState,
+) -> bool {
+    if !has_state || transition_in_progress {
+        return true;
+    }
+    if !services_running || captive_portal_detected {
+        return false;
+    }
+    match provider {
+        ProviderState::Intercepting => false,
+        ProviderState::Bypass(BypassReason::Stopping) => false,
+        ProviderState::Bypass(_) | ProviderState::Unknown => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +320,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn runtime_state_needs_refresh_matches_interception_settling_rules() {
+        assert!(runtime_state_needs_refresh(
+            false,
+            false,
+            false,
+            false,
+            ProviderState::Intercepting
+        ));
+        assert!(runtime_state_needs_refresh(
+            true,
+            true,
+            false,
+            true,
+            ProviderState::Intercepting
+        ));
+        assert!(!runtime_state_needs_refresh(
+            true,
+            false,
+            false,
+            false,
+            ProviderState::Unknown
+        ));
+        assert!(!runtime_state_needs_refresh(
+            true,
+            false,
+            true,
+            true,
+            ProviderState::Unknown
+        ));
+        assert!(!runtime_state_needs_refresh(
+            true,
+            false,
+            true,
+            false,
+            ProviderState::Intercepting
+        ));
+        assert!(!runtime_state_needs_refresh(
+            true,
+            false,
+            true,
+            false,
+            ProviderState::Bypass(BypassReason::Stopping)
+        ));
+        assert!(runtime_state_needs_refresh(
+            true,
+            false,
+            true,
+            false,
+            ProviderState::Bypass(BypassReason::Starting)
+        ));
+        assert!(runtime_state_needs_refresh(
+            true,
+            false,
+            true,
+            false,
+            ProviderState::Unknown
+        ));
     }
 }

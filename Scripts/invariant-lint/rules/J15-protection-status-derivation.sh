@@ -52,15 +52,9 @@ report_stream "protection status wording outside ProtectionStatusPolicy"
 # 2. The App and Shared never read the provider's wire state themselves: they
 # pass it to the core. The extension and the Agent produce it, so they are
 # out of scope.
-#
-# Allowlist, one file:
-#   RuntimeStateRefreshRetryPolicy  decides only when to read the snapshot
-#                                   again (refresh cadence stays Swift); it
-#                                   never shows or derives a status.
 APP_SWIFT=$(swift_files "$REPO_ROOT/Sources/MacDNS" "$REPO_ROOT/Sources/Shared")
 assert_plain_paths "$APP_SWIFT"
 lint_awk -v re='"intercepting"' \
-    -v skip='/RuntimeStateRefreshRetryPolicy[.]swift$' \
     -f "$AWKLIB" -f "$GREP_CODE_AWK" $APP_SWIFT
 report_stream "interception read outside the core's protection_status"
 

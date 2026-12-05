@@ -12,9 +12,9 @@ import XCTest
 /// applies. Foundation refuses a whole document for one number beyond `f64`,
 /// and it drops a leading U+FEFF from every string it decodes, keys included,
 /// even when the text escapes it as `﻿`. Each test reads one file through
-/// the XPC reply the App decodes, the legacy `getFullConfig` reply and the
-/// App's own fallback read. The core's own reads and the save preparation are
-/// tested in `macdns-config` (`store_recovery`, `store_write`).
+/// the XPC reply the App decodes and the App's own fallback read. The core's
+/// own reads and the save preparation are tested in `macdns-config`
+/// (`store_recovery`, `store_write`).
 @MainActor
 final class StateDocumentFoundationBoundaryTests: XCTestCase {
     private func stateFile(_ text: String) throws -> URL {
@@ -46,33 +46,9 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
         (config?["dnsOverrides"] as? [[String: Any]])?.first?["value"] as? String
     }
 
-    /// `getFullConfig`, the legacy selector an older App calls. It serves
-    /// the Agent's startup read, normalized. The file is put back after the
-    /// Agent's launch bootstrap, as if it changed while the Agent ran.
-    private func legacyRead(_ url: URL) throws -> [String: Any]? {
-        let bytes = try Data(contentsOf: url)
-        let environment = AgentTestEnvironment.isolated(
-            stateRoot: url.deletingLastPathComponent(),
-            resolverPort: try AgentTestEnvironment.allocateFreeLoopbackPort()
-        )
-        let agent = MacDNSAgent(environment: environment)
-        try bytes.write(to: url)
-        var config: [String: Any]?
-        let replied = expectation(description: "getFullConfig replied")
-        agent.getFullConfig {
-            config = $0
-            replied.fulfill()
-        }
-        wait(for: [replied], timeout: 30)
-        // The reply holds the Agent weakly.
-        withExtendedLifetime(agent) {}
-        return config
-    }
-
     private func assertEveryAgentReadRefuses(
         _ url: URL, file: StaticString = #filePath, line: UInt = #line
     ) throws {
-        XCTAssertNil(try legacyRead(url), "getFullConfig served the file", file: file, line: line)
         XCTAssertEqual(
             AgentFullConfigRead.response(stateFile: url, file: file, line: line).status,
             .invalid,
@@ -121,8 +97,6 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
     func testARevisionFoundationRoundsIsRevisionZeroOnEveryRead() throws {
         let url = try stateFile(#"{"configRevision":2.0000000000000001,"isEnabled":true}"#)
 
-        let legacy = try XCTUnwrap(try legacyRead(url))
-        XCTAssertEqual(legacy["configRevision"] as? Int64, 0)
         XCTAssertEqual(AgentFullConfigRead.response(stateFile: url).extractedRevision, 0)
         XCTAssertEqual(try xpcRead(url)["configRevision"] as? Int64, 0)
     }
@@ -162,7 +136,6 @@ final class StateDocumentFoundationBoundaryTests: XCTestCase {
                 XCTAssertEqual(number.doubleValue, Double(lexeme), lexeme)
             }
         }
-        XCTAssertEqual(try XCTUnwrap(try legacyRead(url))["isEnabled"] as? Bool, true)
         XCTAssertEqual(try fallbackRead(url)["isEnabled"] as? Bool, true)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
     }

@@ -7,6 +7,16 @@
 //! (`blocklist_catalog`), through the `policy_metadata` op, so there is one
 //! list. Display names stay in the App, because they are presentation.
 
+/// Canonical boolean defaults of the user configuration in `state.json`.
+pub const DEFAULT_IS_ENABLED: bool = false;
+pub const DEFAULT_DNSSEC_ENABLED: bool = true;
+pub const DEFAULT_LOG_QUERIES_ENABLED: bool = false;
+pub const DEFAULT_LOG_REPLIES_ENABLED: bool = false;
+pub const DEFAULT_PREFETCH_ENABLED: bool = true;
+pub const DEFAULT_SERVE_EXPIRED_ENABLED: bool = true;
+pub const DEFAULT_DNS_ANSWER_REFINEMENT_ENABLED: bool = true;
+pub const DEFAULT_BLOCK_DOH_DOT_ENABLED: bool = false;
+
 /// Days of lookup history kept.
 pub const HISTORY_RETENTION_DAY_CHOICES: [u32; 4] = [7, 14, 30, 90];
 /// Popular hosts kept fresh. 0 turns popular-host prefetch off.
@@ -22,9 +32,33 @@ pub const HISTORY_DEFAULT_POPULAR_DAYS: u32 = 7;
 /// whatever the retention. Shorter than every retention choice.
 pub const HISTORY_SINGLE_LOOKUP_DAYS: u32 = 7;
 
+/// UI query page sizes and limits for lookup history views.
+pub const HISTORY_HOST_PAGE_SIZE: u32 = 10;
+pub const HISTORY_LOG_PAGE_SIZE: u32 = 200;
+pub const HISTORY_TOP_BLOCKED_LIMIT: u32 = 100;
+
 /// Every DoH provider id, in the canonical order the resolver queries them.
 pub const DOH_PROVIDER_IDS: [&str; 3] = ["cloudflare", "google", "quad9"];
 pub const DOH_DEFAULT_PROVIDER_IDS: [&str; 3] = DOH_PROVIDER_IDS;
+
+/// Canonical TLS hostnames for each DoH provider, shared with the resolver.
+pub const DOH_HOST_CLOUDFLARE: &str = "cloudflare-dns.com";
+pub const DOH_HOST_GOOGLE: &str = "dns.google";
+pub const DOH_HOST_QUAD9: &str = "dns.quad9.net";
+
+pub const DOH_PROVIDER_HOSTS: [(&str, &str); 3] = [
+    ("cloudflare", DOH_HOST_CLOUDFLARE),
+    ("google", DOH_HOST_GOOGLE),
+    ("quad9", DOH_HOST_QUAD9),
+];
+
+/// Returns the canonical TLS hostname for a known DoH provider id.
+pub fn doh_provider_host(id: &str) -> Option<&'static str> {
+    DOH_PROVIDER_HOSTS
+        .iter()
+        .find(|(provider, _)| *provider == id)
+        .map(|(_, host)| *host)
+}
 
 /// DoH dispatch modes, indexed by the value `dns_configure` takes.
 pub const DOH_DISPATCH_MODE_IDS: [&str; 3] = ["parallel", "staggeredParallel", "sequentialTimeout"];
@@ -81,6 +115,46 @@ pub fn canonicalize_doh_providers<S: AsRef<str>>(providers: &[S]) -> Vec<&'stati
         DOH_DEFAULT_PROVIDER_IDS.to_vec()
     } else {
         selected
+    }
+}
+
+/// Result of toggling a DoH provider in a selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoHToggleResult {
+    pub providers: Vec<&'static str>,
+    pub changed: bool,
+    pub can_deselect: bool,
+}
+
+/// Toggles `provider` (which must be in [`DOH_PROVIDER_IDS`]) in `selected`.
+/// `selected` is canonicalized first so unknown entries are ignored and an
+/// empty/unknown input starts from the default provider set. The last
+/// remaining provider cannot be deselected.
+pub fn toggle_doh_provider<S: AsRef<str>>(
+    selected: &[S],
+    provider: &'static str,
+) -> DoHToggleResult {
+    let current = canonicalize_doh_providers(selected);
+    let (providers, changed) = if current.contains(&provider) {
+        if current.len() > 1 {
+            let next: Vec<&'static str> =
+                current.into_iter().filter(|id| *id != provider).collect();
+            (next, true)
+        } else {
+            (current, false)
+        }
+    } else {
+        let next: Vec<&'static str> = DOH_PROVIDER_IDS
+            .into_iter()
+            .filter(|id| *id == provider || current.contains(id))
+            .collect();
+        (next, true)
+    };
+    let can_deselect = providers.len() > 1;
+    DoHToggleResult {
+        providers,
+        changed,
+        can_deselect,
     }
 }
 
@@ -142,6 +216,53 @@ mod tests {
         assert_eq!(
             canonicalize_doh_providers::<&str>(&[]),
             DOH_DEFAULT_PROVIDER_IDS
+        );
+    }
+
+    #[test]
+    fn doh_provider_hosts_cover_every_provider_id_in_order() {
+        let host_ids: Vec<&str> = DOH_PROVIDER_HOSTS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(host_ids, DOH_PROVIDER_IDS);
+        assert_eq!(doh_provider_host("cloudflare"), Some("cloudflare-dns.com"));
+        assert_eq!(doh_provider_host("google"), Some("dns.google"));
+        assert_eq!(doh_provider_host("quad9"), Some("dns.quad9.net"));
+        assert_eq!(doh_provider_host("Cloudflare"), None);
+        assert_eq!(doh_provider_host("unknown"), None);
+    }
+
+    #[test]
+    fn toggle_doh_provider_preserves_order_and_last_provider() {
+        assert_eq!(
+            toggle_doh_provider(&["quad9", "cloudflare"], "cloudflare"),
+            DoHToggleResult {
+                providers: vec!["quad9"],
+                changed: true,
+                can_deselect: false,
+            }
+        );
+        assert_eq!(
+            toggle_doh_provider(&["quad9"], "quad9"),
+            DoHToggleResult {
+                providers: vec!["quad9"],
+                changed: false,
+                can_deselect: false,
+            }
+        );
+        assert_eq!(
+            toggle_doh_provider(&["quad9"], "cloudflare"),
+            DoHToggleResult {
+                providers: vec!["cloudflare", "quad9"],
+                changed: true,
+                can_deselect: true,
+            }
+        );
+        assert_eq!(
+            toggle_doh_provider(&["bogus"], "google"),
+            DoHToggleResult {
+                providers: vec!["cloudflare", "quad9"],
+                changed: true,
+                can_deselect: true,
+            }
         );
     }
 }

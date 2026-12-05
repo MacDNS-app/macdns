@@ -491,23 +491,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
 
     // MARK: - Full Configuration Management
 
-    func getFullConfig(withReply reply: @escaping ([String: Any]?) -> Void) {
-        configSaveQueue.async { [weak self] in
-            guard
-                let self,
-                let result = self.engineCommandObject(
-                    cmd: ["op": "engine_get_full_config"]
-                ),
-                let configJSON = result["config_json"] as? String,
-                let decoded = StateDocumentDecoder.object(from: Data(configJSON.utf8))
-            else {
-                reply(nil)
-                return
-            }
-            reply(decoded)
-        }
-    }
-
     func readFullConfig(withReply reply: @escaping (Data?) -> Void) {
         configSaveQueue.async { [weak self] in
             guard let self else {
@@ -708,13 +691,6 @@ class MacDNSAgent: NSObject, MacDNSXPCProtocol, NetworkMonitorDelegate, SystemWa
     }
 
     // MARK: - XPC Methods for Captive Portal
-
-    func getCaptivePortalStatus(withReply reply: @escaping (String) -> Void) {
-        let status =
-            engineCommandObject(cmd: ["op": "engine_get_captive_status"])?["status"] as? String
-            ?? "unknown|normal"
-        reply(status)
-    }
 
     func approveCaptivePortalBypass(withReply reply: @escaping (Bool) -> Void) {
         let approved =

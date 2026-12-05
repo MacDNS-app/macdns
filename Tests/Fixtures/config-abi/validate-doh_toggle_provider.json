@@ -1,0 +1,62 @@
+{
+  "comment": [
+    "DoH provider toggle preserving canonical order and keeping at least one provider selected.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "doh_toggle_provider",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "deselecting one of two providers removes it and locks the last one",
+      "meta": {
+        "op": "doh_toggle_provider",
+        "selected": ["quad9", "cloudflare"],
+        "provider": "cloudflare"
+      },
+      "baseline": {
+        "providers": ["quad9"],
+        "changed": true,
+        "can_deselect": false
+      }
+    },
+    {
+      "name": "deselecting the last remaining provider is a no-op",
+      "meta": {
+        "op": "doh_toggle_provider",
+        "selected": ["quad9"],
+        "provider": "quad9"
+      },
+      "baseline": {
+        "providers": ["quad9"],
+        "changed": false,
+        "can_deselect": false
+      }
+    },
+    {
+      "name": "adding a provider inserts it in canonical order",
+      "meta": {
+        "op": "doh_toggle_provider",
+        "selected": ["quad9"],
+        "provider": "cloudflare"
+      },
+      "baseline": {
+        "providers": ["cloudflare", "quad9"],
+        "changed": true,
+        "can_deselect": true
+      }
+    },
+    {
+      "name": "unknown or empty selection canonicalizes to defaults before toggling",
+      "meta": {
+        "op": "doh_toggle_provider",
+        "selected": ["unknown"],
+        "provider": "google"
+      },
+      "baseline": {
+        "providers": ["cloudflare", "quad9"],
+        "changed": true,
+        "can_deselect": true
+      }
+    }
+  ]
+}

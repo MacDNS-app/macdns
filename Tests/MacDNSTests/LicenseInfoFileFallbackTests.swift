@@ -26,77 +26,32 @@ final class LicenseInfoFileFallbackTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testEnabledAgentFailureRetainsAuthoritativeInfoWithoutReadingFile() {
-        var fallbackRead = false
+    /// Verifies the Swift closure boundary: the fallback loader only runs when
+    /// `load_failure_resolution` selects `read_file_fallback`. The resolution
+    /// table itself lives in `macdns-license` (`LicenseDecisionsContractTests`).
+    func testFileFallbackClosureRunsOnlyWhenSelectedByResolution() {
+        var fallbackCalls = 0
         let authoritative = licenseInfo(status: .valid, isServiceAllowed: true)
 
-        let resolved = LicenseInfoLoadFailurePolicy.resolve(
+        let kept = LicenseInfoLoadFailurePolicy.resolve(
             lastAuthoritativeInfo: authoritative,
             canUseFileFallback: false
         ) {
-            fallbackRead = true
+            fallbackCalls += 1
             return self.licenseInfo(status: .expired, isServiceAllowed: false)
         }
+        XCTAssertEqual(fallbackCalls, 0)
+        XCTAssertEqual(kept?.status, .valid)
 
-        XCTAssertFalse(fallbackRead)
-        XCTAssertEqual(resolved?.status, .valid)
-        XCTAssertEqual(resolved?.isServiceAllowed, true)
-    }
-
-    func testEnabledAgentFailureWithoutAuthoritativeInfoFailsClosed() {
-        let resolved = LicenseInfoLoadFailurePolicy.resolve(
-            lastAuthoritativeInfo: nil,
-            canUseFileFallback: false
+        let fromFile = LicenseInfoLoadFailurePolicy.resolve(
+            lastAuthoritativeInfo: authoritative,
+            canUseFileFallback: true
         ) {
-            XCTFail("File fallback must not run while the Agent can execute")
-            return nil
+            fallbackCalls += 1
+            return self.licenseInfo(status: .expired, isServiceAllowed: false)
         }
-
-        XCTAssertEqual(resolved?.status, .unknown)
-        XCTAssertEqual(resolved?.isServiceAllowed, false)
-    }
-
-    func testRefreshFailureWithoutAuthoritativeInfoFailsClosed() {
-        let resolved = LicenseInfoLoadFailurePolicy.resolveRefresh(
-            refreshed: nil,
-            lastAuthoritativeInfo: nil,
-            canUseFileFallback: false
-        ) {
-            XCTFail("File fallback must not run while the Agent can execute")
-            return nil
-        }
-
-        XCTAssertNotNil(resolved)
-        XCTAssertEqual(resolved?.status, .unknown)
-        XCTAssertEqual(resolved?.isServiceAllowed, false)
-    }
-
-    func testRefreshFailureRetainsLastAuthoritativeInfo() {
-        let resolved = LicenseInfoLoadFailurePolicy.resolveRefresh(
-            refreshed: nil,
-            lastAuthoritativeInfo: licenseInfo(status: .valid, isServiceAllowed: true),
-            canUseFileFallback: false
-        ) {
-            XCTFail("File fallback must not run while the Agent can execute")
-            return nil
-        }
-
-        XCTAssertEqual(resolved?.status, .valid)
-        XCTAssertEqual(resolved?.isServiceAllowed, true)
-    }
-
-    func testSuccessfulRefreshIsUsedVerbatim() {
-        let resolved = LicenseInfoLoadFailurePolicy.resolveRefresh(
-            refreshed: licenseInfo(status: .expired, isServiceAllowed: false),
-            lastAuthoritativeInfo: licenseInfo(status: .valid, isServiceAllowed: true),
-            canUseFileFallback: false
-        ) {
-            XCTFail("File fallback must not run for a successful refresh")
-            return nil
-        }
-
-        XCTAssertEqual(resolved?.status, .expired)
-        XCTAssertEqual(resolved?.isServiceAllowed, false)
+        XCTAssertEqual(fallbackCalls, 1)
+        XCTAssertEqual(fromFile?.status, .expired)
     }
 
     func testPermittedFallbackUsesValidLicenseFile() throws {
@@ -180,7 +135,8 @@ final class LicenseInfoFileFallbackTests: XCTestCase {
     }
 
     func testAbsentSupportDirectoryReportsNoLicenseInsteadOfFailingClosed() {
-        let freshInstallPath = directory
+        let freshInstallPath =
+            directory
             .appendingPathComponent("not-created-yet")
             .appendingPathComponent("license.json")
 

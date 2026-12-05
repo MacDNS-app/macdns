@@ -636,10 +636,10 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         XCTAssertTrue(viewModel.rebindingAllowedDomains[3].enabled)
 
         // Coverage follows resolver rules (exact + subdomain, wildcard strict subdomain only).
-        XCTAssertTrue(viewModel.isDomainAllowedForRebinding("api.corp.example"))
-        XCTAssertTrue(viewModel.isDomainAllowedForRebinding("nas.plex.direct"))
-        XCTAssertFalse(viewModel.isDomainAllowedForRebinding("plex.direct"))
-        XCTAssertFalse(viewModel.isDomainAllowedForRebinding("straße.example"))
+        XCTAssertTrue(viewModel.rebindingAllowStatus(for: "api.corp.example").isCovered)
+        XCTAssertTrue(viewModel.rebindingAllowStatus(for: "nas.plex.direct").isCovered)
+        XCTAssertFalse(viewModel.rebindingAllowStatus(for: "plex.direct").isCovered)
+        XCTAssertFalse(viewModel.rebindingAllowStatus(for: "straße.example").isCovered)
 
         // Aliased private IP behind an unlisted target is NOT covered until the target is also allowed.
         let aliasRule = "10.0.0.6 (10.0.0.0/8) via elb.cloud.invalid"
@@ -660,5 +660,80 @@ final class AppConfigSaveIntegrationTests: XCTestCase {
         let ads = ActivitySection.ReloadKey(range: .day, clears: 0, category: .blocklist(.adsTracking))
         XCTAssertNotEqual(all, rebinding)
         XCTAssertNotEqual(rebinding, ads)
+    }
+
+    func testDoHProviderEndpointHostsAndToggleUseRustMetadataAndRules() {
+        XCTAssertEqual(DoHProviderID.cloudflare.endpointHost, "cloudflare-dns.com")
+        XCTAssertEqual(DoHProviderID.google.endpointHost, "dns.google")
+        XCTAssertEqual(DoHProviderID.quad9.endpointHost, "dns.quad9.net")
+
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        viewModel.persistedStateAvailability = .loaded
+        viewModel.dohProviders = [.cloudflare]
+        XCTAssertFalse(viewModel.canDeselectDoHProvider(.cloudflare))
+        viewModel.toggleDoHProvider(.cloudflare)
+        XCTAssertEqual(viewModel.dohProviders, [.cloudflare])
+
+        viewModel.toggleDoHProvider(.quad9)
+        XCTAssertEqual(viewModel.dohProviders, [.cloudflare, .quad9])
+        XCTAssertTrue(viewModel.canDeselectDoHProvider(.cloudflare))
+    }
+
+    func testAllowlistAddReEnablesDisabledEntryCanonicalizesAndIgnoresDisabledForCoverage() {
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        viewModel.persistedStateAvailability = .loaded
+        viewModel.allowedDomains = [
+            AllowedDomain(domain: "example.com", enabled: false)
+        ]
+
+        // Disabled entry does not count as covered.
+        XCTAssertFalse(viewModel.allowlistStatus(for: "example.com").isCovered)
+        XCTAssertFalse(viewModel.allowlistStatus(for: "EXAMPLE.COM.").isCovered)
+
+        // Adding a canonically matching domain re-enables the disabled entry instead of duplicating.
+        XCTAssertTrue(viewModel.addToAllowlist(domain: "EXAMPLE.COM."))
+        XCTAssertEqual(viewModel.allowedDomains.count, 1)
+        XCTAssertEqual(viewModel.allowedDomains[0].domain, "example.com")
+        XCTAssertTrue(viewModel.allowedDomains[0].enabled)
+        XCTAssertTrue(viewModel.allowlistStatus(for: "EXAMPLE.COM.").isCovered)
+
+        // Adding again while already enabled is a no-op with no duplicate.
+        XCTAssertTrue(viewModel.addToAllowlist(domain: "example.com"))
+        XCTAssertEqual(viewModel.allowedDomains.count, 1)
+
+        // Invalid domains are rejected.
+        XCTAssertFalse(viewModel.addToAllowlist(domain: "not a domain"))
+        XCTAssertEqual(viewModel.allowedDomains.count, 1)
+    }
+
+    func testAllowlistRemoveAndToggleRespectConfigurationMutationBoundary() {
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        let entry = AllowedDomain(domain: "example.com", enabled: true)
+        viewModel.allowedDomains = [entry]
+
+        for blockedState in [
+            PersistedStateAvailability.loading, .unavailable, .invalidConfiguration, .agentSetupRequired,
+        ] {
+            viewModel.persistedStateAvailability = blockedState
+            viewModel.toggleAllowlistDomain(id: entry.id)
+            XCTAssertTrue(viewModel.allowedDomains[0].enabled, "toggle blocked in \(blockedState)")
+            viewModel.removeFromAllowlist(id: entry.id)
+            XCTAssertEqual(viewModel.allowedDomains.count, 1, "remove blocked in \(blockedState)")
+        }
+
+        viewModel.persistedStateAvailability = .loaded
+        viewModel.toggleAllowlistDomain(id: entry.id)
+        XCTAssertFalse(viewModel.allowedDomains[0].enabled)
+        viewModel.removeFromAllowlist(id: entry.id)
+        XCTAssertTrue(viewModel.allowedDomains.isEmpty)
+    }
+
+    func testApplyPersistedConfigClearsAllowlistWhenKeyIsAbsent() {
+        let viewModel = AppViewModel(withoutStartupForTesting: ())
+        viewModel.allowedDomains = [AllowedDomain(domain: "stale.example", enabled: true)]
+
+        let failure = viewModel.applyPersistedConfig(["isEnabled": false])
+        XCTAssertNil(failure)
+        XCTAssertTrue(viewModel.allowedDomains.isEmpty)
     }
 }

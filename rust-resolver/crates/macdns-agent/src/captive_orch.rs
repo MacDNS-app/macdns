@@ -687,17 +687,6 @@ impl AgentEngine {
         true
     }
 
-    /// Returns the wire `"<status>|<mode>"` string for `getCaptivePortalStatus`.
-    pub fn get_captive_status(&self) -> String {
-        let status = self.captive_detector().get_current_status();
-        let snap = self.snapshot_lifecycle_state();
-        policies::captive_status_wire_string(
-            status,
-            snap.captive_portal_bypass_enabled,
-            snap.is_in_forwarding_mode,
-        )
-    }
-
     /// Reconciles `is_in_forwarding_mode` with a resolver FFI mutation that
     /// already ran before its transition became stale, as long as no stop ran
     /// after `expected_stop_generation`.

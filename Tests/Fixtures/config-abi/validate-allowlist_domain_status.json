@@ -1,0 +1,164 @@
+{
+  "comment": [
+    "Allowlist domain status matching LMDB AllowlistDb canonicalization and parent-domain coverage.",
+    "Schema, columns and comparison rules: Tests/Fixtures/config-abi/README.md."
+  ],
+  "op": "allowlist_domain_status",
+  "baseline_source": "rust",
+  "vectors": [
+    {
+      "name": "invalid domain returns invalid and uncovered",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "com", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": false,
+        "is_covered": false,
+        "matching_entry_index": null
+      }
+    },
+    {
+      "name": "exact enabled match with case and trailing dot",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "example.com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "other.example", "enabled": true},
+          {"domain": "EXAMPLE.COM.", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": true,
+        "matching_entry_index": 1
+      }
+    },
+    {
+      "name": "disabled exact match reports index without coverage",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "ads.example.com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "ads.example.com", "enabled": false}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": false,
+        "matching_entry_index": 0
+      }
+    },
+    {
+      "name": "enabled multi-label parent covers subdomain",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "a.b.example.com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "example.com", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": true,
+        "matching_entry_index": null
+      }
+    },
+    {
+      "name": "disabled parent does not cover subdomain",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "sub.example.com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "example.com", "enabled": false}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": false,
+        "matching_entry_index": null
+      }
+    },
+    {
+      "name": "wildcard entry canonicalizes to base domain like LMDB",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "example.com"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "*.example.com", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": true,
+        "matching_entry_index": 0
+      }
+    },
+    {
+      "name": "bare single-label reserved TLD covers exact name only, not subdomains",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "foo.test"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "test", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": false,
+        "matching_entry_index": null
+      }
+    },
+    {
+      "name": "UTS-46 strict IDN parent covers punycode subdomain",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "www.xn--mnchen-3ya.de"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "MÜNCHEN.DE", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": true,
+        "matching_entry_index": null
+      }
+    },
+    {
+      "name": "sharp-s stays distinct from ss under UTS-46 strict",
+      "meta": {
+        "op": "allowlist_domain_status",
+        "domain": "strasse.example"
+      },
+      "doc1": {
+        "entries": [
+          {"domain": "straße.example", "enabled": true}
+        ]
+      },
+      "baseline": {
+        "valid": true,
+        "is_covered": false,
+        "matching_entry_index": null
+      }
+    }
+  ]
+}

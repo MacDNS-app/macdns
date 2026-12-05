@@ -18,32 +18,38 @@
           {
             "identifier": "ads_tracking",
             "name": "Ads & Tracking",
-            "default_level": "normal"
+            "default_level": "normal",
+            "is_binary": false
           },
           {
             "identifier": "malware_security",
             "name": "Malware & Security",
-            "default_level": "pro"
+            "default_level": "pro",
+            "is_binary": false
           },
           {
             "identifier": "adult",
             "name": "Adult Content",
-            "default_level": "light"
+            "default_level": "light",
+            "is_binary": true
           },
           {
             "identifier": "gambling",
             "name": "Gambling",
-            "default_level": "pro"
+            "default_level": "pro",
+            "is_binary": false
           },
           {
             "identifier": "social",
             "name": "Social Media",
-            "default_level": "disabled"
+            "default_level": "disabled",
+            "is_binary": true
           },
           {
             "identifier": "misc",
             "name": "Miscellaneous",
-            "default_level": "light"
+            "default_level": "light",
+            "is_binary": false
           }
         ],
         "blocklist_levels": [
@@ -150,6 +156,16 @@
             "entry_name": "Miscellaneous Pro"
           }
         ],
+        "config_defaults": {
+          "block_doh_dot_enabled": false,
+          "dns_answer_refinement_enabled": true,
+          "dnssec_enabled": true,
+          "is_enabled": false,
+          "log_queries_enabled": false,
+          "log_replies_enabled": false,
+          "prefetch_enabled": true,
+          "serve_expired_enabled": true
+        },
         "doh_default_dispatch_mode": "staggeredParallel",
         "doh_default_provider_ids": [
           "cloudflare",
@@ -161,6 +177,11 @@
           "staggeredParallel",
           "sequentialTimeout"
         ],
+        "doh_provider_hosts": {
+          "cloudflare": "cloudflare-dns.com",
+          "google": "dns.google",
+          "quad9": "dns.quad9.net"
+        },
         "doh_provider_ids": [
           "cloudflare",
           "google",
@@ -170,6 +191,8 @@
         "history_default_popular_count": 0,
         "history_default_popular_days": 7,
         "history_default_retention_days": 30,
+        "history_host_page_size": 10,
+        "history_log_page_size": 200,
         "history_popular_count_choices": [
           0,
           100,
@@ -191,6 +214,7 @@
           90
         ],
         "history_single_lookup_days": 7,
+        "history_top_blocked_limit": 100,
         "local_record_types": [
           "A",
           "AAAA",

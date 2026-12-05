@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
+import Foundation
 import Shared
 
 struct ContentFilterActivationPolicy: Equatable {
@@ -15,12 +16,24 @@ struct ContentFilterActivationPolicy: Equatable {
     /// Proxy, so DoH/DoT must stay blocked. Only an explicitly approved full
     /// bypass releases the Content Filter.
     var shouldKeepEnabled: Bool {
-        blockDohDotEnabled
-            && isEnabled
-            && servicesRunning
-            && dnsProxyEnabled
-            && captiveMode != .approvedFullBypass
-            && licenseValid
+        shouldKeepEnabled(dylib: .shared)
+    }
+
+    func shouldKeepEnabled(dylib: CoreDylib) -> Bool {
+        let op = "content_filter_should_keep_enabled"
+        let meta: [String: Any] = [
+            "op": op,
+            "block_doh_dot_enabled": blockDohDotEnabled,
+            "is_enabled": isEnabled,
+            "services_running": servicesRunning,
+            "dns_proxy_enabled": dnsProxyEnabled,
+            "captive_mode": captiveMode.abiWireValue,
+            "license_valid": licenseValid,
+        ]
+        return
+            (try? AgentOp.run(meta, dylib: dylib)
+            .flatMap { ConfigOp.boolean($0, "keep_enabled", op: op) }
+            .get()) ?? false
     }
 }
 

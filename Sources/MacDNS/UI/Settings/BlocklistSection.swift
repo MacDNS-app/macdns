@@ -137,7 +137,7 @@ private struct BlocklistCategoryRow: View {
 
     private func levelDisplayName(_ level: CategoryLevel, for category: BlocklistCategory) -> String {
         if level == .disabled { return "Off" }
-        if (category == .adultContent || category == .socialMedia) && level == .light {
+        if PolicyMetadata.current.blocklistCatalog.entry(for: category).isBinary && level == .light {
             return "On"
         }
         return level.label

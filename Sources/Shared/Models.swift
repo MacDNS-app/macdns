@@ -4,7 +4,7 @@
 import CoreFoundation
 import Foundation
 
-public enum DoHProviderID: String, Codable, CaseIterable, Equatable, Hashable {
+public enum DoHProviderID: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case cloudflare
     case google
     case quad9
@@ -15,6 +15,10 @@ public enum DoHProviderID: String, Codable, CaseIterable, Equatable, Hashable {
         case .google: return "Google"
         case .quad9: return "Quad9"
         }
+    }
+
+    public var endpointHost: String {
+        PolicyMetadata.current.dohProviderHosts[self]!
     }
 
     public static var defaultProviders: [DoHProviderID] {
@@ -47,6 +51,85 @@ public enum DoHProviderID: String, Codable, CaseIterable, Equatable, Hashable {
             // Deliberate: a bundle whose core cannot answer is damaged, like a missing linked framework.
             preconditionFailure("DoH provider canonicalization unavailable: \(error.localizedDescription)")
         }
+    }
+}
+
+/// Pure Swift facade over `macdns-config`'s `doh_toggle_provider` op.
+public enum DoHProviderPolicyBridge {
+    public struct ToggleResult: Equatable, Sendable {
+        public let providers: [DoHProviderID]
+        public let changed: Bool
+        public let canDeselect: Bool
+    }
+
+    public static func toggle(
+        selected: [DoHProviderID],
+        provider: DoHProviderID,
+        dylib: CoreDylib = .shared
+    ) -> ToggleResult {
+        let op = "doh_toggle_provider"
+        let meta: [String: Any] = [
+            "op": op,
+            "selected": selected.map(\.rawValue),
+            "provider": provider.rawValue,
+        ]
+        guard case .success(let data) = ConfigOp.run(meta, dylib: dylib),
+            case .success(let rawProviders) = ConfigOp.strings(data, "providers", op: op),
+            case .success(let changed) = ConfigOp.boolean(data, "changed", op: op),
+            case .success(let canDeselect) = ConfigOp.boolean(data, "can_deselect", op: op)
+        else {
+            return ToggleResult(providers: selected, changed: false, canDeselect: false)
+        }
+        let parsed = rawProviders.compactMap(DoHProviderID.init(rawValue:))
+        guard parsed.count == rawProviders.count else {
+            return ToggleResult(providers: selected, changed: false, canDeselect: false)
+        }
+        return ToggleResult(providers: parsed, changed: changed, canDeselect: canDeselect)
+    }
+}
+
+/// Pure Swift facade over `macdns-config`'s `allowlist_domain_status` op.
+public enum AllowlistPolicyBridge {
+    public struct DomainStatus: Equatable, Sendable {
+        public let valid: Bool
+        public let isCovered: Bool
+        public let matchingEntryIndex: Int?
+
+        public static let invalid = DomainStatus(
+            valid: false,
+            isCovered: false,
+            matchingEntryIndex: nil
+        )
+    }
+
+    public static func domainStatus(
+        domain: String,
+        entries: [AllowedDomain],
+        dylib: CoreDylib = .shared
+    ) -> DomainStatus {
+        let op = "allowlist_domain_status"
+        let payload: [String: Any] = [
+            "entries": entries.map { ["domain": $0.domain, "enabled": $0.enabled] as [String: Any] }
+        ]
+        guard let doc1 = try? JSONSerialization.data(withJSONObject: payload),
+            case .success(let data) = ConfigOp.run(
+                ["op": op, "domain": domain],
+                doc1: doc1,
+                dylib: dylib
+            ),
+            case .success(let valid) = ConfigOp.boolean(data, "valid", op: op),
+            case .success(let isCovered) = ConfigOp.boolean(data, "is_covered", op: op),
+            case .success(let matchingIndex) = ConfigOp.nullableInteger(
+                data, "matching_entry_index", op: op
+            )
+        else {
+            return .invalid
+        }
+        return DomainStatus(
+            valid: valid,
+            isCovered: isCovered,
+            matchingEntryIndex: matchingIndex
+        )
     }
 }
 

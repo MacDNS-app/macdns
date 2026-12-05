@@ -414,6 +414,10 @@ mod tests {
         "local_record_unblock",
         "local_record_add",
         "local_record_initial_type",
+        "history_settings_parse",
+        "history_settings_set_retention",
+        "doh_toggle_provider",
+        "allowlist_domain_status",
     ];
 
     /// Every name `dns_config_store_json` may register (Wave 1 plan, 2.3).

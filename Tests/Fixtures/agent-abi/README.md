@@ -8,7 +8,7 @@ These golden fixtures pin the pure policies of `macdns-agent` (lifecycle, update
 | `agent-update-checker.json` | `update_info_compare`, `appcast_parse_version`, `update_retry_schedule` | `update_checker.rs` (`UpdateInfo`, `UpdateChecker`) |
 | `agent-save-config-matrix.json` | `resolver_options_from_config`, `provider_knob_differs`, `history_settings_outcome` | `policies.rs`, called from `config_tx.rs` |
 | `agent-blocklist-transaction.json` | `blocklist_admitted_session`, `blocklist_changed_categories`, `blocklist_same_configuration_ignoring_last_updated` | `blocklist_ops.rs` (`BlocklistOrchestrator`, `BlocklistSettings`) |
-| `agent-runtime-state-snapshot.json` | `runtime_state_snapshot_wire_roundtrip`, `captive_status_wire_string` | `traits.rs` (`AgentRuntimeStateSnapshot`), `policies.rs` (`captive_status_wire_string`) |
+| `agent-runtime-state-snapshot.json` | `runtime_state_snapshot_wire_roundtrip` | `traits.rs` (`AgentRuntimeStateSnapshot`) |
 
 `agent-eval.json` is the contract of the App-facing export `dns_agent_eval_json` (see `agent-eval.json` below). Its ops are separate from the policy ops above, which have no App caller and are not served by the export.
 
@@ -222,16 +222,6 @@ Ignores `last_updated` and compares `BlocklistSettings` equality (`enabled`, `db
 
 Pins exact camelCase wire keys, omission of `nil` optional fields, and `u64::MAX` fidelity.
 
-#### `captive_status_wire_string`
-
-| | |
-| --- | --- |
-| `meta` | `detector_status: "normal" \| "captive" \| "dns_intercepted" \| "unknown"`, `full_bypass_active: bool`, `forwarding: bool` |
-| `data` | `wire_string: string` |
-| Rust | `policies::captive_status_wire_string` (called from `AgentEngine::get_captive_status`, which `MacDNSAgent.getCaptivePortalStatus(withReply:)` reaches through `engine_get_captive_status`) |
-
-Formats `"<status>|<mode>"` where `dns_intercepted` maps to camelCase `"dnsIntercepted"` and `full_bypass_active: true` always produces mode `"bypass"` even when `forwarding` is also `true`.
-
 ### `agent-host-callback.json`
 
 This file is the contract of the host callback that `macdns-agent` uses for macOS work (network and wake monitors, `SCDynamicStore` reads, proxy-control XPC, Darwin notifications). It has no `ops` and no envelope.
@@ -295,4 +285,28 @@ The XPC `queryHistory` request is unchanged: the App builds it from these answer
 | `history_merge_newest_log` | `newest_ids: [int]` (newest first), `loaded_newest_id: int \| null` | `prepend_count: int \| null`: how many of the newest page go on top of the loaded log. `null` when the page does not reach the loaded rows. |
 | `history_adds_newer_log` | `is_automatic: bool`, `loaded_count: int`, `page_size: int`, `loaded_with: filter \| null`, `current: filter` | `adds_newer: bool`: an automatic refresh with older pages loaded under the filters on screen |
 | `history_older_log_request` | `before_id: int`, `page_size: int`, `loaded_with: filter \| null`, `current: filter` | `request: {"result", "query", "zoom", "limit", "before_id"} \| null`: asked with the filters the list came from, `null` while the filters on screen differ |
+| `history_classify_outcomes` | `entries: [{"route": string, "rcode": int}]` | `outcomes: ["blocked" \| "failed" \| "notFound" \| "answered" \| "other"]`: batch classification matching `OUTCOME_SQL` |
+| `history_dominant_outcome` | `count: int`, `blocked: int`, `not_found: int`, `failed: int` | `outcome: "answered" \| "blocked" \| "notFound" \| "failed"`: highest count with ties broken in that order |
+| `history_answer_sources` | `routes: {"<route>": int}`, `providers: [{"name": string, "count": int}]` | `total: int`, `sources: [{"kind": "provider" \| "route", "name": string, "count": int, "percent": int, "under_one_percent": bool}]`: top 3 sources |
+| `history_activity_summary` | `category_filter: string \| null`, `entries: [{"domain": string, "category": string, "block_count": int}]` | `filtered_indices: [int]`, `domain_count: int`, `total_blocks: int`, `top_category: string \| null` |
+
+#### `content_filter_should_keep_enabled`
+
+| | |
+| --- | --- |
+| `meta` | `block_doh_dot_enabled: bool`, `is_enabled: bool`, `services_running: bool`, `dns_proxy_enabled: bool`, `captive_mode: "none" \| "scoped_forwarding" \| "approved_full_bypass"`, `license_valid: bool` |
+| `data` | `keep_enabled: bool` |
+| Rust | `policies::content_filter_should_keep_enabled` |
+
+True only when all boolean gates hold and `captive_mode` is not `"approved_full_bypass"`.
+
+#### `runtime_state_needs_refresh`
+
+| | |
+| --- | --- |
+| `meta` | `has_state: bool`, `transition_in_progress: bool`, `services_running: bool`, `captive_portal_detected: bool`, `proxy_interception_state: string \| null`, `proxy_interception_reason: string \| null` |
+| `data` | `needs_refresh: bool` |
+| Rust | `protection_status::runtime_state_needs_refresh` |
+
+True when no snapshot is loaded, a transition is in progress, or services are running without a captive portal while the provider is neither `"intercepting"` nor `"bypass"` with reason `"stopping"`.
 

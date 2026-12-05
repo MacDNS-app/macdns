@@ -89,7 +89,21 @@ fn reserved_tlds(request: &OpRequest<'_>) -> Result<Value, OpError> {
 
 fn policy_metadata(request: &OpRequest<'_>) -> Result<Value, OpError> {
     op_meta::expect_fields(request.meta, &[])?;
+    let doh_provider_hosts: serde_json::Map<String, Value> = policy::DOH_PROVIDER_HOSTS
+        .into_iter()
+        .map(|(id, host)| (id.to_owned(), Value::String(host.to_owned())))
+        .collect();
     Ok(json!({
+        "config_defaults": {
+            "is_enabled": policy::DEFAULT_IS_ENABLED,
+            "dnssec_enabled": policy::DEFAULT_DNSSEC_ENABLED,
+            "log_queries_enabled": policy::DEFAULT_LOG_QUERIES_ENABLED,
+            "log_replies_enabled": policy::DEFAULT_LOG_REPLIES_ENABLED,
+            "prefetch_enabled": policy::DEFAULT_PREFETCH_ENABLED,
+            "serve_expired_enabled": policy::DEFAULT_SERVE_EXPIRED_ENABLED,
+            "dns_answer_refinement_enabled": policy::DEFAULT_DNS_ANSWER_REFINEMENT_ENABLED,
+            "block_doh_dot_enabled": policy::DEFAULT_BLOCK_DOH_DOT_ENABLED,
+        },
         "history_retention_day_choices": policy::HISTORY_RETENTION_DAY_CHOICES,
         "history_popular_count_choices": policy::HISTORY_POPULAR_COUNT_CHOICES,
         "history_popular_day_choices": policy::HISTORY_POPULAR_DAY_CHOICES,
@@ -98,8 +112,12 @@ fn policy_metadata(request: &OpRequest<'_>) -> Result<Value, OpError> {
         "history_default_popular_count": policy::HISTORY_DEFAULT_POPULAR_COUNT,
         "history_default_popular_days": policy::HISTORY_DEFAULT_POPULAR_DAYS,
         "history_single_lookup_days": policy::HISTORY_SINGLE_LOOKUP_DAYS,
+        "history_host_page_size": policy::HISTORY_HOST_PAGE_SIZE,
+        "history_log_page_size": policy::HISTORY_LOG_PAGE_SIZE,
+        "history_top_blocked_limit": policy::HISTORY_TOP_BLOCKED_LIMIT,
         "doh_provider_ids": policy::DOH_PROVIDER_IDS,
         "doh_default_provider_ids": policy::DOH_DEFAULT_PROVIDER_IDS,
+        "doh_provider_hosts": doh_provider_hosts,
         "doh_dispatch_mode_ids": policy::DOH_DISPATCH_MODE_IDS,
         "doh_default_dispatch_mode": policy::DOH_DEFAULT_DISPATCH_MODE,
         "blocklist_categories": blocklist_categories(),
@@ -121,6 +139,7 @@ fn blocklist_categories() -> Vec<Value> {
                 "identifier": category.identifier(),
                 "name": category.name(),
                 "default_level": category.default_level().code(),
+                "is_binary": category.is_binary(),
             })
         })
         .collect()

@@ -469,3 +469,229 @@ fn a_persisted_history_number_written_as_a_fraction_does_not_block_other_saves()
     ));
     assert_eq!(member(&written, "isEnabled"), "false");
 }
+
+#[test]
+fn parse_history_settings_falls_back_on_missing_or_mistyped_and_keeps_stored_ints() {
+    assert_eq!(
+        parse_history_settings(&object("{}")),
+        HistorySettings {
+            enabled: policy::HISTORY_DEFAULT_ENABLED,
+            retention_days: i64::from(policy::HISTORY_DEFAULT_RETENTION_DAYS),
+            popular_count: i64::from(policy::HISTORY_DEFAULT_POPULAR_COUNT),
+            popular_days: i64::from(policy::HISTORY_DEFAULT_POPULAR_DAYS),
+        }
+    );
+
+    // Booleans are not ints and ints are not booleans; fractional floats fall back.
+    assert_eq!(
+        parse_history_settings(&object(
+            r#"{"queryHistoryEnabled":0,"queryHistoryRetentionDays":true,"popularPrefetchCount":"100","popularPrefetchDays":7.5}"#
+        )),
+        HistorySettings {
+            enabled: true,
+            retention_days: 30,
+            popular_count: 0,
+            popular_days: 7,
+        }
+    );
+
+    // Valid stored integers (including non-choice integers and exact .0) are returned as-is.
+    assert_eq!(
+        parse_history_settings(&object(
+            r#"{"queryHistoryEnabled":false,"queryHistoryRetentionDays":45,"popularPrefetchCount":250.0,"popularPrefetchDays":-1}"#
+        )),
+        HistorySettings {
+            enabled: false,
+            retention_days: 45,
+            popular_count: 250,
+            popular_days: -1,
+        }
+    );
+}
+
+#[test]
+fn set_history_retention_clamps_popular_days_when_needed() {
+    let base = HistorySettings {
+        enabled: true,
+        retention_days: 30,
+        popular_count: 500,
+        popular_days: 30,
+    };
+    assert_eq!(
+        set_history_retention(base, 14),
+        HistoryRetentionUpdate {
+            settings: HistorySettings {
+                enabled: true,
+                retention_days: 14,
+                popular_count: 500,
+                popular_days: 14,
+            },
+            popular_day_choices: vec![1, 7, 14],
+        }
+    );
+
+    // Lower popular_days stays untouched.
+    let smaller = HistorySettings {
+        enabled: false,
+        retention_days: 30,
+        popular_count: 100,
+        popular_days: 7,
+    };
+    assert_eq!(
+        set_history_retention(smaller, 14),
+        HistoryRetentionUpdate {
+            settings: HistorySettings {
+                enabled: false,
+                retention_days: 14,
+                popular_count: 100,
+                popular_days: 7,
+            },
+            popular_day_choices: vec![1, 7, 14],
+        }
+    );
+
+    // No choice <= 0 keeps popular_days unchanged.
+    assert_eq!(
+        set_history_retention(smaller, 0),
+        HistoryRetentionUpdate {
+            settings: HistorySettings {
+                enabled: false,
+                retention_days: 0,
+                popular_count: 100,
+                popular_days: 7,
+            },
+            popular_day_choices: vec![],
+        }
+    );
+}
+
+#[test]
+fn allowlist_domain_status_matches_lmdb_canonicalization_and_parent_rules() {
+    let entries = vec![
+        ("bad_entry".to_owned(), true),
+        ("straße.example".to_owned(), false),
+        ("EXAMPLE.COM.".to_owned(), true),
+        ("*.wild.example".to_owned(), true),
+        ("MÜNCHEN.DE".to_owned(), true),
+        ("test".to_owned(), true),
+        ("disabled.example".to_owned(), false),
+        ("disabled.example".to_owned(), true),
+    ];
+
+    // Invalid query domains always return invalid/uncovered/None.
+    for invalid in [
+        "",
+        "com",
+        " example.com ",
+        "bad_domain.com",
+        "example.com..",
+    ] {
+        assert_eq!(
+            allowlist_domain_status(invalid, &entries),
+            AllowlistDomainStatus {
+                valid: false,
+                is_covered: false,
+                matching_entry_index: None,
+            },
+            "{invalid:?}"
+        );
+    }
+
+    // Exact match (case-insensitive, trailing dot) and parent coverage.
+    assert_eq!(
+        allowlist_domain_status("example.com", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: Some(2),
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("sub.example.com", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: None,
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("notexample.com", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: false,
+            matching_entry_index: None,
+        }
+    );
+
+    // Wildcard entry canonicalizes to its base domain (same as LMDB DomainName::normalize).
+    assert_eq!(
+        allowlist_domain_status("wild.example", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: Some(3),
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("a.wild.example", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: None,
+        }
+    );
+
+    // UTS-46 strict keeps sharp-s distinct from ss and matches punycode/IDN.
+    assert_eq!(
+        allowlist_domain_status("strasse.example", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: false,
+            matching_entry_index: None,
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("straße.example", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: false,
+            matching_entry_index: Some(1),
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("www.xn--mnchen-3ya.de", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: None,
+        }
+    );
+
+    // Bare single-label entry covers exact match only, never subdomains.
+    assert_eq!(
+        allowlist_domain_status("test", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: Some(5),
+        }
+    );
+    assert_eq!(
+        allowlist_domain_status("foo.test", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: false,
+            matching_entry_index: None,
+        }
+    );
+
+    // First matching entry index is returned even when disabled, while enabled duplicate still covers.
+    assert_eq!(
+        allowlist_domain_status("disabled.example", &entries),
+        AllowlistDomainStatus {
+            valid: true,
+            is_covered: true,
+            matching_entry_index: Some(6),
+        }
+    );
+}

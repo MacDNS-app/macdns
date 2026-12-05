@@ -6,26 +6,13 @@ import XCTest
 @testable import MacDNS
 @testable import Shared
 
+/// Swift notification copy formatting over `LicenseDecisions.expirationNotificationPlan`.
+/// Threshold math, IDs and `remove_ids` live in `macdns-license` and are
+/// pinned by `LicenseDecisionsContractTests`.
 final class LicenseExpirationNotificationPlanTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
-    func testNilAndPerpetualLicensesRemoveAllIDsAndScheduleNothing() {
-        let nilPlan = LicenseExpirationNotificationPlan.make(
-            for: nil,
-            now: now
-        )
-        let perpetualPlan = LicenseExpirationNotificationPlan.make(
-            for: licenseInfo(status: .valid, expiresAt: nil),
-            now: now
-        )
-
-        XCTAssertEqual(Set(nilPlan.identifiersToRemove), expectedAllIdentifiers)
-        XCTAssertTrue(nilPlan.notifications.isEmpty)
-        XCTAssertEqual(Set(perpetualPlan.identifiersToRemove), expectedAllIdentifiers)
-        XCTAssertTrue(perpetualPlan.notifications.isEmpty)
-    }
-
-    func testTrialUsesOnlyTrialNotificationIDs() {
+    func testTrialReminderCopyUsesTrialTitlesAndBodies() {
         let plan = LicenseExpirationNotificationPlan.make(
             for: licenseInfo(
                 status: .trial,
@@ -34,13 +21,20 @@ final class LicenseExpirationNotificationPlanTests: XCTestCase {
             now: now
         )
 
+        XCTAssertEqual(plan.notifications.count, 4)
+        XCTAssertEqual(plan.notifications.first?.title, "Trial Expiring Soon")
         XCTAssertEqual(
-            Set(plan.notifications.map(\.id)),
-            expectedIdentifiers(prefix: "trial")
+            plan.notifications.first?.body,
+            "Your trial expires in 24 hours. Get a license to continue using MacDNS."
+        )
+        XCTAssertEqual(plan.notifications.last?.title, "Trial Expired")
+        XCTAssertEqual(
+            plan.notifications.last?.body,
+            "Your trial has expired. Get a license to continue using MacDNS."
         )
     }
 
-    func testPaidLicenseUsesOnlyPaidNotificationIDs() {
+    func testPaidLicenseReminderCopyUsesLicenseTitlesAndBodies() {
         let plan = LicenseExpirationNotificationPlan.make(
             for: licenseInfo(
                 status: .valid,
@@ -49,42 +43,16 @@ final class LicenseExpirationNotificationPlanTests: XCTestCase {
             now: now
         )
 
+        XCTAssertEqual(plan.notifications.count, 4)
+        XCTAssertEqual(plan.notifications.first?.title, "License Expiring Soon")
         XCTAssertEqual(
-            Set(plan.notifications.map(\.id)),
-            expectedIdentifiers(prefix: "license")
+            plan.notifications.first?.body,
+            "Your license expires in 24 hours. Renew your subscription to continue using MacDNS."
         )
-    }
-
-    func testLicenseTypeSwitchAlwaysRemovesPreviousIdentifiers() {
-        let trialPlan = LicenseExpirationNotificationPlan.make(
-            for: licenseInfo(
-                status: .trial,
-                expiresAt: now.addingTimeInterval(48 * 60 * 60)
-            ),
-            now: now
-        )
-        let paidPlan = LicenseExpirationNotificationPlan.make(
-            for: licenseInfo(
-                status: .valid,
-                expiresAt: now.addingTimeInterval(48 * 60 * 60)
-            ),
-            now: now
-        )
-
-        XCTAssertEqual(Set(trialPlan.identifiersToRemove), expectedAllIdentifiers)
-        XCTAssertEqual(Set(paidPlan.identifiersToRemove), expectedAllIdentifiers)
-    }
-
-    private var expectedAllIdentifiers: Set<String> {
-        expectedIdentifiers(prefix: "trial")
-            .union(expectedIdentifiers(prefix: "license"))
-    }
-
-    private func expectedIdentifiers(prefix: String) -> Set<String> {
-        Set(
-            ["24h", "12h", "2h", "now"].map {
-                "\(prefix)-expiring-\($0)"
-            }
+        XCTAssertEqual(plan.notifications.last?.title, "License Expired")
+        XCTAssertEqual(
+            plan.notifications.last?.body,
+            "Your license has expired. Renew your subscription to continue using MacDNS."
         )
     }
 

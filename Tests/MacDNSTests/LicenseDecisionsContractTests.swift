@@ -8,7 +8,9 @@ import XCTest
 
 /// Replays `Tests/Fixtures/license-abi/license-app-decisions.json` through
 /// `LicenseDecisions`, the App's typed path to `enable_gate`,
-/// `first_run_enable_gate`, `activation_feedback` and `license_attention`:
+/// `first_run_enable_gate`, `activation_feedback`, `license_attention`,
+/// `load_failure_resolution`, `wake_lifecycle_action` and
+/// `expiration_notification_plan`:
 /// each vector's `meta` is rebuilt from the App's own types, so the facade's
 /// encoding is checked too.
 final class LicenseDecisionsContractTests: XCTestCase {
@@ -41,6 +43,46 @@ final class LicenseDecisionsContractTests: XCTestCase {
                 let status = try (meta["status"] as? String).map { try XCTUnwrap(LicenseStatus(rawValue: $0), name) }
                 let answer = LicenseDecisions.needsAttention(status)
                 XCTAssertEqual(answer, try XCTUnwrap(baseline["needs_attention"] as? Bool), name)
+            case "load_failure_resolution":
+                let answer = LicenseDecisions.loadFailureResolution(
+                    hasRefreshed: try XCTUnwrap(meta["has_refreshed"] as? Bool, name),
+                    hasLastAuthoritative: try XCTUnwrap(meta["has_last_authoritative"] as? Bool, name),
+                    canUseFileFallback: try XCTUnwrap(meta["can_use_file_fallback"] as? Bool, name)
+                )
+                XCTAssertEqual(answer.rawValue, try XCTUnwrap(baseline["action"] as? String), name)
+            case "wake_lifecycle_action":
+                let answer = LicenseDecisions.wakeLifecycleAction(
+                    isServiceAllowed: try XCTUnwrap(meta["is_service_allowed"] as? Bool, name),
+                    isEnabled: try XCTUnwrap(meta["is_enabled"] as? Bool, name),
+                    isStoppingDNS: try XCTUnwrap(meta["is_stopping_dns"] as? Bool, name),
+                    generationsCurrent: try XCTUnwrap(meta["generations_current"] as? Bool, name),
+                    allowsLifecycleActions: try XCTUnwrap(meta["allows_lifecycle_actions"] as? Bool, name)
+                )
+                XCTAssertEqual(answer.shouldApply, try XCTUnwrap(baseline["should_apply"] as? Bool), name)
+                XCTAssertEqual(answer.action.rawValue, try XCTUnwrap(baseline["action"] as? String), name)
+            case "expiration_notification_plan":
+                let status = try (meta["status"] as? String).map { try XCTUnwrap(LicenseStatus(rawValue: $0), name) }
+                let expiresAt = (meta["expires_at"] as? Double).map(Date.init(timeIntervalSince1970:))
+                let now = Date(timeIntervalSince1970: try XCTUnwrap(meta["now"] as? Double, name))
+                let answer = LicenseDecisions.expirationNotificationPlan(
+                    status: status,
+                    expiresAt: expiresAt,
+                    now: now
+                )
+                XCTAssertEqual(answer.removeIds, try XCTUnwrap(baseline["remove_ids"] as? [String]), name)
+                let expected = try XCTUnwrap(baseline["notifications"] as? [[String: Any]], name)
+                XCTAssertEqual(answer.notifications.count, expected.count, name)
+                for (actual, item) in zip(answer.notifications, expected) {
+                    XCTAssertEqual(actual.id, try XCTUnwrap(item["id"] as? String, name), name)
+                    XCTAssertEqual(actual.kind.rawValue, try XCTUnwrap(item["kind"] as? String, name), name)
+                    XCTAssertEqual(actual.threshold.rawValue, try XCTUnwrap(item["threshold"] as? String, name), name)
+                    XCTAssertEqual(
+                        actual.timeInterval,
+                        try XCTUnwrap(item["time_interval"] as? Double, name),
+                        accuracy: 0.0001,
+                        name
+                    )
+                }
             default:
                 XCTFail("\(name): op this facade does not serve")
             }
@@ -62,6 +104,30 @@ final class LicenseDecisionsContractTests: XCTestCase {
         XCTAssertFalse(activation.succeeded)
         XCTAssertTrue(activation.reloadLicense)
         XCTAssertFalse(LicenseDecisions.needsAttention(.expired, dylib: noCore))
+        XCTAssertEqual(
+            LicenseDecisions.loadFailureResolution(
+                hasRefreshed: true, hasLastAuthoritative: true, canUseFileFallback: true, dylib: noCore
+            ),
+            .failClosed
+        )
+        let wake = LicenseDecisions.wakeLifecycleAction(
+            isServiceAllowed: true,
+            isEnabled: true,
+            isStoppingDNS: false,
+            generationsCurrent: true,
+            allowsLifecycleActions: true,
+            dylib: noCore
+        )
+        XCTAssertFalse(wake.shouldApply)
+        XCTAssertEqual(wake.action, .none)
+        let plan = LicenseDecisions.expirationNotificationPlan(
+            status: .trial,
+            expiresAt: Date(timeIntervalSince1970: 1_700_108_000),
+            now: Date(timeIntervalSince1970: 1_700_000_000),
+            dylib: noCore
+        )
+        XCTAssertTrue(plan.removeIds.isEmpty)
+        XCTAssertTrue(plan.notifications.isEmpty)
     }
 
     private static func license(_ value: Any?) throws -> LicenseInfo? {

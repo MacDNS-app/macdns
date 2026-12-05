@@ -11,6 +11,7 @@ struct QueriesLogGroup: View {
     @ObservedObject var viewModel: AppViewModel
     let isHistoryOn: Bool
     let onOpenAdvanced: () -> Void
+    var now: () -> Int = { Int(Date().timeIntervalSince1970) }
     @State private var isLoadingMore = false
     @State private var addingRecord: String?
 
@@ -30,7 +31,7 @@ struct QueriesLogGroup: View {
                 LazyVStack(spacing: 0) {
                     ForEach(entries) { entry in
                         SettingsDivider(inset: 0)
-                        QueriesLogRow(entry: entry)
+                        QueriesLogRow(entry: entry, outcome: model.logOutcomes[entry.id] ?? .other)
                             .contextMenu {
                                 QueriesHostMenu(
                                     name: entry.name, blockRule: entry.blockRule,
@@ -71,7 +72,7 @@ extension QueriesLogGroup {
     }
 
     private var emptyNote: String {
-        guard model.period.singleLookupsExpired(now: Int(Date().timeIntervalSince1970)) else {
+        guard model.period.singleLookupsExpired(now: now()) else {
             return "No lookups match."
         }
         return "Single lookups are kept for \(singleLookupDays) days, so this day has none left."
@@ -109,6 +110,7 @@ private struct QueriesLogHeader: View {
 
 private struct QueriesLogRow: View {
     let entry: QueryHistoryLog.Entry
+    let outcome: QueryOutcome
 
     var body: some View {
         HStack(spacing: QueriesLogColumns.spacing) {
@@ -131,7 +133,7 @@ private struct QueriesLogRow: View {
                 .background(Capsule().fill(Color.brandControl.opacity(0.12)))
                 .fixedSize()
                 .frame(width: QueriesLogColumns.type, alignment: .leading)
-            QueryOutcomePill(outcome: QueryOutcome(route: entry.route, rcode: entry.rcode))
+            QueryOutcomePill(outcome: outcome)
                 .frame(width: QueriesLogColumns.result, alignment: .leading)
             Text(QueriesFormat.answeredBy(route: entry.route, provider: entry.provider))
                 .lineLimit(1)

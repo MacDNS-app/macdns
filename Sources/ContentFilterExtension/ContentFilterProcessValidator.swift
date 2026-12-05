@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Marcus Grando
 // SPDX-License-Identifier: LicenseRef-FCL-1.0-ALv2
 
-import Darwin
 import Foundation
-import Security
 
 #if canImport(SharedExtensionKit)
     // SPM builds this as a module for the tests. The shipped providers compile
@@ -121,9 +119,7 @@ final class ContentFilterProcessValidator {
     }
 
     static func canonicalPath(_ path: String) -> String {
-        URL(fileURLWithPath: path)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL.path
+        MacDNSProcessSigning.canonicalPath(path)
     }
 
     /// The Content Filter must let every MacDNS binary through before it drops
@@ -150,24 +146,7 @@ final class ContentFilterProcessValidator {
     /// Resolves the source path from the audit token rather than the bare PID,
     /// so a recycled PID cannot point validation at a different process.
     static func resolveCanonicalPath(auditToken: Data) -> String? {
-        guard auditToken.count == MemoryLayout<audit_token_t>.size else {
-            return nil
-        }
-        var token = audit_token_t()
-        _ = withUnsafeMutableBytes(of: &token) { raw in
-            auditToken.copyBytes(to: raw)
-        }
-
-        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let length = proc_pidpath_audittoken(
-            &token,
-            &buffer,
-            UInt32(buffer.count)
-        )
-        guard length > 0, let rawPath = String(validatingUTF8: buffer) else {
-            return nil
-        }
-        return canonicalPath(rawPath)
+        MacDNSProcessSigning.resolveCanonicalPath(auditToken: auditToken)
     }
 
     private func expectedTeamIdentifier() -> String? {
@@ -177,8 +156,7 @@ final class ContentFilterProcessValidator {
         if let expectedTeamIdentifierValue {
             return expectedTeamIdentifierValue
         }
-        let resolved = Self.signingInformation(for: Bundle.main.bundleURL)
-            .teamIdentifier
+        let resolved = MacDNSProcessSigning.ownTeamIdentifier()
         expectedTeamIdentifierValue = resolved
         return resolved
     }
@@ -188,88 +166,16 @@ final class ContentFilterProcessValidator {
         role: MacDNSProcessRole,
         expectedTeamIdentifier: String
     ) -> ContentFilterProcessSnapshot {
-        var staticCode: SecStaticCode?
-        guard
-            SecStaticCodeCreateWithPath(
-                URL(fileURLWithPath: canonicalPath) as CFURL,
-                SecCSFlags(),
-                &staticCode
-            ) == errSecSuccess, let staticCode
-        else {
-            return ContentFilterProcessSnapshot(
-                canonicalPath: canonicalPath,
-                signingIdentifier: nil,
-                teamIdentifier: nil,
-                signatureValid: false
-            )
-        }
-
-        let info = signingInformation(for: staticCode)
-        let requirementString =
-            #"anchor apple generic and identifier "\#(role.signingIdentifier)" and certificate leaf[subject.OU] = "\#(expectedTeamIdentifier)""#
-        var requirement: SecRequirement?
-        guard
-            SecRequirementCreateWithString(
-                requirementString as CFString,
-                SecCSFlags(),
-                &requirement
-            ) == errSecSuccess, let requirement
-        else {
-            return ContentFilterProcessSnapshot(
-                canonicalPath: canonicalPath,
-                signingIdentifier: info.signingIdentifier,
-                teamIdentifier: info.teamIdentifier,
-                signatureValid: false
-            )
-        }
-
-        let valid =
-            SecStaticCodeCheckValidity(
-                staticCode,
-                SecCSFlags(),
-                requirement
-            ) == errSecSuccess
+        let info = MacDNSProcessSigning.verifyStaticCode(
+            canonicalPath: canonicalPath,
+            role: role,
+            expectedTeamIdentifier: expectedTeamIdentifier
+        )
         return ContentFilterProcessSnapshot(
             canonicalPath: canonicalPath,
             signingIdentifier: info.signingIdentifier,
             teamIdentifier: info.teamIdentifier,
-            signatureValid: valid
-        )
-    }
-
-    private static func signingInformation(
-        for url: URL
-    ) -> (signingIdentifier: String?, teamIdentifier: String?) {
-        var staticCode: SecStaticCode?
-        guard
-            SecStaticCodeCreateWithPath(
-                url as CFURL,
-                SecCSFlags(),
-                &staticCode
-            ) == errSecSuccess, let staticCode
-        else {
-            return (nil, nil)
-        }
-        return signingInformation(for: staticCode)
-    }
-
-    private static func signingInformation(
-        for staticCode: SecStaticCode
-    ) -> (signingIdentifier: String?, teamIdentifier: String?) {
-        var information: CFDictionary?
-        guard
-            SecCodeCopySigningInformation(
-                staticCode,
-                SecCSFlags(rawValue: kSecCSSigningInformation),
-                &information
-            ) == errSecSuccess,
-            let values = information as? [String: Any]
-        else {
-            return (nil, nil)
-        }
-        return (
-            values[kSecCodeInfoIdentifier as String] as? String,
-            values[kSecCodeInfoTeamIdentifier as String] as? String
+            signatureValid: info.signatureValid
         )
     }
 }

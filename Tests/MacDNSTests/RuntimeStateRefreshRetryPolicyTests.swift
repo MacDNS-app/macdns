@@ -5,6 +5,10 @@ import XCTest
 
 @testable import MacDNS
 
+/// Swift retry cadence, budget, reset and lifecycle guards of
+/// `RuntimeStateRefreshRetryPolicy`. The `needs_refresh` decision lives in
+/// `macdns-agent` (`runtime_state_needs_refresh`) and is pinned by
+/// `AgentOpContractTests`.
 final class RuntimeStateRefreshRetryPolicyTests: XCTestCase {
     func testProbeRecoveryAfterThirtySixSecondsIsObservedWithoutAnotherWake() {
         var retry = RuntimeStateRefreshRetryPolicy()
@@ -46,63 +50,6 @@ final class RuntimeStateRefreshRetryPolicyTests: XCTestCase {
             ]
         )
         XCTAssertNil(nextDelay(&retry, state: nil))
-    }
-
-    func testMissingOrUnknownProviderReportRequiresAnotherAuthoritativeSnapshot() {
-        for providerState: String? in [nil, "unknown", "unexpected"] {
-            var retry = RuntimeStateRefreshRetryPolicy()
-            XCTAssertNotNil(nextDelay(&retry, state: runtimeState(providerState: providerState)))
-        }
-    }
-
-    func testStartupAndSessionRecoveryAreObservedWithoutAnotherWake() {
-        var retry = RuntimeStateRefreshRetryPolicy()
-        let states = [
-            runtimeState(providerState: "bypass", reason: "starting"),
-            runtimeState(providerState: "bypass", reason: "sessionUnavailable"),
-            runtimeState(providerState: "bypass", reason: "resolverNotReady"),
-            runtimeState(providerState: "intercepting"),
-        ]
-        var observedStates = [states[0]]
-        var elapsed: UInt64 = 0
-
-        for state in states.dropFirst() {
-            guard let delay = nextDelay(&retry, state: observedStates.last) else { break }
-            elapsed += delay
-            observedStates.append(state)
-        }
-
-        XCTAssertEqual(observedStates.count, 4)
-        XCTAssertEqual(elapsed, 7_000_000_000)
-        XCTAssertEqual(observedStates.last?.proxyInterceptionState, "intercepting")
-        XCTAssertNil(nextDelay(&retry, state: observedStates.last))
-    }
-
-    func testUnavailableAndUnrecognizedBypassReasonsAreRetried() {
-        let reasons: [String?] = [
-            "agentUnavailable", "dnsDestinationsUnavailable", nil, "unexpected",
-        ]
-
-        for reason in reasons {
-            var retry = RuntimeStateRefreshRetryPolicy()
-            let state = runtimeState(providerState: "bypass", reason: reason)
-
-            XCTAssertEqual(nextDelay(&retry, state: state), 1_000_000_000)
-        }
-    }
-
-    func testStableInterceptionAndIntentionalBypassStopRetries() {
-        let stableStates = [
-            runtimeState(providerState: "intercepting"),
-            runtimeState(providerState: "bypass", reason: "stopping"),
-            runtimeState(providerState: "bypass", reason: "probeFailed", running: false),
-            runtimeState(providerState: "bypass", reason: "probeFailed", captive: true),
-        ]
-
-        for state in stableStates {
-            var retry = RuntimeStateRefreshRetryPolicy()
-            XCTAssertNil(nextDelay(&retry, state: state))
-        }
     }
 
     func testPersistentTransitionCannotRenewTheRetryBudget() {

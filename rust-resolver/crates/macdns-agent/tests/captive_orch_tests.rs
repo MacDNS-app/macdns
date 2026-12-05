@@ -1254,35 +1254,7 @@ fn captive_resolver_prep_restarts_with_keep_bypass_clears_guard_on_panic_and_bou
     );
 }
 
-// ---- 9. get_captive_status wire formatting & precedence ---------------------
-
-#[test]
-fn get_captive_status_formats_status_and_mode_with_bypass_outranking_forwarding() {
-    let h = CaptiveHarness::new(NetworkReadyGate::already_ready());
-
-    h.detector.set_status(CaptivePortalStatus::Unknown);
-    assert_eq!(h.engine.get_captive_status(), "unknown|normal");
-
-    h.detector.set_status(CaptivePortalStatus::Normal);
-    assert_eq!(h.engine.get_captive_status(), "normal|normal");
-
-    h.detector.set_status(CaptivePortalStatus::DnsIntercepted);
-    h.engine.update_captive_bridge_state(|s| {
-        s.is_in_forwarding_mode = true;
-        s.captive_portal_bypass_enabled = false;
-    });
-    assert_eq!(h.engine.get_captive_status(), "dnsIntercepted|forwarding");
-
-    // Bypass outranks forwarding even when both flags are true.
-    h.detector.set_status(CaptivePortalStatus::Captive);
-    h.engine.update_captive_bridge_state(|s| {
-        s.is_in_forwarding_mode = true;
-        s.captive_portal_bypass_enabled = true;
-    });
-    assert_eq!(h.engine.get_captive_status(), "captive|bypass");
-}
-
-// ---- 10. Replacement grant race & compatibility transitions -----------------
+// ---- 9. Replacement grant race & compatibility transitions ------------------
 
 #[test]
 fn replacement_grant_is_never_erased_by_stale_reconciliation_or_older_cas() {

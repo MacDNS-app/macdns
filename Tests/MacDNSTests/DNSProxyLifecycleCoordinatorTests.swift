@@ -88,7 +88,7 @@ final class DNSProxyLifecycleCoordinatorTests: XCTestCase {
 
         state.prepareForStart()
 
-        XCTAssertTrue(state.bypassMode)
+        XCTAssertTrue(state.read().bypassMode)
     }
 
     func testTerminationIsAuthorizedWhenNoRestartOccurred() {

@@ -111,12 +111,6 @@ final class ProxyStateManager: @unchecked Sendable {
         return _routingRevision == revision
     }
 
-    var bypassMode: Bool {
-        pthread_rwlock_rdlock(&rwlock)
-        defer { pthread_rwlock_unlock(&rwlock) }
-        return _bypassMode
-    }
-
     var allDNSIPs: Set<String> {
         pthread_rwlock_rdlock(&rwlock)
         defer { pthread_rwlock_unlock(&rwlock) }
@@ -587,8 +581,8 @@ private final class ConfigurationWorker {
     }
 }
 
-/// Redirects DNS flows aimed at the system's configured DNS servers to the
-/// in-process Rust resolver at 127.0.0.1:5335. Flows from verified MacDNS
+/// Redirects DNS flows aimed at the system's configured DNS servers to
+/// MacDNSAgent's Rust resolver at 127.0.0.1:5335. Flows from verified MacDNS
 /// binaries pass through to their original destination, so the resolver's own
 /// upstream traffic does not loop back into the proxy.
 @objc(DNSProxyProvider)
